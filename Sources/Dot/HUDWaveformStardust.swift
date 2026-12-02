@@ -365,7 +365,7 @@ extension HUDWaveform {
             let firstTick = record.written - count
             var i = max(0, count - span)
             while i < count {
-                let a = min(max(record.open[i], 0), 1)
+                let a = unit(record.open[i])
                 let tick = firstTick + i
                 let ageTicks = Double(count - 1 - i) + fraction
                 let ageSeconds = ageTicks / Waveform.sampleRate
@@ -466,15 +466,15 @@ extension HUDWaveform {
                     index += 1
                     let age = reduceMotion ? 0 : (xb - x) / step - fraction
                     // `sample(_:age:)` for the three series at once.
-                    let position = Double(last) - max(0, age)
+                    let position = Double(last) - (age > 0 ? age : 0)
                     var lower = 0, upper = 0, t = 0.0
                     if position > 0 {
                         lower = Int(position)
-                        upper = min(lower + 1, last)
+                        upper = lower < last ? lower + 1 : last
                         t = position - Double(lower)
                     }
-                    let a = min(max(open[lower] + (open[upper] - open[lower]) * t, 0), 1)
-                    let dissolved = min(max(lines[lower] + (lines[upper] - lines[lower]) * t, 0), 1)
+                    let a = unit(open[lower] + (open[upper] - open[lower]) * t)
+                    let dissolved = unit(lines[lower] + (lines[upper] - lines[lower]) * t)
                     let timbre = timbres[lower] + (timbres[upper] - timbres[lower]) * t
                     let tip = smoothstep((xb - x) / 4)
                     let edge = fade(x / w)
@@ -549,8 +549,15 @@ extension HUDWaveform {
 
         @_transparent
         static func smoothstep(_ x: Double) -> Double {
-            let t = min(max(x, 0), 1)
+            let t = unit(x)
             return t * t * (3 - 2 * t)
+        }
+
+        /// `x` held to `0...1`. The generic `min`/`max` pair is not specialised
+        /// in Debug builds, where these loops run in the frame-budget tests.
+        @_transparent
+        static func unit(_ x: Double) -> Double {
+            x < 0 ? 0 : (x > 1 ? 1 : x)
         }
     }
 }

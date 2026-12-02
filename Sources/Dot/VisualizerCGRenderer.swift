@@ -1589,7 +1589,6 @@ enum VisualizerCGRenderer {
         let count = plane.count
         let haloCount = plane.haloWide * plane.haloHigh
         let classes = stardustHaloRadii.count
-        clear(&s.stardustHalo, count: classes * haloCount)
         clear(&s.stardustHaloSum, count: haloCount)
         if s.stardustWeights.count < 32 { s.stardustWeights = [Float](repeating: 0, count: 32) }
         if s.stardustBlur.count < count { s.stardustBlur = [Float](repeating: 0, count: count) }
@@ -1623,6 +1622,15 @@ enum VisualizerCGRenderer {
 
         let pixelsWide = plane.pixelsWide, pixelsHigh = plane.pixelsHigh
         let haloWide = plane.haloWide, haloHigh = plane.haloHigh
+        // Each deposit plane carries a zero margin as wide as the largest kernel
+        // radius, so the convolutions read real zeros instead of asking vImage
+        // to build a padded copy of every plane.
+        var margin = 0
+        for (radiusX, radiusY) in s.stardustHaloKernelRadii { margin = max(margin, radiusX, radiusY) }
+        let paddedWide = haloWide + 2 * margin, paddedHigh = haloHigh + 2 * margin
+        let paddedCount = paddedWide * paddedHigh
+        let interior = margin * paddedWide + margin
+        clear(&s.stardustHalo, count: classes * paddedCount)
         let haloX = scale * Double(haloWide) / Double(pixelsWide)
         let haloY = scale * Double(haloHigh) / Double(pixelsHigh)
         let gains = (s.stardustHaloGains[0], s.stardustHaloGains[1], s.stardustHaloGains[2])
@@ -1657,7 +1665,8 @@ enum VisualizerCGRenderer {
                     y: grain.y * haloY - 0.5,
                     wide: haloWide,
                     high: haloHigh,
-                    into: halo + band * haloCount
+                    stride: paddedWide,
+                    into: halo + band * paddedCount + interior
                 )
             }
         }
@@ -1681,9 +1690,9 @@ enum VisualizerCGRenderer {
                 var tempSize = 0
                 for band in 0..<classes {
                     let (radiusX, radiusY) = s.stardustHaloKernelRadii[band]
-                    var input = vImage_Buffer(data: deposits + band * haloCount, height: vImagePixelCount(haloHigh), width: vImagePixelCount(haloWide), rowBytes: haloRowBytes)
+                    var input = vImage_Buffer(data: deposits + band * paddedCount, height: vImagePixelCount(paddedHigh), width: vImagePixelCount(paddedWide), rowBytes: paddedWide * MemoryLayout<Float>.stride)
                     tempSize = max(tempSize, vImageConvolve_PlanarF(
-                        &input, &blurred, nil, 0, 0, nil, UInt32(2 * radiusY + 1), UInt32(2 * radiusX + 1),
+                        &input, &blurred, nil, vImagePixelCount(margin), vImagePixelCount(margin), nil, UInt32(2 * radiusY + 1), UInt32(2 * radiusX + 1),
                         0, vImage_Flags(kvImageBackgroundColorFill | kvImageDoNotTile | kvImageGetTempBufferSize)
                     ))
                 }
@@ -1692,11 +1701,11 @@ enum VisualizerCGRenderer {
                 s.stardustTemp.withUnsafeMutableBytes { tempBytes in
                 let temp = tempBytes.baseAddress
                 for band in 0..<classes {
-                    var input = vImage_Buffer(data: deposits + band * haloCount, height: vImagePixelCount(haloHigh), width: vImagePixelCount(haloWide), rowBytes: haloRowBytes)
+                    var input = vImage_Buffer(data: deposits + band * paddedCount, height: vImagePixelCount(paddedHigh), width: vImagePixelCount(paddedWide), rowBytes: paddedWide * MemoryLayout<Float>.stride)
                     let (radiusX, radiusY) = s.stardustHaloKernelRadii[band]
                     s.stardustHaloKernels[band].withUnsafeBufferPointer { kernel in
                         _ = vImageConvolve_PlanarF(
-                            &input, &blurred, temp, 0, 0,
+                            &input, &blurred, temp, vImagePixelCount(margin), vImagePixelCount(margin),
                             kernel.baseAddress, UInt32(2 * radiusY + 1), UInt32(2 * radiusX + 1),
                             0, vImage_Flags(kvImageBackgroundColorFill | kvImageDoNotTile)
                         )
@@ -1724,6 +1733,7 @@ enum VisualizerCGRenderer {
         y: Double,
         wide: Int,
         high: Int,
+        stride: Int,
         into plane: UnsafeMutablePointer<Float>
     ) {
         let fx = x.rounded(.down), fy = y.rounded(.down)
@@ -1731,12 +1741,12 @@ enum VisualizerCGRenderer {
         let x0 = Int(fx), y0 = Int(fy)
         let top = (1 - ty) * amount, bottom = ty * amount
         if y0 >= 0, y0 < high {
-            let row = y0 * wide
+            let row = y0 * stride
             if x0 >= 0, x0 < wide { plane[row + x0] += Float((1 - tx) * top) }
             if x0 + 1 >= 0, x0 + 1 < wide { plane[row + x0 + 1] += Float(tx * top) }
         }
         if y0 + 1 >= 0, y0 + 1 < high {
-            let row = (y0 + 1) * wide
+            let row = (y0 + 1) * stride
             if x0 >= 0, x0 < wide { plane[row + x0] += Float((1 - tx) * bottom) }
             if x0 + 1 >= 0, x0 + 1 < wide { plane[row + x0 + 1] += Float(tx * bottom) }
         }
@@ -1903,7 +1913,13 @@ enum VisualizerCGRenderer {
         }
     }
 
-    /// The premultiplied BGRA of every 1/4096 of the ramp position `t`.
+    /// The light at which the tone table ends. `1 - exp(-x)` is within 0.001 of
+    /// one there, so clamping brighter light to the last entry is invisible.
+    private static let stardustToneReach = 6.93
+
+    /// Four channel tables indexed by light, `x = 0.42 * reveal * light`, scaled so
+    /// `x = stardustToneReach` lands on the last entry. The exponential of the tone
+    /// curve lives in the table, so the frame never evaluates it per pixel.
     private static func stardustTable(stops: MeterStops) -> [[UInt8]] {
         let fr = stops.floor.red, fg = stops.floor.green, fb = stops.floor.blue
         let br = stops.body.red, bg = stops.body.green, bb = stops.body.blue
@@ -1911,7 +1927,7 @@ enum VisualizerCGRenderer {
         let sr = stops.specular.red, sg = stops.specular.green, sb = stops.specular.blue
         var table = [[UInt8]](repeating: [UInt8](repeating: 0, count: 4096), count: 4)
         for index in 0..<4096 {
-            let t = (Double(index) + 0.5) / 4096
+            let t = 1 - exp(-stardustToneReach * (Double(index) + 0.5) / 4096)
             var r: Double, g: Double, b: Double
             if t < 0.5 {
                 let k = t / 0.5
@@ -1953,12 +1969,8 @@ enum VisualizerCGRenderer {
         s.stardustLight.withUnsafeMutableBufferPointer { lightPlane in
             guard let light = lightPlane.baseAddress else { return }
             let n = vDSP_Length(count)
-            var gain = Float(-0.42 * reveal)
+            var gain = Float(0.42 * reveal / stardustToneReach)
             vDSP_vsmul(light, 1, &gain, light, 1, n)
-            var length = Int32(count)
-            vvexpf(light, light, &length)
-            var minusOne: Float = -1, one: Float = 1
-            vDSP_vsmsa(light, 1, &minusOne, &one, light, 1, n)
             var input = vImage_Buffer(data: light, height: high, width: wide, rowBytes: plane.pixelsWide * MemoryLayout<Float>.stride)
             s.stardustChannels.withUnsafeMutableBufferPointer { bytes in
                 guard let base = bytes.baseAddress else { return }
