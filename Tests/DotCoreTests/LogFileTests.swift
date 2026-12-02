@@ -35,6 +35,34 @@ final class LogFileTests: XCTestCase {
         )
     }
 
+    /// A silent take has a peak of minus infinity, and JSON has no word for
+    /// it: JSONSerialization raises an Objective-C exception, which `try?`
+    /// cannot catch, so one silent recording used to abort the app. A number
+    /// JSON cannot hold is written as null and the rest of the line is kept.
+    func testANumberJSONCannotHoldIsWrittenAsNull() throws {
+        let log = Log()
+        XCTAssertTrue(log.openFile(at: url))
+        log.info("recording.stopped", [
+            "peak_dbfs": .double(-.infinity),
+            "gain": .double(.infinity),
+            "ratio": .double(.nan),
+            "duration_s": .double(6.25),
+        ])
+        log.flush()
+
+        let line = try String(contentsOf: url, encoding: .utf8)
+            .split(separator: "\n").map(String.init)
+        XCTAssertEqual(line.count, 1)
+        let object = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(line[0].utf8)) as? [String: Any]
+        )
+        XCTAssertTrue(object["peak_dbfs"] is NSNull)
+        XCTAssertTrue(object["gain"] is NSNull)
+        XCTAssertTrue(object["ratio"] is NSNull)
+        XCTAssertEqual(object["duration_s"] as? Double, 6.25)
+        XCTAssertEqual(object["event"] as? String, "recording.stopped")
+    }
+
     func testEveryLineIsJSON() throws {
         let log = Log()
         XCTAssertTrue(log.openFile(at: url))
