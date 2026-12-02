@@ -2431,6 +2431,8 @@ final class HUD {
                 frameModel.history = historyBuffer
                 meter.copyOrderedSpeechTops(into: &speechTopBuffer)
                 frameModel.speechTops = speechTopBuffer
+                frameModel.writtenSamples = written
+                frameModel.windowSpanDB = meter.windowSpanDB
             }
             if isRecording || reveal > 0 || !spectrumBuffer.isEmpty {
                 spectrum.copyOrderedRing(into: &spectrumBuffer)

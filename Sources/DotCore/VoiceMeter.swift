@@ -232,6 +232,13 @@ public final class VoiceMeter {
         advanceHistory(by: dt)
     }
 
+    /// How many decibels the window the meter is drawing on now spans. A
+    /// difference of two positions times this is a difference in decibels.
+    public var windowSpanDB: Double {
+        let live = window
+        return live.topDBFS - live.bottomDBFS
+    }
+
     /// The window the meter draws on for the device that is recording.
     ///
     /// The bottom is the higher of the two room estimates the meter has: the one

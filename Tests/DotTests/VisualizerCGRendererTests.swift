@@ -63,6 +63,7 @@ final class VisualizerCGRendererTests: XCTestCase {
                     phase: benchFeed.phase,
                     pulse: 0.25,
                     ceiling: 1,
+                    writtenSamples: benchFeed.meter.writtenSamples,
                     reveal: 1,
                     reduceMotion: false,
                     highlight: true

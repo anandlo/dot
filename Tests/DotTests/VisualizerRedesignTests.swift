@@ -527,7 +527,7 @@ extension VisualizerRedesignTests {
     }
 }
 
-// MARK: - Silk
+// MARK: - Stardust
 
 extension VisualizerRedesignTests {
     /// A take that never drops, for the loud end of the range.
@@ -638,76 +638,466 @@ extension VisualizerRedesignTests {
         return (Double(left) / Double(Self.scale), Double(right + 1) / Double(Self.scale))
     }
 
-    /// Silence is a set of hairlines against the centre line, never nothing and
-    /// never a shape that fills the canvas.
-    func testSilkSilenceStaysOnTheCentreLine() throws {
-        let snapshot = Self.syntheticTake("silence").at(1.0)
-        let bitmap = try rasterise(plain(snapshot, .silk, size: Self.wideCanvas), size: Self.wideCanvas)
-        let half = halfExtent(bitmap)
-        print(String(format: "SILK half extent at silence %.2f pt", half))
-        XCTAssertLessThanOrEqual(half, 1.2, "silence drew \(half) pt off the centre line")
-        XCTAssertGreaterThan(litPixels(bitmap), 0, "silence drew nothing at all")
+    // MARK: Stardust renders
+
+    /// The alpha of every pixel of one stardust render, row zero at the top.
+    struct StardustRaster {
+        let alpha: [Double]
+        let red: [Double]
+        let width: Int
+        let height: Int
+        let scale: Int
+
+        func at(_ x: Int, _ y: Int) -> Double { alpha[y * width + x] }
+
+        /// The point at the centre of pixel column `x`.
+        func point(_ x: Int) -> Double { (Double(x) + 0.5) / Double(scale) }
+
+        /// The worst alpha in the columns whose centres lie in `range` points.
+        func worst(in range: ClosedRange<Double>) -> Double {
+            var worst = 0.0
+            for x in 0..<width where range.contains(point(x)) {
+                for y in 0..<height { worst = max(worst, at(x, y)) }
+            }
+            return worst
+        }
+
+        /// The furthest a pixel brighter than `threshold` sits from the centre line, in points.
+        func halfExtent(threshold: Double = 0.06) -> Double {
+            let centre = Double(height) / 2
+            var furthest = 0.0
+            for y in 0..<height {
+                for x in 0..<width where at(x, y) > threshold {
+                    furthest = max(furthest, abs(Double(y) + 0.5 - centre))
+                    break
+                }
+            }
+            return furthest / Double(scale)
+        }
+
+        /// The worst and mean alpha difference to another render, over the
+        /// columns whose centres lie in `range` points.
+        func difference(_ other: StardustRaster, in range: ClosedRange<Double>) -> (worst: Double, mean: Double) {
+            var worst = 0.0
+            var total = 0.0
+            var count = 0
+            for x in 0..<width where range.contains(point(x)) {
+                for y in 0..<height {
+                    let d = abs(at(x, y) - other.at(x, y))
+                    worst = max(worst, d)
+                    total += d
+                    count += 1
+                }
+            }
+            return (worst, count > 0 ? total / Double(count) : 0)
+        }
     }
 
-    /// A loud take fills the canvas the ribbons are written against.
-    func testSilkLoudTakeFillsTheCanvas() throws {
-        let reach = Double(HUDWaveform.Silk.reach(forHeight: Self.wideCanvas.height))
-        let bitmap = try rasterise(
-            plain(Self.constantSnapshot(level: 1), .silk, size: Self.wideCanvas),
-            size: Self.wideCanvas
+    /// Draws the stardust through the renderer the live layer uses, at two
+    /// pixels a point, into a bitmap the test reads directly.
+    func stardustRaster(
+        history: [Double],
+        spectrum: [AudioSpectrumFrame] = [],
+        size: CGSize,
+        phase: Double = 0,
+        written: Int? = nil,
+        speechTop: Double = VoiceMeter.defaultSpeechTop,
+        reduceMotion: Bool = false,
+        scratch: VisualizerRenderScratch? = nil
+    ) throws -> StardustRaster {
+        let widthPx = Int(size.width) * Self.scale
+        let heightPx = Int(size.height) * Self.scale
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil,
+            width: widthPx,
+            height: heightPx,
+            bitsPerComponent: 8,
+            bytesPerRow: widthPx * 4,
+            space: space,
+            bitmapInfo: bitmapInfo
+        ))
+        ctx.translateBy(x: 0, y: CGFloat(heightPx))
+        ctx.scaleBy(x: CGFloat(Self.scale), y: -CGFloat(Self.scale))
+        let frame = VisualizerFrame(
+            visualizer: .silk,
+            material: .black,
+            history: history,
+            spectrumHistory: spectrum,
+            time: 2,
+            level: history.last ?? 0,
+            phase: phase,
+            pulse: 0.25,
+            ceiling: 1,
+            speechTop: speechTop,
+            writtenSamples: written,
+            reveal: 1,
+            reduceMotion: reduceMotion,
+            highlight: true
         )
-        let height = inkHeight(bitmap)
-        let half = halfExtent(bitmap)
-        print(String(format: "SILK loud ink height %.2f pt, half extent %.2f pt of a reach of %.2f", height, half, reach))
-        XCTAssertGreaterThanOrEqual(half, 0.75 * reach, "the loud ribbons reached \(half) pt of a reach of \(reach) pt")
-        XCTAssertLessThanOrEqual(half, Double(Self.wideCanvas.height) / 2, "the loud ribbons left the canvas")
+        VisualizerCGRenderer.draw(frame, in: ctx, size: size, scratch: scratch)
+        let data = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+        var alpha = [Double](repeating: 0, count: widthPx * heightPx)
+        var red = [Double](repeating: 0, count: widthPx * heightPx)
+        for y in 0..<heightPx {
+            for x in 0..<widthPx {
+                let byte = y * ctx.bytesPerRow + x * 4
+                let a = Double(data[byte + 3]) / 255
+                alpha[y * widthPx + x] = a
+                red[y * widthPx + x] = a > 0 ? Double(data[byte + 2]) / 255 / a : 0
+            }
+        }
+        return StardustRaster(alpha: alpha, red: red, width: widthPx, height: heightPx, scale: Self.scale)
     }
 
-    /// The ribbons flow: two moments half a second apart are different pictures,
-    /// and neither is a flash of the other.
-    func testSilkFlowsBetweenTwoMoments() throws {
-        let snapshot = Self.constantSnapshot(level: 1)
-        let first = try rasterise(plain(snapshot, .silk, time: 0, size: Self.wideCanvas), size: Self.wideCanvas)
-        let second = try rasterise(plain(snapshot, .silk, time: 0.5, size: Self.wideCanvas), size: Self.wideCanvas)
+    /// A long take, one sample a tick, with the bands the tap measured.
+    static func stardustSeries(_ name: String) -> (levels: [Double], spectrum: [AudioSpectrumFrame]) {
+        let take = syntheticTake(name)
+        return (
+            take.ticks.map { $0.history.last ?? 0 },
+            take.ticks.map { $0.spectrum.last ?? .zero }
+        )
+    }
+
+    /// The meter level `decibels` above the default speaker's loud speech.
+    static func stardustLevel(decibels: Double) -> Double {
+        let position = VoiceMeter.defaultSpeechTop + decibels / HUDWaveform.Stardust.defaultSpanDB
+        return LevelScale.perceptual(min(max(position, 0), 1))
+    }
+
+    /// The real island's canvas, wide enough that old and new dust lie far apart.
+    static let islandCanvas = CGSize(width: 322, height: 26)
+
+    // MARK: Stardust
+
+    /// Silence closes the stream to one faint line on the centre line: never
+    /// nothing, never a cloud.
+    func testStardustSilenceIsOneLine() throws {
+        let snapshot = Self.syntheticTake("silence").at(4.0)
+        let raster = try stardustRaster(history: snapshot.history, spectrum: snapshot.spectrum, size: Self.islandCanvas)
+        let half = raster.halfExtent(threshold: 0.06)
+        print(String(format: "STARDUST silence visible half extent %.2f pt", half))
+        // The silent line carries two sparkling grains a tick; their halo
+        // reaches just under 3 pt, a quarter of the way to the edge.
+        XCTAssertLessThanOrEqual(half, 3.0, "silence drew visible ink \(half) pt off the centre line")
+        XCTAssertGreaterThan(raster.worst(in: 0...322), 0.06, "silence drew no visible line")
+
+        var record = HUDWaveform.Stardust.Record()
+        HUDWaveform.Stardust.update(
+            history: snapshot.history,
+            speechTops: [],
+            speechTop: VoiceMeter.defaultSpeechTop,
+            spectrum: snapshot.spectrum,
+            written: nil,
+            into: &record
+        )
+        XCTAssertLessThan(record.open.max() ?? 1, 0.02, "silence opened the dust")
+    }
+
+    /// A grain's Gaussian offset stays finite when the hash lands next to
+    /// one, where the logarithm of a Box-Muller pair turns positive.
+    func testStardustGaussianRadiusIsFiniteAtTheTopOfTheHash() {
+        for u in [0, 0.5, 1 - 1e-6, 1 - 1e-7, 1.0.nextDown] {
+            let radius = HUDWaveform.Stardust.gaussianRadius(u)
+            XCTAssertTrue(radius.isFinite && radius >= 0, "radius \(radius) for u = \(u)")
+        }
+    }
+
+    /// The opening is linear in decibels against the speaker's loud speech:
+    /// 24 dB below it the dust is a line, soft speech opens it a little,
+    /// ordinary speech about half, loud speech three quarters, and only speech
+    /// 6 dB above loud speech fills the slot.
+    func testStardustOpeningFollowsDecibelsAgainstLoudSpeech() {
+        let dust = HUDWaveform.Stardust.self
+        let span = dust.defaultSpanDB
+        let top = VoiceMeter.defaultSpeechTop
+        func opening(_ decibels: Double, top: Double = top) -> Double {
+            dust.opening(position: top + decibels / span, speechTop: top, spanDB: span)
+        }
+        XCTAssertEqual(opening(-30), 0, accuracy: 1e-12)
+        XCTAssertEqual(opening(-24), 0, accuracy: 1e-12)
+        XCTAssertLessThan(opening(-18), 0.2, "soft speech opened the dust to \(opening(-18))")
+        XCTAssertTrue((0.35...0.6).contains(opening(-8)), "ordinary speech opened the dust to \(opening(-8))")
+        XCTAssertTrue((0.65...0.85).contains(opening(0)), "loud speech opened the dust to \(opening(0))")
+        XCTAssertGreaterThanOrEqual(opening(6), 0.999)
+        XCTAssertEqual(opening(12), 1, accuracy: 1e-12)
+        var previous = -1.0
+        for step in 0...60 {
+            let value = opening(-24 + Double(step) * 0.5)
+            if step > 0 { XCTAssertGreaterThan(value, previous, "the opening stalled at \(-24 + Double(step) * 0.5) dB") }
+            previous = value
+        }
+        // The same meter position opens a quieter speaker's dust further.
+        let quietSpeaker = dust.opening(position: 0.5, speechTop: 0.40, spanDB: span)
+        let loudSpeaker = dust.opening(position: 0.5, speechTop: 0.60, spanDB: span)
+        XCTAssertGreaterThan(quietSpeaker, loudSpeaker + 0.2, "the opening ignored the speaker's own loud speech")
+    }
+
+    /// On the canvas, soft speech is a narrow stream, ordinary speech a wider
+    /// one and loud speech wider still; none of them leaves the canvas.
+    func testStardustDynamicRangeOnTheCanvas() throws {
+        var halves: [Double] = []
+        for decibels in [-18.0, -8.0, 0.0] {
+            let snapshot = Self.constantSnapshot(level: Self.stardustLevel(decibels: decibels))
+            let raster = try stardustRaster(history: snapshot.history, spectrum: snapshot.spectrum, size: Self.islandCanvas)
+            halves.append(raster.halfExtent(threshold: 0.06))
+        }
+        print(String(format: "STARDUST half extent soft %.2f ordinary %.2f loud %.2f pt", halves[0], halves[1], halves[2]))
+        let half = Double(Self.islandCanvas.height) / 2
+        XCTAssertGreaterThan(halves[1], halves[0] + 1, "ordinary speech drew no wider than soft speech")
+        XCTAssertGreaterThan(halves[2], halves[1] + 1, "loud speech drew no wider than ordinary speech")
+        XCTAssertLessThanOrEqual(halves[0], 0.6 * halves[2], "soft speech drew nearly as wide as loud speech")
+        XCTAssertGreaterThanOrEqual(halves[2], 0.6 * half, "loud speech opened only \(halves[2]) pt")
+        XCTAssertLessThanOrEqual(halves[2], half, "loud speech left the canvas")
+    }
+
+    /// Dust already drawn never reads the voice of this moment: changing the
+    /// last 0.4 s of the take changes only the newest dust near the birth point.
+    func testStardustOldDustIgnoresTheCurrentVoice() throws {
+        let base = Self.syntheticTake("calm").at(3.5)
+        let changed = 24
+        let size = Self.islandCanvas
+        var hushed = base.history
+        var shouted = base.history
+        for index in (hushed.count - changed)..<hushed.count {
+            hushed[index] = 0
+            shouted[index] = Self.stardustLevel(decibels: 6)
+        }
+        let original = try stardustRaster(history: base.history, spectrum: base.spectrum, size: size, phase: 0.3)
+        let quiet = try stardustRaster(history: hushed, spectrum: base.spectrum, size: size, phase: 0.3)
+        let loud = try stardustRaster(history: shouted, spectrum: base.spectrum, size: size, phase: 0.3)
+
+        // The changed ticks travel at most 1.06 of the record's speed for 25
+        // ticks; a grain's light reaches 4.5 pt past its centre.
+        let dust = HUDWaveform.Stardust.self
+        let reach = Double(changed + 1) * dust.step * 1.06 + 4.5
+        let old = 0...(dust.birthX(width: size.width) - reach)
+        for (name, other) in [("silence", quiet), ("loud", loud)] {
+            let untouched = original.difference(other, in: old)
+            let near = original.difference(other, in: (dust.birthX(width: size.width) - 30)...Double(size.width))
+            print(String(format: "STARDUST independence %@: old worst %.4f, newest worst %.4f", name, untouched.worst, near.worst))
+            XCTAssertEqual(untouched.worst, 0, "\(name) in the last 0.4 s changed dust drawn before it")
+            XCTAssertGreaterThan(near.worst, 0.05, "\(name) in the last 0.4 s did not change the newest dust")
+        }
+    }
+
+    /// The dust travels left at the record's speed whatever the voice does:
+    /// a grain's position depends only on its birth tick and age.
+    func testStardustTravelsLeftAtOneSpeedWhateverTheVoice() {
+        let dust = HUDWaveform.Stardust.self
+        let size = Self.islandCanvas
+        let series = Self.stardustSeries("energetic")
+        let loudLevels = series.levels.map { max($0, Self.stardustLevel(decibels: 4)) }
+        func grains(_ levels: [Double], at newest: Int) -> [Int: HUDWaveform.Stardust.Grain] {
+            var record = dust.Record()
+            let start = max(0, newest - Waveform.historyLength)
+            dust.update(
+                history: Array(levels[start..<newest]),
+                speechTops: [],
+                speechTop: VoiceMeter.defaultSpeechTop,
+                spectrum: Array(series.spectrum[start..<newest]),
+                written: newest,
+                into: &record
+            )
+            var list: [HUDWaveform.Stardust.Grain] = []
+            dust.grains(record: record, width: size.width, height: size.height, phase: 0, into: &list)
+            var byID: [Int: HUDWaveform.Stardust.Grain] = [:]
+            for grain in list { byID[grain.tick * 64 + grain.index] = grain }
+            return byID
+        }
+        var speeds: [Double] = []
+        for newest in stride(from: 200, through: 340, by: 20) {
+            let before = grains(series.levels, at: newest)
+            let after = grains(series.levels, at: newest + 6)
+            let loudBefore = grains(loudLevels, at: newest)
+            let loudAfter = grains(loudLevels, at: newest + 6)
+            for (id, grain) in before {
+                guard let later = after[id] else { continue }
+                let speed = (grain.x - later.x) / (6 / Waveform.sampleRate)
+                speeds.append(speed)
+                if let loudGrain = loudBefore[id], let loudLater = loudAfter[id] {
+                    let loudSpeed = (loudGrain.x - loudLater.x) / (6 / Waveform.sampleRate)
+                    XCTAssertEqual(loudSpeed, speed, accuracy: 1e-9, "a grain changed speed with the voice")
+                }
+            }
+        }
+        XCTAssertGreaterThan(speeds.count, 500, "too few grains were followed")
+        let mean = speeds.reduce(0, +) / Double(max(speeds.count, 1))
+        print(String(format: "STARDUST speed mean %.2f pt/s min %.2f max %.2f over %d grains", mean, speeds.min() ?? 0, speeds.max() ?? 0, speeds.count))
+        XCTAssertEqual(mean, dust.pointsPerSecond, accuracy: 3, "the dust travels at \(mean) pt/s")
+        XCTAssertGreaterThanOrEqual(speeds.min() ?? 0, 0.93 * dust.pointsPerSecond, "a grain slowed below the record")
+        XCTAssertLessThanOrEqual(speeds.max() ?? 0, 1.07 * dust.pointsPerSecond, "a grain outran the record")
+    }
+
+    /// Dust is born inside the island: no grain starts right of the birth
+    /// point, and the birth point's glow has fallen to almost nothing at the edge.
+    func testStardustIsBornInsideTheEdge() throws {
+        let dust = HUDWaveform.Stardust.self
+        let size = Self.islandCanvas
+        let snapshot = Self.constantSnapshot(level: Self.stardustLevel(decibels: 6))
+        var record = dust.Record()
+        dust.update(
+            history: snapshot.history,
+            speechTops: [],
+            speechTop: VoiceMeter.defaultSpeechTop,
+            spectrum: snapshot.spectrum,
+            written: nil,
+            into: &record
+        )
+        var grains: [HUDWaveform.Stardust.Grain] = []
+        for phase in [0.0, 0.5, 0.99] {
+            dust.grains(record: record, width: size.width, height: size.height, phase: phase, into: &grains)
+            let rightmost = grains.map(\.x).max() ?? 0
+            XCTAssertLessThanOrEqual(rightmost, dust.birthX(width: size.width) + 1e-9, "a grain was born right of the birth point")
+        }
+        let raster = try stardustRaster(history: snapshot.history, spectrum: snapshot.spectrum, size: size)
+        let width = Double(size.width)
+        let peak = raster.worst(in: (width - 20)...width)
+        let edge = raster.worst(in: (width - 1)...width)
+        print(String(format: "STARDUST birth peak alpha %.3f, edge column alpha %.3f", peak, edge))
+        XCTAssertGreaterThan(peak, 0.5, "the birth point does not glow")
+        XCTAssertLessThanOrEqual(edge, 0.15 * peak, "the island's edge cut the birth point's glow")
+    }
+
+    /// Recording one tick at a time writes the same record as replaying the
+    /// whole history, and an entry once written never changes.
+    func testStardustRecordIsCausalAndNeverRewritten() {
+        let dust = HUDWaveform.Stardust.self
+        let series = Self.stardustSeries("energetic")
+        var live = dust.Record()
+        var frozen: [Int: Double] = [:]
+        for newest in 1...series.levels.count {
+            let start = max(0, newest - Waveform.historyLength)
+            dust.update(
+                history: Array(series.levels[start..<newest]),
+                speechTops: [],
+                speechTop: VoiceMeter.defaultSpeechTop,
+                spectrum: Array(series.spectrum[start..<newest]),
+                written: newest,
+                into: &live
+            )
+            let first = live.written - live.count
+            if newest == Waveform.historyLength {
+                var replay = dust.Record()
+                dust.update(
+                    history: Array(series.levels[0..<newest]),
+                    speechTops: [],
+                    speechTop: VoiceMeter.defaultSpeechTop,
+                    spectrum: Array(series.spectrum[0..<newest]),
+                    written: nil,
+                    into: &replay
+                )
+                XCTAssertEqual(replay.open.count, live.open.count)
+                for index in 0..<min(replay.open.count, live.open.count) {
+                    XCTAssertEqual(replay.open[index], live.open[index], accuracy: 1e-12, "open \(index)")
+                    XCTAssertEqual(replay.line[index], live.line[index], accuracy: 1e-12, "line \(index)")
+                    XCTAssertEqual(replay.timbre[index], live.timbre[index], accuracy: 1e-12, "timbre \(index)")
+                }
+            }
+            for tick in [40, 150, 260] where tick >= first && tick < live.written {
+                let value = live.open[tick - first]
+                if let earlier = frozen[tick] {
+                    XCTAssertEqual(value, earlier, "the entry of tick \(tick) changed at sample \(newest)")
+                } else {
+                    frozen[tick] = value
+                }
+            }
+        }
+        XCTAssertEqual(live.replays, 1, "a continued take replayed its record")
+        XCTAssertLessThanOrEqual(live.count, Waveform.historyLength)
+
+        // A new take, whose count starts again, is recorded from its own start.
+        dust.update(
+            history: Array(series.levels[0..<30]),
+            speechTops: [],
+            speechTop: VoiceMeter.defaultSpeechTop,
+            spectrum: Array(series.spectrum[0..<30]),
+            written: 30,
+            into: &live
+        )
+        XCTAssertEqual(live.replays, 2)
+        XCTAssertEqual(live.count, 30)
+    }
+
+    /// The picture is continuous across a tick: the last moment of one tick
+    /// and the first of the next are the same picture, so a new sample never
+    /// makes the dust jump.
+    func testStardustIsContinuousAcrossTicks() throws {
+        let series = Self.stardustSeries("energetic")
+        let size = Self.islandCanvas
+        let scratch = VisualizerRenderScratch()
+        var worstOld = 0.0
+        var worstMean = 0.0
+        for newest in stride(from: 300, through: 355, by: 11) {
+            let start = newest - Waveform.historyLength
+            let late = try stardustRaster(
+                history: Array(series.levels[start..<newest]),
+                spectrum: Array(series.spectrum[start..<newest]),
+                size: size,
+                phase: 0.999,
+                written: newest,
+                scratch: scratch
+            )
+            let next = try stardustRaster(
+                history: Array(series.levels[(start + 1)..<(newest + 1)]),
+                spectrum: Array(series.spectrum[(start + 1)..<(newest + 1)]),
+                size: size,
+                phase: 0,
+                written: newest + 1,
+                scratch: scratch
+            )
+            let birth = HUDWaveform.Stardust.birthX(width: size.width)
+            let old = late.difference(next, in: 0...(birth - 16))
+            let whole = late.difference(next, in: 0...Double(size.width))
+            worstOld = max(worstOld, old.worst)
+            worstMean = max(worstMean, whole.mean)
+        }
+        print(String(format: "STARDUST tick seam: worst away from the birth point %.4f, worst mean %.5f", worstOld, worstMean))
+        XCTAssertLessThan(worstOld, 0.05, "the dust jumped \(worstOld) across a tick")
+        XCTAssertLessThan(worstMean, 0.01, "the picture changed by \(worstMean) across a tick")
+    }
+
+    /// The picture flows: two moments half a second apart are different
+    /// pictures, and neither is a flash of the other.
+    func testStardustFlowsBetweenTwoMoments() throws {
+        let take = Self.syntheticTake("calm")
+        let first = try rasterise(plain(take.at(3.10), .silk, size: Self.wideCanvas), size: Self.wideCanvas)
+        let second = try rasterise(plain(take.at(3.60), .silk, size: Self.wideCanvas), size: Self.wideCanvas)
         let difference = meanAlphaDifference(first, second)
-        print(String(format: "SILK motion mean alpha difference %.4f", difference))
-        XCTAssertGreaterThan(difference, 0.01, "the ribbons moved by only \(difference)")
-        XCTAssertLessThan(difference, 0.35, "the ribbons flashed by \(difference)")
+        print(String(format: "STARDUST motion mean alpha difference %.4f", difference))
+        XCTAssertGreaterThan(difference, 0.01, "the dust moved by only \(difference)")
+        XCTAssertLessThan(difference, 0.35, "the dust flashed by \(difference)")
     }
 
     /// A picture drawn without motion is the same picture whatever the clock
-    /// says.
-    func testSilkReduceMotionIgnoresTheClock() throws {
+    /// or the phase says.
+    func testStardustReduceMotionIgnoresTheClock() throws {
         let snapshot = Self.syntheticTake("calm").at(3.10)
         let first = try rasterise(
-            plain(snapshot, .silk, time: 0, reduceMotion: true, size: Self.wideCanvas),
+            plain(snapshot, .silk, phase: 0, time: 0, reduceMotion: true, size: Self.wideCanvas),
             size: Self.wideCanvas
         )
         let second = try rasterise(
-            plain(snapshot, .silk, time: 5, reduceMotion: true, size: Self.wideCanvas),
+            plain(snapshot, .silk, phase: 0.7, time: 5, reduceMotion: true, size: Self.wideCanvas),
             size: Self.wideCanvas
         )
-        XCTAssertGreaterThan(litPixels(first), 0, "the reduced-motion ribbons drew nothing")
-        XCTAssertEqual(worstAlphaDifference(first, second), 0, "the reduced-motion ribbons moved between two clocks")
+        XCTAssertGreaterThan(litPixels(first), 0, "the reduced-motion dust drew nothing")
+        XCTAssertEqual(worstAlphaDifference(first, second), 0, "the reduced-motion dust moved between two clocks")
     }
 
-    /// Nothing at all is painted outside the canvas the ribbons are handed.
-    func testSilkDrawsNothingOutsideItsCanvas() throws {
+    /// Nothing at all is painted outside the canvas the dust is handed.
+    func testStardustDrawsNothingOutsideItsCanvas() throws {
         let margin: CGFloat = 24
         let outer = CGSize(
             width: Self.wideCanvas.width + margin * 2,
             height: Self.wideCanvas.height + margin * 2
         )
         let bitmap = try rasterise(
-            plain(Self.constantSnapshot(level: 1), .silk, size: Self.wideCanvas),
+            inset(Self.constantSnapshot(level: 1), .silk, size: Self.wideCanvas, margin: margin),
             size: outer
         )
-        let canvas = CGRect(
-            x: margin,
-            y: margin,
-            width: Self.wideCanvas.width,
-            height: Self.wideCanvas.height
-        )
+        let canvas = CGRect(x: margin, y: margin, width: Self.wideCanvas.width, height: Self.wideCanvas.height)
         var worst = 0.0
         for y in 0..<bitmap.pixelsHigh {
             for x in 0..<bitmap.pixelsWide {
@@ -719,27 +1109,214 @@ extension VisualizerRedesignTests {
                 worst = max(worst, colour(bitmap, x, y).alpha)
             }
         }
-        XCTAssertLessThan(worst, 0.01, "the ribbons painted \(worst) outside their canvas")
+        XCTAssertLessThan(worst, 0.01, "the dust painted \(worst) outside its canvas")
     }
 
-    /// The ribbons are different colours, so the layers read as ribbons rather
-    /// than as one wash.
-    func testSilkRibbonsCarryDistinctHues() throws {
+    /// The renderer's light, drawn by deposits and shared kernels, matches the
+    /// exact model it stands for: every grain its own Gaussian core and
+    /// windowed Lorentzian halo, the line, the nebula and the birth point
+    /// evaluated at every pixel, mapped through the same ramp.
+    func testStardustFastLightMatchesTheExactModel() throws {
+        let dust = HUDWaveform.Stardust.self
+        var cases: [(String, Snapshot, CGSize)] = []
+        for name in ["calm", "energetic"] {
+            let take = Self.syntheticTake(name)
+            for moment in [2.0, 3.3, 5.5] {
+                cases.append(("\(name)@\(moment)", take.at(moment), Self.islandCanvas))
+            }
+            cases.append(("\(name)@4.4 wide", take.at(4.4), CGSize(width: 520, height: 44)))
+        }
+        cases.append(("silence", Self.syntheticTake("silence").at(4.0), Self.islandCanvas))
+        cases.append(("loud +6 dB", Self.constantSnapshot(level: Self.stardustLevel(decibels: 6)), Self.islandCanvas))
+        let stops = MeterRamp.stops(for: .black)
+        for (label, snapshot, size) in cases {
+            for phase in [0.0, 0.5] {
+                let fast = try stardustRaster(history: snapshot.history, spectrum: snapshot.spectrum, size: size, phase: phase)
+                var record = dust.Record()
+                dust.update(
+                    history: snapshot.history,
+                    speechTops: [],
+                    speechTop: VoiceMeter.defaultSpeechTop,
+                    spectrum: snapshot.spectrum,
+                    written: nil,
+                    into: &record
+                )
+                let exact = Self.exactStardustAlpha(record: record, size: size, phase: phase, stops: stops)
+                XCTAssertEqual(exact.count, fast.alpha.count)
+                var differences = zip(exact, fast.alpha).map { abs($0 - $1) }
+                differences.sort()
+                let mean = differences.reduce(0, +) / Double(differences.count)
+                let p99 = differences[Int(Double(differences.count - 1) * 0.99)]
+                if let directory = Self.evidence, phase == 0 {
+                    let stem = label.replacingOccurrences(of: " ", with: "_")
+                    Self.writeAlpha(exact, width: fast.width, height: fast.height, to: directory.appendingPathComponent("exact-\(stem).png"))
+                    Self.writeAlpha(fast.alpha, width: fast.width, height: fast.height, to: directory.appendingPathComponent("fast-\(stem).png"))
+                    let signed = zip(fast.alpha, exact).map { min(max(0.5 + 4 * ($0 - $1), 0), 1) }
+                    Self.writeAlpha(signed, width: fast.width, height: fast.height, to: directory.appendingPathComponent("diff-\(stem).png"))
+                }
+                let exactInk = exact.reduce(0, +), fastInk = fast.alpha.reduce(0, +)
+                let inkError = abs(fastInk - exactInk) / max(exactInk, 1e-9)
+                print(String(
+                    format: "STARDUST-EXACT %@ phase %.1f mean %.2f p99 %.2f max %.2f levels, ink %.2f%%",
+                    label, phase, mean * 255, p99 * 255, (differences.last ?? 0) * 255, inkError * 100
+                ))
+                XCTAssertLessThanOrEqual(mean * 255, 1.5, "\(label): mean alpha differs from the exact model by \(mean * 255) levels")
+                XCTAssertLessThanOrEqual(p99 * 255, 10, "\(label): p99 alpha differs from the exact model by \(p99 * 255) levels")
+                XCTAssertLessThanOrEqual(inkError, 0.03, "\(label): total ink differs from the exact model by \(inkError * 100)%")
+            }
+        }
+    }
+
+    /// Writes alpha in `0...1` as a grey PNG.
+    static func writeAlpha(_ alpha: [Double], width: Int, height: Int, to url: URL) {
+        guard let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
+            samplesPerPixel: 1, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceWhite,
+            bytesPerRow: width, bitsPerPixel: 8
+        ), let data = bitmap.bitmapData else { return }
+        for index in 0..<(width * height) { data[index] = UInt8(min(max(alpha[index], 0), 1) * 255) }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? bitmap.representation(using: .png, properties: [:])?.write(to: url)
+    }
+
+    /// The exact model, pixel by pixel, as alpha in `0...1`.
+    static func exactStardustAlpha(
+        record: HUDWaveform.Stardust.Record,
+        size: CGSize,
+        phase: Double,
+        stops: MeterStops
+    ) -> [Double] {
+        let dust = HUDWaveform.Stardust.self
+        let scale = Double(Self.scale)
+        let wide = Int(size.width) * Self.scale, high = Int(size.height) * Self.scale
+        var light = [Double](repeating: 0, count: wide * high)
+        var grains: [HUDWaveform.Stardust.Grain] = []
+        dust.grains(record: record, width: size.width, height: size.height, phase: phase, into: &grains)
+        for grain in grains {
+            let reach = grain.extent
+            let x0 = max(0, Int(((grain.x - reach) * scale).rounded(.down)))
+            let x1 = min(wide - 1, Int(((grain.x + reach) * scale).rounded(.up)))
+            let y0 = max(0, Int(((grain.y - reach) * scale).rounded(.down)))
+            let y1 = min(high - 1, Int(((grain.y + reach) * scale).rounded(.up)))
+            guard x0 <= x1, y0 <= y1 else { continue }
+            for py in y0...y1 {
+                for px in x0...x1 {
+                    let dx = (Double(px) + 0.5) / scale - grain.x
+                    let dy = (Double(py) + 0.5) / scale - grain.y
+                    let d2 = dx * dx + dy * dy
+                    let width = VisualizerCGRenderer.stardustCore(radius: grain.core, scale: scale)
+                    let core = width.gain * exp(-d2 / (2 * width.sigma * width.sigma))
+                    let window = VisualizerCGRenderer.stardustHaloWindow(distance: d2.squareRoot(), extent: grain.extent)
+                    let halo = grain.haloWeight * grain.halo * grain.halo / (d2 + grain.halo * grain.halo) * window
+                    light[py * wide + px] += grain.intensity * (core + halo)
+                }
+            }
+        }
+        var columns: [HUDWaveform.Stardust.Column] = []
+        dust.columns(
+            record: record, width: size.width, height: size.height, phase: phase,
+            reduceMotion: false, resolution: scale, into: &columns
+        )
+        let emitter = dust.emitter(record: record, width: size.width, height: size.height)
+        var alpha = [Double](repeating: 0, count: wide * high)
+        for py in 0..<high {
+            let y = (Double(py) + 0.5) / scale
+            for px in 0..<wide {
+                var intensity = light[py * wide + px]
+                if px < columns.count {
+                    let column = columns[px]
+                    let d2 = (y - column.centre) * (y - column.centre)
+                    intensity += column.line * (1 / (d2 + 4) + 2.2 * exp(-d2 / 0.2048))
+                    intensity += column.nebula * exp(-d2 / (2 * column.nebulaWidth * column.nebulaWidth))
+                }
+                let ex = ((Double(px) + 0.5) / scale - emitter.x) * 0.7
+                let ey = y - emitter.y
+                let e2 = ex * ex + ey * ey
+                intensity += emitter.strength * (2 * exp(-e2 / 0.72) + 0.6 * exp(-e2 / (2 * emitter.width * emitter.width)))
+                let t = 1 - exp(-0.42 * intensity)
+                var r: Double, g: Double, b: Double
+                if t < 0.5 {
+                    let k = t / 0.5
+                    r = stops.floor.red + (stops.body.red - stops.floor.red) * k
+                    g = stops.floor.green + (stops.body.green - stops.floor.green) * k
+                    b = stops.floor.blue + (stops.body.blue - stops.floor.blue) * k
+                } else if t < 0.8 {
+                    let k = (t - 0.5) / 0.3
+                    r = stops.body.red + (stops.peak.red - stops.body.red) * k
+                    g = stops.body.green + (stops.peak.green - stops.body.green) * k
+                    b = stops.body.blue + (stops.peak.blue - stops.body.blue) * k
+                } else {
+                    let k = (t - 0.8) / 0.2
+                    r = stops.peak.red + (stops.specular.red - stops.peak.red) * k
+                    g = stops.peak.green + (stops.specular.green - stops.peak.green) * k
+                    b = stops.peak.blue + (stops.specular.blue - stops.peak.blue) * k
+                }
+                let level = min(1, t * 1.5)
+                alpha[py * wide + px] = (min(255, max(r, max(g, b)) * level * 255 + 0.5)).rounded(.down) / 255
+            }
+        }
+        return alpha
+    }
+
+    /// Dense dust heats through the gold ramp toward its specular stop, so
+    /// the stream reads as light rather than one flat wash of gold.
+    /// A grain's halo is blurred in a coarser plane and scaled back up; the
+    /// light it lands must be centred where the grain is, at every scale and on
+    /// a canvas with an odd number of pixels.
+    func testStardustHaloIsCentredOnItsGrain() {
+        for (width, scale) in [(322.0, 1.0), (322.0, 2.0), (322.0, 3.0), (160.5, 2.0), (107.0, 3.0)] {
+            let plane = VisualizerCGRenderer.StardustPlane(
+                scale: scale,
+                pixelsWide: Int((width * scale).rounded(.up)),
+                pixelsHigh: Int((26 * scale).rounded(.up))
+            )
+            for x in [10.0, width / 2 + 0.3, width - 12.0] {
+                for halo in [0.95, 1.3, 1.6] {
+                    let scratch = VisualizerRenderScratch()
+                    scratch.stardustLight = [Float](repeating: 0, count: plane.count)
+                    // A halo a thousand times its core's weight, so the light's
+                    // centre is the halo's centre.
+                    let grain = HUDWaveform.Stardust.Grain(
+                        x: x, y: 12.7, core: 0.2, intensity: 1, halo: halo,
+                        haloWeight: 1000, extent: 2.6 * halo, tick: 0, index: 0
+                    )
+                    VisualizerCGRenderer.splatStardust(grains: [grain], plane: plane, scratch: scratch)
+                    var total = 0.0, sumX = 0.0, sumY = 0.0
+                    for py in 0..<plane.pixelsHigh {
+                        for px in 0..<plane.pixelsWide {
+                            let light = Double(scratch.stardustLight[py * plane.pixelsWide + px])
+                            total += light
+                            sumX += light * (Double(px) + 0.5) / scale
+                            sumY += light * (Double(py) + 0.5) / scale
+                        }
+                    }
+                    XCTAssertGreaterThan(total, 0)
+                    let label = "width \(width) at \(scale)x, x \(x), halo \(halo)"
+                    XCTAssertEqual(sumX / total, x, accuracy: 0.05, label)
+                    XCTAssertEqual(sumY / total, 12.7, accuracy: 0.05, label)
+                }
+            }
+        }
+    }
+
+    func testStardustHeatsThroughTheGoldRamp() throws {
         let bitmap = try rasterise(
             plain(Self.constantSnapshot(level: 1), .silk, size: Self.wideCanvas),
             size: Self.wideCanvas
         )
-        let column = bitmap.pixelsWide / 2
         var low = Double.infinity
         var high = -Double.infinity
-        for y in 0..<bitmap.pixelsHigh {
-            let pixel = colour(bitmap, column, y)
-            guard pixel.alpha > 0.5 else { continue }
-            low = min(low, pixel.red - pixel.blue)
-            high = max(high, pixel.red - pixel.blue)
+        for x in stride(from: bitmap.pixelsWide / 2, to: bitmap.pixelsWide, by: 2) {
+            for y in 0..<bitmap.pixelsHigh {
+                let pixel = colour(bitmap, x, y)
+                guard pixel.alpha > 0.1 else { continue }
+                low = min(low, pixel.red - pixel.blue)
+                high = max(high, pixel.red - pixel.blue)
+            }
         }
-        print(String(format: "SILK centre column red-blue range %.3f", high - low))
-        XCTAssertGreaterThan(high - low, 0.08, "the centre column carried one hue")
+        print(String(format: "STARDUST red-blue range %.3f, lowest %.3f", high - low, low))
+        XCTAssertGreaterThan(high - low, 0.08, "the dust carried one hue")
+        XCTAssertGreaterThanOrEqual(low, 0, "lit dust is bluer than it is red, so the channels are out of order")
     }
 }
 
@@ -1337,7 +1914,7 @@ extension VisualizerRedesignTests {
         )
     }
 
-    func testStretchAndSilkExpandDynamicRangeBetweenMediumAndLoudSpeech() {
+    func testStretchAndStardustExpandDynamicRangeBetweenMediumAndLoudSpeech() {
         let stretch = HUDWaveform.Stretch.self
         let silentBar = stretch.bars(
             history: [Double](repeating: 0, count: Waveform.historyLength),
@@ -1379,28 +1956,21 @@ extension VisualizerRedesignTests {
         XCTAssertGreaterThan(medHeight, Double(stretch.minHeight))
         XCTAssertGreaterThan(loudHeight / medHeight, 1.8)
 
-        let silk = HUDWaveform.Silk.self
-        for ribbon in 0..<silk.ribbonCount {
-            XCTAssertLessThanOrEqual(
-                silk.thicknessShare[ribbon] + silk.centreShare[ribbon],
-                1.0 + 1e-9,
-                "ribbon \(ribbon) shares overflow canvas reach"
+        let dust = HUDWaveform.Stardust.self
+        func dustOpening(_ level: Double) -> Double {
+            var record = dust.Record()
+            dust.update(
+                history: [Double](repeating: level, count: Waveform.historyLength),
+                speechTops: [],
+                speechTop: VoiceMeter.defaultSpeechTop,
+                spectrum: [],
+                written: nil,
+                into: &record
             )
+            return record.open.last ?? 0
         }
-        let reach = silk.reach(forHeight: Self.wideCanvas.height)
-        func peakExcursion(energy: Double) -> Double {
-            var peak = 0.0
-            for index in 0..<silk.sampleCount {
-                let u = Double(index) / Double(silk.sampleCount - 1)
-                let taper = silk.cachedEdges[index]
-                let centre = abs(silk.centreOffset(ribbon: 0, u: u, energy: energy, reach: reach, time: 1.75, taper: taper))
-                let half = silk.halfThickness(ribbon: 0, u: u, energy: energy, reach: reach, time: 1.75, taper: taper)
-                peak = max(peak, Double(centre + half))
-            }
-            return peak
-        }
-        let silkMedium = peakExcursion(energy: 0.58)
-        let silkLoud = peakExcursion(energy: 0.85)
-        XCTAssertGreaterThan(silkLoud / silkMedium, 1.8)
+        XCTAssertEqual(dustOpening(0), 0, accuracy: 1e-9)
+        XCTAssertGreaterThan(dustOpening(0.85), dustOpening(0.58))
+        XCTAssertGreaterThan(dustOpening(0.58), dustOpening(0.3))
     }
 }

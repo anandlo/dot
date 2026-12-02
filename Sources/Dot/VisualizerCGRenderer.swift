@@ -18,6 +18,13 @@ struct VisualizerFrame: Sendable {
     var ceiling: Double = 1
     var speechTop: Double = VoiceMeter.defaultSpeechTop
     var speechTops: [Double] = []
+    /// How many samples the meter had written when `history` was copied, so a
+    /// renderer can tell new samples from ones it has already recorded. `nil`
+    /// for a history with no meter behind it, such as a still.
+    var writtenSamples: Int?
+    /// How many decibels the meter's window spans, so a difference of two
+    /// meter positions can be read in decibels.
+    var windowSpanDB: Double = HUDWaveform.Stardust.defaultSpanDB
     var reveal: Double = 1
     var reduceMotion: Bool = false
     var highlight: Bool = true
@@ -58,10 +65,35 @@ final class VisualizerRenderScratch {
     var strandPoints: [[CGPoint]] = []
     var strandHeats: [[Double]] = []
 
-    var silkEnergies: [Double] = []
-    var silkTop: [CGPoint] = []
-    var silkBottom: [CGPoint] = []
-    var silkHalfThickness: [CGFloat] = []
+    /// The stardust's record, carried from frame to frame so entries already
+    /// written are never recomputed.
+    var stardustRecord = HUDWaveform.Stardust.Record()
+    var stardustGrains: [HUDWaveform.Stardust.Grain] = []
+    var stardustColumns: [HUDWaveform.Stardust.Column] = []
+    var stardustSeeds = HUDWaveform.Stardust.Seeds()
+    var stardustLight: [Float] = []
+    var stardustBlur: [Float] = []
+    var stardustHalo: [Float] = []
+    var stardustHaloBlur: [Float] = []
+    var stardustHaloSum: [Float] = []
+    var stardustHaloKernels: [[Float]] = []
+    var stardustHaloKernelSize = (0.0, 0.0)
+    var stardustHaloKernelRadii: [(Int, Int)] = []
+    var stardustHaloGains: [Double] = []
+    var stardustWeights: [Float] = []
+    var stardustCentre: [Float] = []
+    var stardustLine: [Float] = []
+    var stardustNebula: [Float] = []
+    var stardustNebulaReach: [Float] = []
+    var stardustRowA: [Float] = []
+    var stardustRowB: [Float] = []
+    var stardustTable: [[UInt8]] = []
+    var stardustTableStops: MeterStops?
+    var stardustChannels: [UInt8] = []
+    var stardustTemp: [UInt8] = []
+    var stardustCtx: CGContext?
+    var stardustWidth = 0
+    var stardustHeight = 0
 
     func ensureContext(
         _ slot: inout CGContext?,
@@ -114,7 +146,7 @@ enum VisualizerCGRenderer {
         case .matrix:
             drawMatrix(frame, in: ctx, size: size, scratch: scratch)
         case .silk:
-            drawSilk(frame, in: ctx, size: size, scratch: scratch)
+            drawStardust(frame, in: ctx, size: size, scratch: scratch)
         case .filament:
             drawFilament(frame, in: ctx, size: size, scratch: scratch)
         case .haloEdge:
@@ -971,7 +1003,7 @@ enum VisualizerCGRenderer {
             rowBytes: activeDst.bytesPerRow
         )
         var background: [UInt8] = [0, 0, 0, 0]
-        let flags = vImage_Flags(kvImageBackgroundColorFill)
+        let flags = vImage_Flags(kvImageBackgroundColorFill | kvImageDoNotTile)
         let tempBytes = vImageTentConvolve_ARGB8888(
             &srcBuf,
             &dstBuf,
@@ -1387,143 +1419,560 @@ enum VisualizerCGRenderer {
         ctx.restoreGState()
     }
 
-    // MARK: - 03 Silk
+    // MARK: - 04 Stardust
 
-    private static func drawSilk(
+    /// Draws the stardust as light: every grain's core and halo are deposited
+    /// into float planes and blurred once by their shared kernels, the silence
+    /// line, the nebula and the birth point are added, and the light is mapped
+    /// through the material's gold ramp, `t = 1 - exp(-0.42 I)`, so dense dust
+    /// heats toward the specular stop instead of clipping.
+    private static func drawStardust(
         _ frame: VisualizerFrame,
         in ctx: CGContext,
         size: CGSize,
         scratch: VisualizerRenderScratch?
     ) {
-        let Silk = HUDWaveform.Silk.self
-        let mid = size.height / 2
-        let reach = Silk.reach(forHeight: size.height)
-        let controls = Silk.windowControls(history: frame.history, reduceMotion: frame.reduceMotion)
-        let inset = min(Silk.inset, size.width / 2)
-        let width = size.width - inset * 2
-        guard width > 1 else { return }
-        let clock = frame.reduceMotion ? 0 : frame.effectiveTime
-        let count = Silk.sampleCount
-        let last = Double(count - 1)
-
+        let dust = HUDWaveform.Stardust.self
         let s = scratch ?? VisualizerRenderScratch()
-        s.silkEnergies.removeAll(keepingCapacity: true)
-        if s.silkEnergies.capacity < count { s.silkEnergies.reserveCapacity(count) }
-        for index in 0..<count {
-            s.silkEnergies.append(Silk.energy(controls, at: Double(index) / last))
-        }
-        let framePeak = s.silkEnergies.max() ?? 0
-        let fillScale = Silk.fillOpacityScale(for: framePeak)
-        let rimScale = Silk.rimOpacityScale(for: framePeak)
+        dust.update(
+            history: frame.history,
+            speechTops: frame.speechTops,
+            speechTop: frame.speechTop,
+            spectrum: frame.spectrumHistory,
+            written: frame.writtenSamples,
+            spanDB: frame.windowSpanDB,
+            into: &s.stardustRecord
+        )
+        let scale = max(1.0, min(3.0, Double(hypot(ctx.ctm.a, ctx.ctm.b))))
+        let pixelsWide = max(1, Int((Double(size.width) * scale).rounded(.up)))
+        let pixelsHigh = max(1, Int((Double(size.height) * scale).rounded(.up)))
+        guard let target = s.ensureContext(
+                  &s.stardustCtx,
+                  width: &s.stardustWidth,
+                  height: &s.stardustHeight,
+                  targetWidth: pixelsWide,
+                  targetHeight: pixelsHigh,
+                  colorSpace: colorSpace,
+                  clear: false
+              ),
+              let raw = target.data
+        else { return }
+        let plane = StardustPlane(scale: scale, pixelsWide: pixelsWide, pixelsHigh: pixelsHigh)
+        clear(&s.stardustLight, count: plane.count)
 
-        let gradientStart = CGPoint(x: 0, y: mid - reach)
-        let gradientEnd = CGPoint(x: 0, y: mid + reach)
-
-        if s.silkTop.capacity < count { s.silkTop.reserveCapacity(count) }
-        if s.silkBottom.capacity < count { s.silkBottom.reserveCapacity(count) }
-        if s.silkHalfThickness.capacity < count { s.silkHalfThickness.reserveCapacity(count) }
-
-        for ribbon in 0..<Silk.ribbonCount {
-            s.silkTop.removeAll(keepingCapacity: true)
-            s.silkBottom.removeAll(keepingCapacity: true)
-            s.silkHalfThickness.removeAll(keepingCapacity: true)
-
-            for index in 0..<count {
-                let u = Double(index) / last
-                let taper = Silk.cachedEdges[index]
-                let energy = s.silkEnergies[index]
-                let x = inset + CGFloat(u) * width
-                let centre = mid + Silk.centreOffset(
-                    ribbon: ribbon,
-                    u: u,
-                    energy: energy,
-                    reach: reach,
-                    time: clock,
-                    taper: taper
-                )
-                let half = Silk.halfThickness(
-                    ribbon: ribbon,
-                    u: u,
-                    energy: energy,
-                    reach: reach,
-                    time: clock,
-                    taper: taper
-                )
-                s.silkTop.append(CGPoint(x: x, y: centre - half))
-                s.silkBottom.append(CGPoint(x: x, y: centre + half))
-                s.silkHalfThickness.append(half)
-            }
-
-            let band = CGMutablePath()
-            band.move(to: s.silkTop[0])
-            for point in s.silkTop.dropFirst() { band.addLine(to: point) }
-            for point in s.silkBottom.reversed() { band.addLine(to: point) }
-            band.closeSubpath()
-
-            let lit = MeterRamp.rgb(
-                level: min(Silk.fillStops[ribbon], MeterRamp.bodyPosition),
-                material: frame.material
+        if !frame.reduceMotion {
+            dust.grains(
+                record: s.stardustRecord,
+                seeds: &s.stardustSeeds,
+                width: size.width,
+                height: size.height,
+                phase: frame.phase,
+                into: &s.stardustGrains
             )
-            let shaded = MeterRamp.rgb(level: 0, material: frame.material)
-            if let bandGrad = gradient(
-                colors: [
-                    rampColor(lit, opacity: Silk.topInk[ribbon] * fillScale),
-                    rampColor(shaded, opacity: Silk.bottomInk[ribbon] * fillScale),
-                ],
-                locations: [0, 1]
-            ) {
-                ctx.saveGState()
-                ctx.addPath(band)
-                ctx.clip()
-                ctx.drawLinearGradient(
-                    bandGrad,
-                    start: gradientStart,
-                    end: gradientEnd,
-                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
-                )
-                ctx.restoreGState()
-            }
+            splatStardust(grains: s.stardustGrains, plane: plane, scratch: s)
+        }
+        dust.columns(
+            record: s.stardustRecord,
+            width: size.width,
+            height: size.height,
+            phase: frame.phase,
+            reduceMotion: frame.reduceMotion,
+            resolution: scale,
+            into: &s.stardustColumns
+        )
+        addStardustColumns(s.stardustColumns, plane: plane, scratch: s)
+        addStardustEmitter(
+            dust.emitter(record: s.stardustRecord, width: size.width, height: size.height),
+            plane: plane,
+            into: &s.stardustLight
+        )
+        toneStardust(
+            plane: plane,
+            stops: MeterRamp.stops(for: frame.material),
+            reveal: frame.shownReveal,
+            bytesPerRow: target.bytesPerRow,
+            scratch: s,
+            into: raw
+        )
 
-            let rimLevel = Silk.rimStops[ribbon]
-            let upper = MeterRamp.specularBand(level: rimLevel, material: frame.material)
-            let lower = MeterRamp.rgb(level: rimLevel, material: frame.material)
-            ctx.saveGState()
-            ctx.setLineWidth(Silk.rimWidth)
-            ctx.setLineCap(.round)
-            ctx.setLineJoin(.round)
+        guard let image = target.makeImage() else { return }
+        ctx.saveGState()
+        ctx.clip(to: CGRect(origin: .zero, size: size))
+        ctx.interpolationQuality = .low
+        ctx.translateBy(x: 0, y: size.height)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(image, in: CGRect(
+            x: 0,
+            y: 0,
+            width: CGFloat(Double(pixelsWide) / scale),
+            height: CGFloat(Double(pixelsHigh) / scale)
+        ))
+        ctx.restoreGState()
+    }
 
-            for contourIndex in 0..<2 {
-                let contour = contourIndex == 0 ? s.silkTop : s.silkBottom
-                let path = CGMutablePath()
-                var inRun = false
-                var runHasMultiple = false
-                var runFirst = CGPoint.zero
-                for index in 0..<count {
-                    if s.silkHalfThickness[index] >= Silk.rimMinimumHalfThickness {
-                        if !inRun {
-                            inRun = true
-                            runHasMultiple = false
-                            runFirst = contour[index]
-                        } else {
-                            if !runHasMultiple {
-                                path.move(to: runFirst)
-                                runHasMultiple = true
-                            }
-                            path.addLine(to: contour[index])
-                        }
-                    } else {
-                        inRun = false
-                        runHasMultiple = false
+    /// Zeroes the first `count` floats of `buffer`, growing it when it is short.
+    private static func clear(_ buffer: inout [Float], count: Int) {
+        if buffer.count < count {
+            buffer = [Float](repeating: 0, count: count)
+            return
+        }
+        buffer.withUnsafeMutableBufferPointer { pointer in
+            guard let base = pointer.baseAddress else { return }
+            vDSP_vclr(base, 1, vDSP_Length(count))
+        }
+    }
+
+    /// The light plane's geometry: one float a display pixel, row zero at the top.
+    struct StardustPlane {
+        let scale: Double
+        let pixelsWide: Int
+        let pixelsHigh: Int
+        var count: Int { pixelsWide * pixelsHigh }
+
+        /// The halo plane is coarser by `haloFactor` on each axis.
+        var haloFactor: Int { max(1, Int(scale.rounded())) }
+        var haloWide: Int { (pixelsWide + haloFactor - 1) / haloFactor }
+        var haloHigh: Int { (pixelsHigh + haloFactor - 1) / haloFactor }
+        /// A halo cell's size in points on each axis.
+        var haloCellX: Double { Double(pixelsWide) / (Double(haloWide) * scale) }
+        var haloCellY: Double { Double(pixelsHigh) / (Double(haloHigh) * scale) }
+    }
+
+    /// The halo half widths halos are drawn with, in points: a grain's halo
+    /// is drawn with the nearest, each one standing for a third of the range.
+    static let stardustHaloRadii: [Double] = [0.95, 1.25, 1.55]
+    static let stardustHaloBounds: (Double, Double) = (1.1, 1.4)
+
+    /// The core a grain of `radius` points is drawn with at `scale` pixels a
+    /// point. A core narrower than half a pixel would flicker as it crosses
+    /// pixels, so it is widened to half a pixel and dimmed to keep its light.
+    static func stardustCore(radius: Double, scale: Double) -> (sigma: Double, gain: Double) {
+        let sigma = max(radius, 0.5 / scale)
+        return (sigma, (radius / sigma) * (radius / sigma))
+    }
+
+    /// The halo's window: one inside `0.6 * extent`, closing smoothly to zero at `extent`.
+    static func stardustHaloWindow(distance: Double, extent: Double) -> Double {
+        let inner = 0.6 * extent
+        if distance >= extent { return 0 }
+        if distance <= inner { return 1 }
+        let t = (distance - inner) / (0.4 * extent)
+        return 1 - t * t * (3 - 2 * t)
+    }
+
+    /// The light a windowed halo of unit weight and half width `h` gives over
+    /// the plane, divided by `h^2`; the same for every `h`.
+    static let stardustHaloEnergy: Double = {
+        let steps = 20_000
+        let reach = 2.6
+        var sum = 0.0
+        var index = 0
+        while index < steps {
+            let u = (Double(index) + 0.5) * reach / Double(steps)
+            sum += stardustHaloWindow(distance: u, extent: reach) / (u * u + 1) * 2 * Double.pi * u
+            index += 1
+        }
+        return sum * reach / Double(steps)
+    }()
+
+    /// Draws every grain's Gaussian core exactly and deposits its halo as a
+    /// point in a coarser plane for its width class, which one windowed
+    /// Lorentzian of that class's width blurs.
+    ///
+    /// A halo deposit carries the grain's whole halo light, so each halo is as
+    /// bright in total as the one it stands for; only its width is rounded.
+    static func splatStardust(
+        grains: [HUDWaveform.Stardust.Grain],
+        plane: StardustPlane,
+        scratch s: VisualizerRenderScratch
+    ) {
+        let count = plane.count
+        let haloCount = plane.haloWide * plane.haloHigh
+        let classes = stardustHaloRadii.count
+        clear(&s.stardustHalo, count: classes * haloCount)
+        clear(&s.stardustHaloSum, count: haloCount)
+        if s.stardustWeights.count < 32 { s.stardustWeights = [Float](repeating: 0, count: 32) }
+        if s.stardustBlur.count < count { s.stardustBlur = [Float](repeating: 0, count: count) }
+        if s.stardustHaloBlur.count < haloCount { s.stardustHaloBlur = [Float](repeating: 0, count: haloCount) }
+        let scale = plane.scale
+        if s.stardustHaloKernelSize != (plane.haloCellX, plane.haloCellY) {
+            let cellX = plane.haloCellX, cellY = plane.haloCellY
+            s.stardustHaloKernelSize = (cellX, cellY)
+            s.stardustHaloKernels = []
+            s.stardustHaloKernelRadii = []
+            s.stardustHaloGains = []
+            for h in stardustHaloRadii {
+                let extent = 2.6 * h
+                let radiusX = Int((extent / cellX).rounded(.up)), radiusY = Int((extent / cellY).rounded(.up))
+                var kernel: [Float] = []
+                var total = 0.0
+                for j in -radiusY...radiusY {
+                    for i in -radiusX...radiusX {
+                        let dx = Double(i) * cellX, dy = Double(j) * cellY
+                        let d2 = dx * dx + dy * dy
+                        let k = stardustHaloWindow(distance: d2.squareRoot(), extent: extent) / (d2 + h * h)
+                        kernel.append(Float(k))
+                        total += k * cellX * cellY
                     }
                 }
-                if !path.isEmpty {
-                    let tint = contourIndex == 0 ? upper : lower
-                    ctx.setStrokeColor(rampColor(tint, opacity: Silk.rimInk[ribbon] * rimScale))
-                    ctx.addPath(path)
-                    ctx.strokePath()
+                s.stardustHaloKernels.append(kernel)
+                s.stardustHaloKernelRadii.append((radiusX, radiusY))
+                s.stardustHaloGains.append(stardustHaloEnergy / total)
+            }
+        }
+
+        let pixelsWide = plane.pixelsWide, pixelsHigh = plane.pixelsHigh
+        let haloWide = plane.haloWide, haloHigh = plane.haloHigh
+        let haloX = scale * Double(haloWide) / Double(pixelsWide)
+        let haloY = scale * Double(haloHigh) / Double(pixelsHigh)
+        let gains = (s.stardustHaloGains[0], s.stardustHaloGains[1], s.stardustHaloGains[2])
+        let bounds = stardustHaloBounds
+        grains.withUnsafeBufferPointer { all in
+        s.stardustLight.withUnsafeMutableBufferPointer { lightPlane in
+        s.stardustWeights.withUnsafeMutableBufferPointer { weightBuffer in
+        s.stardustHalo.withUnsafeMutableBufferPointer { haloPlane in
+            guard let lightBase = lightPlane.baseAddress, let weights = weightBuffer.baseAddress,
+                  let halo = haloPlane.baseAddress else { return }
+            var n = 0
+            while n < all.count {
+                let grain = all[n]
+                n += 1
+                let core = stardustCore(radius: grain.core, scale: scale)
+                stampCore(
+                    grain.intensity * core.gain,
+                    x: grain.x * scale - 0.5,
+                    y: grain.y * scale - 0.5,
+                    sigma: core.sigma * scale,
+                    wide: pixelsWide,
+                    high: pixelsHigh,
+                    weights: weights,
+                    into: lightBase
+                )
+                let width = grain.halo
+                let band = width < bounds.0 ? 0 : (width < bounds.1 ? 1 : 2)
+                let gain = band == 0 ? gains.0 : (band == 1 ? gains.1 : gains.2)
+                deposit(
+                    grain.intensity * grain.haloWeight * width * width * gain,
+                    x: grain.x * haloX - 0.5,
+                    y: grain.y * haloY - 0.5,
+                    wide: haloWide,
+                    high: haloHigh,
+                    into: halo + band * haloCount
+                )
+            }
+        }
+        }
+        }
+        }
+
+        let rowBytes = pixelsWide * MemoryLayout<Float>.stride
+        s.stardustLight.withUnsafeMutableBufferPointer { lightPlane in
+        s.stardustBlur.withUnsafeMutableBufferPointer { blurPlane in
+            guard let light = lightPlane.baseAddress, let blur = blurPlane.baseAddress else { return }
+            var out = vImage_Buffer(data: blur, height: vImagePixelCount(pixelsHigh), width: vImagePixelCount(pixelsWide), rowBytes: rowBytes)
+            let haloRowBytes = haloWide * MemoryLayout<Float>.stride
+            s.stardustHalo.withUnsafeMutableBufferPointer { haloPlane in
+            s.stardustHaloBlur.withUnsafeMutableBufferPointer { haloBlurPlane in
+            s.stardustHaloSum.withUnsafeMutableBufferPointer { haloSumPlane in
+                guard let deposits = haloPlane.baseAddress, let blurredBase = haloBlurPlane.baseAddress,
+                      let sum = haloSumPlane.baseAddress else { return }
+                var blurred = vImage_Buffer(data: blurredBase, height: vImagePixelCount(haloHigh), width: vImagePixelCount(haloWide), rowBytes: haloRowBytes)
+                var total = vImage_Buffer(data: sum, height: vImagePixelCount(haloHigh), width: vImagePixelCount(haloWide), rowBytes: haloRowBytes)
+                var tempSize = 0
+                for band in 0..<classes {
+                    let (radiusX, radiusY) = s.stardustHaloKernelRadii[band]
+                    var input = vImage_Buffer(data: deposits + band * haloCount, height: vImagePixelCount(haloHigh), width: vImagePixelCount(haloWide), rowBytes: haloRowBytes)
+                    tempSize = max(tempSize, vImageConvolve_PlanarF(
+                        &input, &blurred, nil, 0, 0, nil, UInt32(2 * radiusY + 1), UInt32(2 * radiusX + 1),
+                        0, vImage_Flags(kvImageBackgroundColorFill | kvImageDoNotTile | kvImageGetTempBufferSize)
+                    ))
+                }
+                tempSize = max(tempSize, vImageScale_PlanarF(&total, &out, nil, vImage_Flags(kvImageEdgeExtend | kvImageDoNotTile | kvImageGetTempBufferSize)))
+                if s.stardustTemp.count < tempSize { s.stardustTemp = [UInt8](repeating: 0, count: tempSize) }
+                s.stardustTemp.withUnsafeMutableBytes { tempBytes in
+                let temp = tempBytes.baseAddress
+                for band in 0..<classes {
+                    var input = vImage_Buffer(data: deposits + band * haloCount, height: vImagePixelCount(haloHigh), width: vImagePixelCount(haloWide), rowBytes: haloRowBytes)
+                    let (radiusX, radiusY) = s.stardustHaloKernelRadii[band]
+                    s.stardustHaloKernels[band].withUnsafeBufferPointer { kernel in
+                        _ = vImageConvolve_PlanarF(
+                            &input, &blurred, temp, 0, 0,
+                            kernel.baseAddress, UInt32(2 * radiusY + 1), UInt32(2 * radiusX + 1),
+                            0, vImage_Flags(kvImageBackgroundColorFill | kvImageDoNotTile)
+                        )
+                    }
+                    vDSP_vadd(sum, 1, blurredBase, 1, sum, 1, vDSP_Length(haloCount))
+                }
+                _ = vImageScale_PlanarF(&total, &out, temp, vImage_Flags(kvImageEdgeExtend | kvImageDoNotTile))
                 }
             }
-            ctx.restoreGState()
+            }
+            }
+            var zero: Float = 0
+            vDSP_vthr(blur, 1, &zero, blur, 1, vDSP_Length(pixelsWide * pixelsHigh))
+            vDSP_vadd(light, 1, blur, 1, light, 1, vDSP_Length(pixelsWide * pixelsHigh))
+        }
+        }
+    }
+
+    /// Adds `amount` at the continuous pixel position `(x, y)` over the four
+    /// pixels around it, in proportion to how close each is.
+    @inline(__always)
+    private static func deposit(
+        _ amount: Double,
+        x: Double,
+        y: Double,
+        wide: Int,
+        high: Int,
+        into plane: UnsafeMutablePointer<Float>
+    ) {
+        let fx = x.rounded(.down), fy = y.rounded(.down)
+        let tx = x - fx, ty = y - fy
+        let x0 = Int(fx), y0 = Int(fy)
+        let top = (1 - ty) * amount, bottom = ty * amount
+        if y0 >= 0, y0 < high {
+            let row = y0 * wide
+            if x0 >= 0, x0 < wide { plane[row + x0] += Float((1 - tx) * top) }
+            if x0 + 1 >= 0, x0 + 1 < wide { plane[row + x0 + 1] += Float(tx * top) }
+        }
+        if y0 + 1 >= 0, y0 + 1 < high {
+            let row = (y0 + 1) * wide
+            if x0 >= 0, x0 < wide { plane[row + x0] += Float((1 - tx) * bottom) }
+            if x0 + 1 >= 0, x0 + 1 < wide { plane[row + x0 + 1] += Float(tx * bottom) }
+        }
+    }
+
+    /// Adds a Gaussian of peak `amount` and `sigma` pixels centred on the
+    /// continuous pixel position `(x, y)`, out to four sigma.
+    ///
+    /// The weights along each axis come from one exponential and a ratio that
+    /// itself shrinks by a constant factor from tap to tap.
+    @inline(__always)
+    private static func stampCore(
+        _ amount: Double,
+        x: Double,
+        y: Double,
+        sigma: Double,
+        wide: Int,
+        high: Int,
+        weights: UnsafeMutablePointer<Float>,
+        into plane: UnsafeMutablePointer<Float>
+    ) {
+        let reach = 4 * sigma
+        var x0 = Int((x - reach).rounded(.up)), x1 = Int((x + reach).rounded(.down))
+        var y0 = Int((y - reach).rounded(.up)), y1 = Int((y + reach).rounded(.down))
+        if x0 < 0 { x0 = 0 }
+        if y0 < 0 { y0 = 0 }
+        if x1 > wide - 1 { x1 = wide - 1 }
+        if y1 > high - 1 { y1 = high - 1 }
+        guard x0 <= x1, y0 <= y1, x1 - x0 < 16, y1 - y0 < 16 else { return }
+        let inverse = 1 / (2 * sigma * sigma)
+        let step = exp(-2 * inverse)
+        var d = Double(x0) - x
+        var weight = exp(-d * d * inverse)
+        var ratio = exp(-(2 * d + 1) * inverse)
+        var k = 0
+        while k <= x1 - x0 {
+            weights[k] = Float(weight)
+            weight *= ratio
+            ratio *= step
+            k += 1
+        }
+        d = Double(y0) - y
+        var rowWeight = amount * exp(-d * d * inverse)
+        ratio = exp(-(2 * d + 1) * inverse)
+        let span = vDSP_Length(x1 - x0 + 1)
+        var py = y0
+        while py <= y1 {
+            var w = Float(rowWeight)
+            let row = plane + (py * wide + x0)
+            vDSP_vsma(weights, 1, &w, row, 1, row, 1, span)
+            rowWeight *= ratio
+            ratio *= step
+            py += 1
+        }
+    }
+
+    /// Adds the silence line and the nebula, one row at a time across every column.
+    private static func addStardustColumns(
+        _ columns: [HUDWaveform.Stardust.Column],
+        plane: StardustPlane,
+        scratch s: VisualizerRenderScratch
+    ) {
+        let wide = min(columns.count, plane.pixelsWide)
+        guard wide > 0 else { return }
+        if s.stardustCentre.count < wide {
+            s.stardustCentre = [Float](repeating: 0, count: wide)
+            s.stardustLine = [Float](repeating: 0, count: wide)
+            s.stardustNebula = [Float](repeating: 0, count: wide)
+            s.stardustNebulaReach = [Float](repeating: 0, count: wide)
+            s.stardustRowA = [Float](repeating: 0, count: wide)
+            s.stardustRowB = [Float](repeating: 0, count: wide)
+        }
+        var index = 0
+        while index < wide {
+            let column = columns[index]
+            s.stardustCentre[index] = Float(column.centre)
+            s.stardustLine[index] = Float(column.line)
+            s.stardustNebula[index] = Float(column.nebula)
+            s.stardustNebulaReach[index] = Float(-1 / (2 * column.nebulaWidth * column.nebulaWidth))
+            index += 1
+        }
+        let n = vDSP_Length(wide)
+        var count = Int32(wide)
+        let inverseScale = 1 / plane.scale
+        s.stardustLight.withUnsafeMutableBufferPointer { lightPlane in
+        s.stardustCentre.withUnsafeBufferPointer { centre in
+        s.stardustLine.withUnsafeBufferPointer { line in
+        s.stardustNebula.withUnsafeBufferPointer { nebula in
+        s.stardustNebulaReach.withUnsafeBufferPointer { nebulaReach in
+        s.stardustRowA.withUnsafeMutableBufferPointer { rowA in
+        s.stardustRowB.withUnsafeMutableBufferPointer { rowB in
+            guard let light = lightPlane.baseAddress, let c = centre.baseAddress, let l = line.baseAddress,
+                  let nb = nebula.baseAddress, let nr = nebulaReach.baseAddress,
+                  let d2 = rowA.baseAddress, let work = rowB.baseAddress else { return }
+            var row = 0
+            while row < plane.pixelsHigh {
+                let out = light + row * plane.pixelsWide
+                var y = -Float((Double(row) + 0.5) * inverseScale)
+                vDSP_vsadd(c, 1, &y, d2, 1, n)
+                vDSP_vsq(d2, 1, d2, 1, n)
+                var four: Float = 4
+                vDSP_vsadd(d2, 1, &four, work, 1, n)
+                var one: Float = 1
+                vDSP_svdiv(&one, work, 1, work, 1, n)
+                vDSP_vma(work, 1, l, 1, out, 1, out, 1, n)
+                var bead: Float = -1 / 0.2048
+                vDSP_vsmul(d2, 1, &bead, work, 1, n)
+                vvexpf(work, work, &count)
+                var lift: Float = 2.2
+                vDSP_vsmul(work, 1, &lift, work, 1, n)
+                vDSP_vma(work, 1, l, 1, out, 1, out, 1, n)
+                vDSP_vmul(d2, 1, nr, 1, work, 1, n)
+                vvexpf(work, work, &count)
+                vDSP_vma(work, 1, nb, 1, out, 1, out, 1, n)
+                row += 1
+            }
+        }
+        }
+        }
+        }
+        }
+        }
+        }
+    }
+
+    /// Adds the birth point's glow: a hot centre and a wide soft light, each
+    /// drawn out until it is far below one level of the ramp.
+    private static func addStardustEmitter(
+        _ emitter: HUDWaveform.Stardust.Emitter,
+        plane: StardustPlane,
+        into light: inout [Float]
+    ) {
+        guard emitter.strength > 0 else { return }
+        let scale = plane.scale
+        let emitWide = 2 * emitter.width * emitter.width
+        let reach2 = 9 * emitWide
+        let reachX = reach2.squareRoot() / 0.7, reachY = reach2.squareRoot()
+        let x0 = max(0, Int(((emitter.x - reachX) * scale).rounded(.down)))
+        let x1 = min(plane.pixelsWide - 1, Int(((emitter.x + reachX) * scale).rounded(.up)))
+        let y0 = max(0, Int(((emitter.y - reachY) * scale).rounded(.down)))
+        let y1 = min(plane.pixelsHigh - 1, Int(((emitter.y + reachY) * scale).rounded(.up)))
+        guard x0 <= x1, y0 <= y1 else { return }
+        let strength = emitter.strength
+        let inverseScale = 1 / scale
+        light.withUnsafeMutableBufferPointer { lightPlane in
+            guard let out = lightPlane.baseAddress else { return }
+            var py = y0
+            while py <= y1 {
+                let ey = (Double(py) + 0.5) * inverseScale - emitter.y
+                let ey2 = ey * ey
+                var px = x0
+                var at = py * plane.pixelsWide + x0
+                while px <= x1 {
+                    let ex = ((Double(px) + 0.5) * inverseScale - emitter.x) * 0.7
+                    let e2 = ex * ex + ey2
+                    if e2 < reach2 {
+                        out[at] += Float(strength * (2 * exp(-e2 / 0.72) + 0.6 * exp(-e2 / emitWide)))
+                    }
+                    at += 1
+                    px += 1
+                }
+                py += 1
+            }
+        }
+    }
+
+    /// The premultiplied BGRA of every 1/4096 of the ramp position `t`.
+    private static func stardustTable(stops: MeterStops) -> [[UInt8]] {
+        let fr = stops.floor.red, fg = stops.floor.green, fb = stops.floor.blue
+        let br = stops.body.red, bg = stops.body.green, bb = stops.body.blue
+        let pr = stops.peak.red, pg = stops.peak.green, pb = stops.peak.blue
+        let sr = stops.specular.red, sg = stops.specular.green, sb = stops.specular.blue
+        var table = [[UInt8]](repeating: [UInt8](repeating: 0, count: 4096), count: 4)
+        for index in 0..<4096 {
+            let t = (Double(index) + 0.5) / 4096
+            var r: Double, g: Double, b: Double
+            if t < 0.5 {
+                let k = t / 0.5
+                r = fr + (br - fr) * k; g = fg + (bg - fg) * k; b = fb + (bb - fb) * k
+            } else if t < 0.8 {
+                let k = (t - 0.5) / 0.3
+                r = br + (pr - br) * k; g = bg + (pg - bg) * k; b = bb + (pb - bb) * k
+            } else {
+                let k = (t - 0.8) / 0.2
+                r = pr + (sr - pr) * k; g = pg + (sg - pg) * k; b = pb + (sb - pb) * k
+            }
+            let level = min(1, t * 1.5)
+            r *= level; g *= level; b *= level
+            let alpha = max(r, max(g, b))
+            table[0][index] = UInt8(min(255, b * alpha * 255 + 0.5))
+            table[1][index] = UInt8(min(255, g * alpha * 255 + 0.5))
+            table[2][index] = UInt8(min(255, r * alpha * 255 + 0.5))
+            table[3][index] = UInt8(min(255, alpha * 255 + 0.5))
+        }
+        return table
+    }
+
+    /// Maps the light through the gold ramp into premultiplied BGRA.
+    private static func toneStardust(
+        plane: StardustPlane,
+        stops: MeterStops,
+        reveal: Double,
+        bytesPerRow: Int,
+        scratch s: VisualizerRenderScratch,
+        into out: UnsafeMutableRawPointer
+    ) {
+        if s.stardustTableStops != stops {
+            s.stardustTable = stardustTable(stops: stops)
+            s.stardustTableStops = stops
+        }
+        let count = plane.count
+        if s.stardustChannels.count < 4 * count { s.stardustChannels = [UInt8](repeating: 0, count: 4 * count) }
+        let wide = vImagePixelCount(plane.pixelsWide), high = vImagePixelCount(plane.pixelsHigh)
+        s.stardustLight.withUnsafeMutableBufferPointer { lightPlane in
+            guard let light = lightPlane.baseAddress else { return }
+            let n = vDSP_Length(count)
+            var gain = Float(-0.42 * reveal)
+            vDSP_vsmul(light, 1, &gain, light, 1, n)
+            var length = Int32(count)
+            vvexpf(light, light, &length)
+            var minusOne: Float = -1, one: Float = 1
+            vDSP_vsmsa(light, 1, &minusOne, &one, light, 1, n)
+            var input = vImage_Buffer(data: light, height: high, width: wide, rowBytes: plane.pixelsWide * MemoryLayout<Float>.stride)
+            s.stardustChannels.withUnsafeMutableBufferPointer { bytes in
+                guard let base = bytes.baseAddress else { return }
+                func lookUp(_ channel: Int) -> vImage_Buffer {
+                    var buffer = vImage_Buffer(data: base + channel * count, height: high, width: wide, rowBytes: plane.pixelsWide)
+                    s.stardustTable[channel].withUnsafeBufferPointer { table in
+                        _ = vImageLookupTable_PlanarFtoPlanar8(&input, &buffer, table.baseAddress!, vImage_Flags(kvImageDoNotTile))
+                    }
+                    return buffer
+                }
+                var blue = lookUp(0), green = lookUp(1), red = lookUp(2), alpha = lookUp(3)
+                var dest = vImage_Buffer(data: out, height: high, width: wide, rowBytes: bytesPerRow)
+                _ = vImageConvert_Planar8toARGB8888(&blue, &green, &red, &alpha, &dest, vImage_Flags(kvImageDoNotTile))
+            }
         }
     }
 

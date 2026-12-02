@@ -35,7 +35,8 @@ public enum HUDVisualizer: String, Codable, Sendable, CaseIterable {
     /// A coiled filament that glows from ember red to white hot with the
     /// loudness of the voice.
     case filament
-    /// Five ribbons twisting through each other, their width the recent voice.
+    /// Dust born at a glowing point and carried left, opening with the voice.
+    /// The raw value stays `silk` so saved settings keep their choice.
     case silk
     /// A scrolling grid of separate dots, each lit by one band of the voice's
     /// spectrum.
@@ -48,7 +49,7 @@ public enum HUDVisualizer: String, Codable, Sendable, CaseIterable {
         switch self {
         case .stretch: "Wave"
         case .filament: "Filament"
-        case .silk: "Ribbons"
+        case .silk: "Stardust"
         case .matrix: "Dot matrix"
         case .haloEdge: "Orbit"
         }
@@ -59,7 +60,7 @@ public enum HUDVisualizer: String, Codable, Sendable, CaseIterable {
         switch self {
         case .stretch: "One mirrored wave drawn from the right edge, each moment of the voice kept as it was spoken."
         case .filament: "A coiled filament that glows from ember red to white hot with the loudness of the voice."
-        case .silk: "Five ribbons twisting through each other, their width the recent voice."
+        case .silk: "Dust born at a glowing point and carried left, opening wider as the voice gets louder."
         case .matrix: "A scrolling grid of separate dots, each lit by one band of the voice's spectrum."
         case .haloEdge: "Particles on five rings around a lit core, the rings widening with every syllable."
         }
