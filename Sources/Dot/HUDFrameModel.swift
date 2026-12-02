@@ -24,6 +24,10 @@ final class HUDFrameModel {
     @ObservationIgnored var halfHeights: [CGFloat] = []
     /// The raw 60 Hz envelope history, oldest first (`0` to `1`).
     @ObservationIgnored var history: [Double] = []
+    /// The meter's `writtenSamples` when `history` was copied.
+    @ObservationIgnored var writtenSamples: Int?
+    /// How many decibels the meter's window spanned when `history` was copied.
+    @ObservationIgnored var windowSpanDB: Double = HUDWaveform.Stardust.defaultSpanDB
     /// Real-time 60 Hz five-band spectrum history, oldest first.
     @ObservationIgnored var spectrumHistory: [AudioSpectrumFrame] = []
     /// Where inside the current sample period the meter sits (`0` to `<1`).
@@ -70,6 +74,8 @@ final class HUDFrameModel {
             ceiling: ceiling,
             speechTop: speechTop,
             speechTops: speechTops,
+            writtenSamples: writtenSamples,
+            windowSpanDB: windowSpanDB,
             reveal: reveal,
             reduceMotion: reduceMotion,
             highlight: true,

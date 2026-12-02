@@ -105,10 +105,11 @@ enum VisualizerMath {
 ///   lying across the canvas. Its temperature follows the voice through a short
 ///   thermal lag, from ember red at rest to white hot at a peak; the
 ///   fundamental heats the middle of the coil and the sibilants its ends.
-/// - `.silk`: four ribbons weaving through each other, each a band whose
-///   thickness and whose distance from the centre line are travelling waves and
-///   whose amplitude is the last second of the voice, tapered to a point at both
-///   ends.
+/// - `.silk` (shown as Stardust): grains of light born at one point just inside
+///   the right edge and carried left at 110 points a second. Each tick's dust
+///   opens by the voice's level in decibels against the speaker's loud speech
+///   and never changes after birth; in silence the stream closes to one beaded
+///   line.
 /// - `.matrix`: a dot-matrix spectrogram.
 /// - `.haloEdge`: particles on five rings around a sun, each ring a circle seen
 ///   in perspective. Every ring spins at its own pace and its tilt precesses
@@ -209,7 +210,7 @@ struct HUDWaveform: View {
             case .filament:
                 drawFilament(context: context, size: size)
             case .silk:
-                drawSilk(context: context, size: size)
+                drawStardust(context: context, size: size)
             case .matrix:
                 drawMatrix(context: context, size: size)
             case .haloEdge:
@@ -2277,406 +2278,32 @@ struct HUDWaveform: View {
         drawGlints()
     }
 
-    // MARK: - 04 Silk (Four Twisting Ribbons)
+    // MARK: - 04 Stardust
 
-    /// The geometry and the rules of the silk ribbons.
-    ///
-    /// The picture is four ribbons weaving through each other, not a set of
-    /// lines and not one outline: each ribbon is a band whose thickness and
-    /// whose distance from the centre line are two travelling waves, so the four
-    /// cross over and under one another as the clock moves. The voice is their
-    /// amplitude and their width at once: a ribbon is thick where the voice was
-    /// loud and a hairline where it was quiet, and the taper at both ends leaves
-    /// the canvas as a point rather than being cut off by it.
-    ///
-    /// The voice itself is the window's envelope reduced to sixty-four controls
-    /// by taking the largest sample of each group, smoothed once with a binomial
-    /// kernel, read through a Catmull-Rom spline and scaled to the take's own
-    /// ceiling. A silent card is four hairlines drifting against the centre
-    /// line, which is the calmest state the style has rather than nothing.
-    enum Silk {
-        /// The horizontal inset at each end, in points.
-        static let inset: CGFloat = 6
-        /// How many controls the window's envelope is reduced to.
-        static let controlCount = 64
-        /// How many 60 Hz samples of the voice the ribbons show.
-        ///
-        /// The card's ring holds three seconds, but a picture drawn across three
-        /// seconds is a picture of the take rather than of the voice: the recent
-        /// moment is squeezed into its last third. One second and a tenth is the
-        /// span the card's scrolling styles show, so the five read the same
-        /// window.
-        static let windowSeconds: Double = 1.1
-        /// How many 60 Hz samples that window holds.
-        static var windowTicks: Int { Int(windowSeconds * VisualizerMath.sampleRate) }
-        /// The binomial kernel one pass of smoothing applies, over sixteen.
-        static let kernel: [Double] = [1, 4, 6, 4, 1]
-        /// How long a sample is held when the motion is reduced, in seconds.
-        static let holdSeconds: Double = 0.25
-        /// How many points across the width a ribbon is built from.
-        static let sampleCount = 96
-        /// The smallest display value a ribbon is drawn at.
-        ///
-        /// Silence is a hairline rather than a line of zero thickness: a card
-        /// that is listening has to show that it is listening without pretending
-        /// to hear a voice in an empty room.
-        static let silentFloor: Double = 0.04
-        /// The power the sine taper is raised to at each end.
-        static let taperExponent: Double = 0.8
-        /// How many ribbons weave through each other.
-        static let ribbonCount = 5
-        /// Thickness cycles across the width, one per ribbon.
-        static let thicknessCycles: [Double] = [1.1, 1.6, 2.2, 2.9, 3.7]
-        /// How fast a ribbon's thickness travels, in cycles per second.
-        static let thicknessSpeed: [Double] = [0.22, -0.31, 0.40, -0.27, 0.33]
-        /// The phase of each ribbon's thickness, in radians.
-        static let thicknessPhase: [Double] = [0, 1.3, 2.6, 3.9, 5.2]
-        /// How much of the reach a ribbon's half thickness can take.
-        static let thicknessShare: [Double] = [0.74, 0.62, 0.50, 0.40, 0.30]
-        /// Centreline cycles across the width, one per ribbon.
-        static let centreCycles: [Double] = [0.8, 1.3, 1.9, 2.4, 3.0]
-        /// How fast a ribbon's centreline travels, in cycles per second.
-        static let centreSpeed: [Double] = [0.18, -0.22, 0.27, -0.16, 0.21]
-        /// The phase of each ribbon's centreline, in radians.
-        static let centrePhase: [Double] = [0.6, 2.1, 3.4, 5.0, 0.2]
-        /// How much of the reach a ribbon's centreline can take.
-        static let centreShare: [Double] = [0.26, 0.24, 0.21, 0.18, 0.15]
-        /// Exponent driving ribbon thickness bloom across medium to loud speech.
-        static let thicknessExponent: Double = 2.05
-        /// Exponent driving ribbon vertical weave separation across speech levels.
-        static let centreExponent: Double = 1.45
-
-        static func thicknessEnergy(_ energy: Double) -> Double {
-            max(silentFloor, pow(min(1, max(0, energy)), thicknessExponent))
-        }
-
-        static func centreEnergy(_ energy: Double) -> Double {
-            max(silentFloor, pow(min(1, max(0, energy)), centreExponent))
-        }
-
-        static func fillOpacityScale(for energy: Double) -> Double {
-            let clamped = min(1, max(0, energy))
-            return 0.72 + 0.28 * pow(clamped, 1.4)
-        }
-
-        static func rimOpacityScale(for energy: Double) -> Double {
-            let clamped = min(1, max(0, energy))
-            return 0.68 + 0.32 * pow(clamped, 1.4)
-        }
-        /// The ramp position each ribbon's fill is read at.
-        static let fillStops: [Double] = [0.20, 0.40, 0.62, 0.82, 1.0]
-        /// The opacity of a ribbon's top edge.
-        static let topInk: [Double] = [0.26, 0.26, 0.28, 0.30, 0.34]
-        /// The opacity of a ribbon's bottom edge.
-        static let bottomInk: [Double] = [0.10, 0.10, 0.10, 0.12, 0.14]
-        /// The ramp position each ribbon's rim is read at.
-        static let rimStops: [Double] = [0.35, 0.55, 0.75, 0.90, 1.0]
-        /// The opacity of each ribbon's rim.
-        static let rimInk: [Double] = [0.55, 0.65, 0.75, 0.85, 0.95]
-        /// The width of the rim's stroke, in points.
-        static let rimWidth: CGFloat = 1.0
-        /// The half thickness below which a ribbon carries no rim, in points.
-        static let rimMinimumHalfThickness: CGFloat = 0.25
-
-        /// The reach of a ribbon from the centre line, in points.
-        static func reach(forHeight height: CGFloat) -> CGFloat {
-            max(1, height / 2 - 1)
-        }
-
-        /// Precomputed end tapers for the standard ``sampleCount`` samples across a ribbon.
-        static let cachedEdges: [Double] = (0..<sampleCount).map { index in
-            edge(Double(index) / Double(sampleCount - 1))
-        }
-
-        /// The taper at a position across the ribbons: `0` at each end, `1` in
-        /// the middle.
-        static func edge(_ u: Double) -> Double {
-            pow(max(0, sin(Double.pi * min(1, max(0, u)))), taperExponent)
-        }
-
-        /// The window's envelope, one control per group of samples.
-        ///
-        /// The group is the largest sample it holds: a syllable is a peak, and
-        /// an average would draw the ribbon below the voice that made it. A
-        /// window shorter than the control count still fills every control, so
-        /// the first frame of a recording is a whole shape rather than a
-        /// half-drawn one.
-        ///
-        /// - Parameter window: the envelope, oldest first.
-        /// - Returns: one value per control, oldest first.
-        static func controls(from window: [Double]) -> [Double] {
-            guard !window.isEmpty else { return Array(repeating: 0, count: controlCount) }
-            let count = window.count
-            return (0..<controlCount).map { control in
-                let start = min(count - 1, control * count / controlCount)
-                let end = max(start + 1, (control + 1) * count / controlCount)
-                return window[start..<min(count, end)].max() ?? window[start]
-            }
-        }
-
-        /// One pass of the binomial kernel, with clamped ends.
-        static func smoothed(_ values: [Double]) -> [Double] {
-            guard values.count > 2 else { return values }
-            let total = kernel.reduce(0, +)
-            return values.indices.map { index in
-                var sum = 0.0
-                for (tap, weight) in kernel.enumerated() {
-                    let source = index + tap - kernel.count / 2
-                    let clamped = min(values.count - 1, max(0, source))
-                    sum += values[clamped] * Double(weight)
-                }
-                return sum / Double(total)
-            }
-        }
-
-        /// The window's controls for a frame, before they are read at a position.
-        ///
-        /// - Parameters:
-        ///   - history: the envelope, oldest first, at 60 Hz.
-        ///   - reduceMotion: whether the reading is held rather than travelled.
-        /// - Returns: one value per control, oldest first.
-        static func windowControls(history: [Double], reduceMotion: Bool) -> [Double] {
-            let held = reduceMotion
-                ? VisualizerMath.peakHold(history, ticks: Int(holdSeconds * VisualizerMath.sampleRate))
-                : history
-            return smoothed(controls(from: Array(held.suffix(windowTicks))))
-        }
-
-        /// The value of the spline through the controls at a position across the
-        /// ribbons, from `0` at the left end to `1` at the right.
-        ///
-        /// The curve passes through every control and its first derivative is
-        /// continuous at every control, so a syllable is a shoulder in the
-        /// ribbon rather than a corner.
-        static func spline(_ values: [Double], at u: Double) -> Double {
-            guard values.count > 1 else { return values.first ?? 0 }
-            let last = values.count - 1
-            let position = min(1, max(0, u)) * Double(last)
-            let segment = min(last - 1, max(0, Int(position)))
-            let t = position - Double(segment)
-            let p0 = values[max(0, segment - 1)]
-            let p1 = values[segment]
-            let p2 = values[segment + 1]
-            let p3 = values[min(last, segment + 2)]
-            return 0.5 * (
-                2 * p1
-                + (-p0 + p2) * t
-                + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t
-                + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t
-            )
-        }
-
-        /// The raw display value of the voice at a position across the ribbons.
-        ///
-        /// - Parameters:
-        ///   - controls: the window's controls, oldest first.
-        ///   - u: the position across the ribbons, from `0` to `1`.
-        /// - Returns: the clamped `0...1` display energy; ``thicknessEnergy(_:)``
-        ///   and ``centreEnergy(_:)`` apply ``silentFloor`` and dynamic-range curves.
-        static func energy(_ controls: [Double], at u: Double) -> Double {
-            VisualizerMath.displayEnergy(spline(controls, at: u))
-        }
-
-        /// The half thickness of a ribbon at a position and a moment.
-        static func halfThickness(
-            ribbon: Int,
-            u: Double,
-            energy: Double,
-            reach: CGFloat,
-            time: Double
-        ) -> CGFloat {
-            halfThickness(
-                ribbon: ribbon,
-                u: u,
-                energy: energy,
-                reach: reach,
-                time: time,
-                taper: edge(u)
-            )
-        }
-
-        static func halfThickness(
-            ribbon: Int,
-            u: Double,
-            energy: Double,
-            reach: CGFloat,
-            time: Double,
-            taper: Double
-        ) -> CGFloat {
-            let theta = 2 * Double.pi * (thicknessCycles[ribbon] * u - thicknessSpeed[ribbon] * time)
-                + thicknessPhase[ribbon]
-            let wave = 0.15 + 0.85 * abs(cos(theta))
-            return reach * thicknessShare[ribbon] * thicknessEnergy(energy) * taper * wave
-        }
-
-        /// The offset of a ribbon's centreline from the canvas's middle, in
-        /// points.
-        static func centreOffset(
-            ribbon: Int,
-            u: Double,
-            energy: Double,
-            reach: CGFloat,
-            time: Double
-        ) -> CGFloat {
-            centreOffset(
-                ribbon: ribbon,
-                u: u,
-                energy: energy,
-                reach: reach,
-                time: time,
-                taper: edge(u)
-            )
-        }
-
-        static func centreOffset(
-            ribbon: Int,
-            u: Double,
-            energy: Double,
-            reach: CGFloat,
-            time: Double,
-            taper: Double
-        ) -> CGFloat {
-            let theta = 2 * Double.pi * (centreCycles[ribbon] * u - centreSpeed[ribbon] * time)
-                + centrePhase[ribbon]
-            return reach * centreShare[ribbon] * centreEnergy(energy) * taper * sin(theta)
+    /// Draws the stardust through the renderer the live layer uses, so a still
+    /// and the card draw one picture.
+    private func drawStardust(context: GraphicsContext, size: CGSize) {
+        let frame = VisualizerFrame(
+            visualizer: .silk,
+            material: material,
+            history: history,
+            spectrumHistory: spectrumHistory,
+            time: time,
+            level: level,
+            phase: phase,
+            pulse: pulse,
+            ceiling: ceiling,
+            speechTop: speechTop,
+            speechTops: [],
+            writtenSamples: spectrumHistory.last?.sample.map { $0 + 1 },
+            reveal: reveal,
+            reduceMotion: reduceMotion,
+            highlight: highlight
+        )
+        context.withCGContext { cg in
+            VisualizerCGRenderer.draw(frame, in: cg, size: size)
         }
     }
-
-    /// A shared-ramp colour at a ribbon's own ink, without the meter's level
-    /// opacity: Silk multiplies this alpha into overlapping translucent bands.
-    private static func ribbonInk(_ tint: MeterTint, _ ink: Double) -> Color {
-        VisualizerMath.ramp(tint, opacity: ink)
-    }
-
-    private func drawSilk(context: GraphicsContext, size: CGSize) {
-        let mid = size.height / 2
-        let reach = Silk.reach(forHeight: size.height)
-        let controls = Silk.windowControls(history: history, reduceMotion: reduceMotion)
-        let inset = min(Silk.inset, size.width / 2)
-        let width = size.width - inset * 2
-        guard width > 1 else { return }
-        let clock = reduceMotion ? 0 : effectiveTime
-        let count = Silk.sampleCount
-        let last = Double(count - 1)
-
-        // The voice at every point the ribbons are built from, so the four read
-        // one measurement rather than four samplings of it.
-        var energies: [Double] = []
-        energies.reserveCapacity(count)
-        for index in 0..<count {
-            energies.append(Silk.energy(controls, at: Double(index) / last))
-        }
-        let framePeak = energies.max() ?? 0
-        let fillScale = Silk.fillOpacityScale(for: framePeak)
-        let rimScale = Silk.rimOpacityScale(for: framePeak)
-
-        let gradientStart = CGPoint(x: 0, y: mid - reach)
-        let gradientEnd = CGPoint(x: 0, y: mid + reach)
-
-        // Ribbon zero first, ribbon three on top.
-        for ribbon in 0..<Silk.ribbonCount {
-            var top: [CGPoint] = []
-            var bottom: [CGPoint] = []
-            var halfThickness: [CGFloat] = []
-            top.reserveCapacity(count)
-            bottom.reserveCapacity(count)
-            halfThickness.reserveCapacity(count)
-            for index in 0..<count {
-                let u = Double(index) / last
-                let taper = Silk.cachedEdges[index]
-                let energy = energies[index]
-                let x = inset + CGFloat(u) * width
-                let centre = mid + Silk.centreOffset(
-                    ribbon: ribbon,
-                    u: u,
-                    energy: energy,
-                    reach: reach,
-                    time: clock,
-                    taper: taper
-                )
-                let half = Silk.halfThickness(
-                    ribbon: ribbon,
-                    u: u,
-                    energy: energy,
-                    reach: reach,
-                    time: clock,
-                    taper: taper
-                )
-                top.append(CGPoint(x: x, y: centre - half))
-                bottom.append(CGPoint(x: x, y: centre + half))
-                halfThickness.append(half)
-            }
-
-            // The band between the two contours, filled with one vertical
-            // gradient across the canvas's reach: the top of the gradient is the
-            // ribbon's upper edge colour and its bottom the lower one, so the
-            // ribbon has a lit side and a shaded side wherever it travels.
-            var band = Path()
-            band.move(to: top[0])
-            for point in top.dropFirst() { band.addLine(to: point) }
-            for point in bottom.reversed() { band.addLine(to: point) }
-            band.closeSubpath()
-            // The fill stays on the body of the shared ramp: burnished floor at
-            // its shaded side, saturated body at the lit side. The ribbon's own
-            // inks multiply the RGB stops, so the ramp's level opacity is not
-            // applied a second time.
-            let lit = MeterRamp.rgb(
-                level: min(Silk.fillStops[ribbon], MeterRamp.bodyPosition),
-                material: material
-            )
-            let shaded = MeterRamp.rgb(level: 0, material: material)
-            context.fill(
-                band,
-                with: .linearGradient(
-                    Gradient(stops: [
-                        .init(color: Self.ribbonInk(lit, Silk.topInk[ribbon] * fillScale), location: 0),
-                        .init(color: Self.ribbonInk(shaded, Silk.bottomInk[ribbon] * fillScale), location: 1),
-                    ]),
-                    startPoint: gradientStart,
-                    endPoint: gradientEnd
-                )
-            )
-
-            // The rim: each contour stroked on its own, and only over the runs
-            // where the ribbon is thick enough for an edge to be a line rather
-            // than a smear. A hairline at silence has no rim at all.
-            // Only the upper contour catches the light: peak gold becomes the
-            // specular stop as the ribbon rises, while the lower contour keeps
-            // the saturated peak. One point of shine on a foil edge reads as
-            // metal; the same shine spread over the fill reads as pale paint.
-            let rimLevel = Silk.rimStops[ribbon]
-            let upper = MeterRamp.specularBand(level: rimLevel, material: material)
-            let lower = MeterRamp.rgb(level: rimLevel, material: material)
-            for (index, contour) in [top, bottom].enumerated() {
-                var run: [CGPoint] = []
-                func flush() {
-                    guard run.count > 1 else { run.removeAll(); return }
-                    var path = Path()
-                    path.move(to: run[0])
-                    for point in run.dropFirst() { path.addLine(to: point) }
-                    context.stroke(
-                        path,
-                        with: .color(Self.ribbonInk(index == 0 ? upper : lower, Silk.rimInk[ribbon] * rimScale)),
-                        style: StrokeStyle(
-                            lineWidth: Silk.rimWidth,
-                            lineCap: .round,
-                            lineJoin: .round
-                        )
-                    )
-                    run.removeAll()
-                }
-                for index in 0..<count {
-                    if halfThickness[index] >= Silk.rimMinimumHalfThickness {
-                        run.append(contour[index])
-                    } else {
-                        flush()
-                    }
-                }
-                flush()
-            }
-        }
-    }
-
 
     // MARK: - 05 Matrix (Spectrogram Grid)
 

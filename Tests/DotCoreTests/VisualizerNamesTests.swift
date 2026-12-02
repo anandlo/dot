@@ -24,7 +24,7 @@ final class VisualizerNamesTests: XCTestCase {
     func testEveryVisualizerCarriesItsName() {
         XCTAssertEqual(HUDVisualizer.stretch.title, "Wave")
         XCTAssertEqual(HUDVisualizer.filament.title, "Filament")
-        XCTAssertEqual(HUDVisualizer.silk.title, "Ribbons")
+        XCTAssertEqual(HUDVisualizer.silk.title, "Stardust")
         XCTAssertEqual(HUDVisualizer.matrix.title, "Dot matrix")
         XCTAssertEqual(HUDVisualizer.haloEdge.title, "Orbit")
     }
@@ -46,7 +46,7 @@ final class VisualizerNamesTests: XCTestCase {
         )
         XCTAssertEqual(
             HUDVisualizer.silk.detail,
-            "Five ribbons twisting through each other, their width the recent voice."
+            "Dust born at a glowing point and carried left, opening wider as the voice gets louder."
         )
         XCTAssertEqual(
             HUDVisualizer.matrix.detail,
@@ -97,7 +97,7 @@ final class VisualizerNamesTests: XCTestCase {
         let config = DotConfig.load(from: url)
         XCTAssertEqual(config.hudVisualizer, .silk)
         XCTAssertEqual(config.hudMaterial, .black)
-        XCTAssertEqual(config.hudVisualizer.title, "Ribbons")
+        XCTAssertEqual(config.hudVisualizer.title, "Stardust")
         XCTAssertEqual(config.hudMaterial.title, "Black")
     }
 }

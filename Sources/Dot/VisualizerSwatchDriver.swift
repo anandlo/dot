@@ -27,6 +27,7 @@ final class VisualizerSwatchDriver: ObservableObject {
     private let renderLoop = HUDRenderLoop()
     private var feed: VisualizerFeed?
     private var lastWrittenSamples = -1
+    private var windowSpanDB = HUDWaveform.Stardust.defaultSpanDB
     private var lastTick: CFTimeInterval?
     private var elapsed: Double = 0
     private weak var hostView: NSView?
@@ -81,6 +82,8 @@ final class VisualizerSwatchDriver: ObservableObject {
             phase: phase,
             pulse: 0.25,
             ceiling: 1,
+            writtenSamples: lastWrittenSamples >= 0 ? lastWrittenSamples : nil,
+            windowSpanDB: windowSpanDB,
             reveal: 1,
             reduceMotion: false,
             highlight: true
@@ -158,6 +161,7 @@ final class VisualizerSwatchDriver: ObservableObject {
         if written != lastWrittenSamples || history.isEmpty || spectrumHistory.isEmpty {
             lastWrittenSamples = written
             feed.meter.copyOrderedHistory(into: &history)
+            windowSpanDB = feed.meter.windowSpanDB
             feed.spectrum.copyOrderedRing(into: &spectrumHistory)
         }
         let nextPhase = feed.phase

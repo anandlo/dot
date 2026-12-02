@@ -522,6 +522,7 @@ struct AboutPage: View {
     private static let markTopInset: CGFloat = markSquare * DotMarkDial.clipped.centre.y
     /// The trailing room the control leaves for the cropped disc.
     private static let markReserve: CGFloat = 72
+    private static let updateColumnWidth: CGFloat = 172
 
     private var reducesMotion: Bool {
         forcedReduceMotion || systemReduceMotion || DotMotion.reducesMotion
@@ -798,7 +799,7 @@ struct AboutPage: View {
 
             Spacer(minLength: 16)
 
-            VStack(alignment: .trailing, spacing: 6) {
+            VStack(alignment: .center, spacing: 6) {
                 Button(action: performUpdate) {
                     Text(currentUpdate.controlLabel)
                         .font(DotType.font(12, .semibold))
@@ -859,13 +860,13 @@ struct AboutPage: View {
                             .font(DotType.font(11, .medium))
                             .foregroundStyle(AboutDialInk.status)
                             .lineLimit(2)
-                            .multilineTextAlignment(.trailing)
+                            .multilineTextAlignment(.center)
                     }
                     .accessibilityHidden(true)
                     .fixedSize(horizontal: false, vertical: true)
                     .aboutMotionFrame("status")
                     .aboutFrame("status")
-                    .frame(maxWidth: 188, alignment: .trailing)
+                    .frame(maxWidth: Self.updateColumnWidth, alignment: .center)
                     .id(currentUpdate.statusText)
                     .transition(windowPresent ? .opacity : .identity)
                     .aboutContentEntrance(context, group: .update, name: "status")
@@ -875,7 +876,11 @@ struct AboutPage: View {
                 windowPresent && !reducesMotion ? .easeOut(duration: 0.12) : nil,
                 value: currentUpdate.statusText
             )
-            .padding(.trailing, Self.markReserve)
+            // The column is wider than the control by the same amount on each
+            // side, so the status is centred under the control and the control
+            // keeps its place.
+            .frame(width: Self.updateColumnWidth)
+            .padding(.trailing, Self.markReserve - (Self.updateColumnWidth - 132) / 2)
         }
         .padding(.top, 14)
         .padding(.bottom, 16)

@@ -245,6 +245,7 @@ final class AboutTests: XCTestCase {
                 "\(entry.name): the control reaches into the mark"
             )
             if let status {
+                XCTAssertEqual(status.midX, control.midX, accuracy: 0.6, "\(entry.name): the status is not centred under the control")
                 XCTAssertLessThan(
                     status.maxX,
                     disc.minX - 8,

@@ -30,8 +30,8 @@ public struct MeterTint: Equatable, Sendable {
 ///
 /// The first three are the body ramp, from a burnished floor to a saturated
 /// peak. Specular is not a fourth point on that ramp: it is a narrow spatial
-/// highlight, used in the middle of a loud bar, the die of a lit dot, the rim of
-/// a ribbon and the centre of the orbit's sun. Spreading it across a whole mark
+/// highlight, used in the middle of a loud bar, the die of a lit dot and the
+/// centre of the orbit's sun. Spreading it across a whole mark
 /// is what made the earlier ramp read as pale butter.
 public struct MeterStops: Equatable, Sendable {
     public let floor: MeterTint

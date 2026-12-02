@@ -334,7 +334,7 @@ enum HUDTheme {
     // The visualizer no longer lifts its ink toward the card's white. Each
     // material draws its own gold stops from MeterRamp, and the specular stop is
     // used only where the picture has a physical highlight: a loud bar's centre,
-    // a lit dot's die, a ribbon's upper rim and the orbit's sun.
+    // a lit dot's die and the orbit's sun.
 }
 
 /// The variant of the system's Liquid Glass a surface asks for.

@@ -253,6 +253,152 @@ final class AnimationFluidityTests: XCTestCase {
         XCTAssertEqual(hud.debugTickCount, materialDismissTicks, "material preview leaked ticks after exit settled")
     }
 
+    /// Ten seconds of live stardust, drawn frame by frame through the renderer
+    /// the island uses at the island's size and two pixels a point: the first
+    /// five seconds an energetic take, the last five loud speech held 6 dB
+    /// above the speaker's loud level, the densest dust the design draws. Two
+    /// frames are drawn per sample, as a 120 Hz screen does. No frame may take
+    /// longer than one 60 Hz frame.
+    func testStardustLiveDrawNeverDropsAFrameOverTenSeconds() throws {
+        let size = CGSize(width: 322, height: 26)
+        let scale = 2
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil,
+            width: Int(size.width) * scale,
+            height: Int(size.height) * scale,
+            bitsPerComponent: 8,
+            bytesPerRow: Int(size.width) * scale * 4,
+            space: space,
+            bitmapInfo: bitmapInfo
+        ))
+        ctx.translateBy(x: 0, y: size.height * CGFloat(scale))
+        ctx.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
+
+        let meter = VoiceMeter()
+        meter.setCalibration(nil)
+        let loudDBFS = meter.speechReferenceDBFS + 6
+        let scratch = VisualizerRenderScratch()
+        var history: [Double] = []
+        var speechTops: [Double] = []
+        var spectrum: [AudioSpectrumFrame] = []
+        var durations: [Double] = []
+        var cpu: [Double] = []
+        let samples = Int(10 * Waveform.sampleRate)
+        for sample in 0..<samples {
+            let t = Double(sample) / Waveform.sampleRate
+            let decibels: Double
+            if t < 5 {
+                let syllable = max(0, sin(2 * .pi * 3.1 * t)) * (0.6 + 0.4 * sin(2 * .pi * 0.37 * t))
+                decibels = -58 + 50 * syllable
+            } else {
+                decibels = loudDBFS
+            }
+            meter.push(decibels: decibels, now: t)
+            meter.copyOrderedHistory(into: &history)
+            meter.copyOrderedSpeechTops(into: &speechTops)
+            let shape = meter.shape
+            spectrum.append(AudioSpectrumFrame(bands: (shape, 0.8 * shape, 0.6 * shape, 0.5 * shape, 0.4 * shape)))
+            if spectrum.count > history.count { spectrum.removeFirst(spectrum.count - history.count) }
+            for half in [0.0, 0.5] {
+                let frame = VisualizerFrame(
+                    visualizer: .silk,
+                    material: .black,
+                    history: history,
+                    spectrumHistory: spectrum,
+                    time: t,
+                    level: history.last ?? 0,
+                    phase: half,
+                    speechTop: meter.speechTop,
+                    speechTops: speechTops,
+                    writtenSamples: meter.writtenSamples,
+                    windowSpanDB: meter.windowSpanDB,
+                    reveal: 1
+                )
+                let start = CFAbsoluteTimeGetCurrent()
+                let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                VisualizerCGRenderer.draw(frame, in: ctx, size: size, scratch: scratch)
+                cpu.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpuStart) / 1e6)
+                durations.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
+            }
+        }
+        // Thread CPU time leaves out time the thread spent waiting for a core,
+        // which separates the draw's own cost from load on the machine.
+        let cpuSorted = cpu.dropFirst(2).sorted()
+        func cpuPercentile(_ p: Double) -> Double { cpuSorted[min(cpuSorted.count - 1, Int((Double(cpuSorted.count - 1) * p).rounded(.up)))] }
+        print(String(
+            format: "FLUIDITY-STARDUST-LONG-CPU cpu_p50=%.3fms cpu_p95=%.3fms cpu_p99=%.3fms cpu_max=%.3fms",
+            cpuPercentile(0.5), cpuPercentile(0.95), cpuPercentile(0.99), cpuSorted.last ?? 0
+        ))
+        // The first frame of a take replays the whole history once.
+        let steady = Array(durations.dropFirst(2))
+        let sorted = steady.sorted()
+        func percentile(_ p: Double) -> Double { sorted[min(sorted.count - 1, Int((Double(sorted.count - 1) * p).rounded(.up)))] }
+        let over = steady.filter { $0 > 1000.0 / 60.0 }.count
+        print(String(
+            format: "FLUIDITY-STARDUST-LONG frames=%d draw_p50=%.3fms draw_p95=%.3fms draw_p99=%.3fms draw_max=%.3fms over16=%d first=%.3fms replays=%d",
+            steady.count, percentile(0.5), percentile(0.95), percentile(0.99), sorted.last ?? 0, over, durations.first ?? 0,
+            scratch.stardustRecord.replays
+        ))
+        XCTAssertEqual(scratch.stardustRecord.replays, 1, "the live take replayed its record mid-take")
+        XCTAssertEqual(steady.count, 2 * samples - 2)
+        if FrameTiming.isEnforced {
+            XCTAssertLessThanOrEqual(percentile(0.95), 7.0, "stardust draw_p95 exceeded 7 ms")
+            XCTAssertLessThanOrEqual(percentile(0.99), 10.0, "stardust draw_p99 exceeded 10 ms")
+            XCTAssertEqual(over, 0, "\(over) stardust frames took longer than one 60 Hz frame")
+        }
+    }
+
+    /// The island in expanded live mode, drawing stardust for three seconds of
+    /// loud, changing speech: every tick arrives on time and no frame is lost.
+    func testHUDStardustLongLiveRunHasNoDroppedFrames() {
+        let hud = HUD(offscreen: true)
+        defer { hud.hide() }
+        hud.visualizer = .silk
+        hud.material = .black
+        hud.debugSetReduceMotion(false)
+        var speechPhase = 0.0
+        hud.setLevelProvider {
+            speechPhase += 0.07
+            return 0.55 + 0.42 * (0.5 + 0.5 * sin(speechPhase))
+        }
+        hud.setSpectrumProvider {
+            let wave = 0.5 + 0.5 * sin(speechPhase * 1.3)
+            return AudioSpectrumFrame(bands: (0.2 + 0.7 * wave, 0.6, 0.5 * wave, 0.4, 0.3 * wave))
+        }
+        let stats = hud.debugFrameStatistics
+        hud.showRecording(elapsed: "0:00")
+        hud.debugFrameModel.visualizerSink.onLayerDraw = { [weak stats] now, durationMS in
+            stats?.recordCanvasDraw(now: now, durationMS: durationMS)
+        }
+        pumpRunLoop(seconds: 0.25)
+        hud.showLiveText("Holding the island open on loud speech to watch every frame of the stardust.")
+        pumpRunLoop(seconds: 0.08)
+        pumpUntilAppearanceRests(hud, context: "stardust long live")
+
+        let before = stats.current()
+        pumpRunLoop(seconds: FrameTiming.observationSeconds(3.0))
+        let summary = stats.current()
+        let ticks = summary.frames - before.frames
+        let draws = summary.canvasDraws - before.canvasDraws
+        print(String(
+            format: "FLUIDITY-HUD-STARDUST-LONG: ticks=%d draws=%d interval_p50=%.3fms interval_p95=%.3fms tick_p95=%.3fms draw_p95=%.3fms over25=%d over33=%d",
+            ticks, draws, summary.intervalP50, summary.intervalP95, summary.tickP95, summary.canvasDrawP95,
+            summary.over25ms - before.over25ms, summary.over33ms - before.over33ms
+        ))
+        XCTAssertGreaterThanOrEqual(ticks, FrameTiming.minimumCount(160), "too few ticks in three seconds: \(ticks)")
+        XCTAssertGreaterThanOrEqual(draws, FrameTiming.minimumCount(150), "too few stardust draws in three seconds: \(draws)")
+        XCTAssertGreaterThan(hud.debugFrameModel.writtenSamples ?? 0, 0, "the island never handed the stardust its sample count")
+        if FrameTiming.isEnforced {
+            XCTAssertLessThanOrEqual(summary.intervalP50, 18.0, "interval_p50 \(summary.intervalP50) ms")
+            XCTAssertLessThanOrEqual(summary.intervalP95, 25.0, "interval_p95 \(summary.intervalP95) ms")
+            XCTAssertLessThanOrEqual(summary.tickP95, 4.0, "tick_p95 \(summary.tickP95) ms")
+            XCTAssertLessThanOrEqual(summary.canvasDrawP95, 7.0, "draw_p95 \(summary.canvasDrawP95) ms")
+            XCTAssertEqual(summary.over33ms - before.over33ms, 0, "a frame was dropped (over 33 ms)")
+        }
+    }
+
     func testHUDActionFeedbackTransitionAndSettleWithoutRunawayTicks() {
         let hud = HUD(offscreen: true)
         defer { hud.hide() }
@@ -449,55 +595,61 @@ final class AnimationFluidityTests: XCTestCase {
         }
     }
 
-    func testStretchAndSilkMotionContinuityAndMonotonicResponse() {
+    func testStretchAndStardustMotionContinuityAndMonotonicResponse() {
         var previousStretch = -1.0
-        var previousSilkThickness = -1.0
-        var previousSilkCentre = -1.0
+        var previousOpening = -1.0
+        let dust = HUDWaveform.Stardust.self
+        let top = VoiceMeter.defaultSpeechTop
 
         for step in 0...50 {
             let level = Double(step) / 50.0
             let stretchValue = HUDWaveform.Stretch.responseCurve(level)
-            let thicknessValue = HUDWaveform.Silk.thicknessEnergy(level)
-            let centreValue = HUDWaveform.Silk.centreEnergy(level)
-
             XCTAssertTrue(stretchValue.isFinite)
             XCTAssertGreaterThanOrEqual(stretchValue, 0)
             XCTAssertLessThanOrEqual(stretchValue, 1)
             XCTAssertGreaterThanOrEqual(stretchValue, previousStretch)
-
-            XCTAssertTrue(thicknessValue.isFinite)
-            XCTAssertGreaterThanOrEqual(thicknessValue, HUDWaveform.Silk.silentFloor)
-            XCTAssertLessThanOrEqual(thicknessValue, 1)
-            XCTAssertGreaterThanOrEqual(thicknessValue, previousSilkThickness)
-
-            XCTAssertTrue(centreValue.isFinite)
-            XCTAssertGreaterThanOrEqual(centreValue, HUDWaveform.Silk.silentFloor)
-            XCTAssertLessThanOrEqual(centreValue, 1)
-            XCTAssertGreaterThanOrEqual(centreValue, previousSilkCentre)
-
             previousStretch = stretchValue
-            previousSilkThickness = thicknessValue
-            previousSilkCentre = centreValue
+
+            // 24 dB below loud speech to 6 dB above it, in 0.6 dB steps.
+            let decibels = -24 + 30 * Double(step) / 50.0
+            let opening = dust.opening(position: top + decibels / dust.defaultSpanDB, speechTop: top)
+            XCTAssertTrue(opening.isFinite)
+            XCTAssertGreaterThanOrEqual(opening, 0)
+            XCTAssertLessThanOrEqual(opening, 1)
+            if step > 0 { XCTAssertGreaterThan(opening, previousOpening, "\(decibels) dB") }
+            previousOpening = opening
         }
 
         XCTAssertEqual(HUDWaveform.Stretch.responseCurve(0), 0, accuracy: 1e-12)
         XCTAssertEqual(HUDWaveform.Stretch.responseCurve(1), 1, accuracy: 1e-12)
-        XCTAssertEqual(HUDWaveform.Silk.thicknessEnergy(1), 1, accuracy: 1e-12)
-        XCTAssertEqual(HUDWaveform.Silk.centreEnergy(1), 1, accuracy: 1e-12)
 
         let canvasSize = CGSize(width: 520, height: 44)
-        let silkReach = HUDWaveform.Silk.reach(forHeight: canvasSize.height)
         var history = [Double](repeating: 0, count: Waveform.historyLength)
+        var spectrum = [AudioSpectrumFrame](repeating: .zero, count: Waveform.historyLength)
         var previousBarHeights: [Int: CGFloat] = [:]
-        var previousSilkExcursion: CGFloat?
         var maxBarJump: CGFloat = 0
-        var maxSilkJump: CGFloat = 0
+        var record = dust.Record()
+        var grains: [HUDWaveform.Stardust.Grain] = []
+        var previousGrains: [Int: HUDWaveform.Stardust.Grain] = [:]
+        var maxGrainDX = 0.0
+        var maxSettledDY = 0.0
+        var maxYoungDY = 0.0
+        var maxDYChange = 0.0
+        var previousDY: [Int: Double] = [:]
+        var followed = 0
 
-        for tick in 0..<60 {
-            let phase = Double(tick) / 59.0
+        for tick in 0..<120 {
+            let phase = Double(tick) / 119.0
             let speechLevel = 0.90 * sin(phase * .pi)
             history.removeFirst()
             history.append(speechLevel)
+            // Alternate a hissed and a voiced spectrum so the dust's timbre, and
+            // with it the centre a tick's grains open around, keeps changing.
+            let hissed = (tick / 13) % 2 == 0
+            spectrum.removeFirst()
+            spectrum.append(AudioSpectrumFrame(bands: hissed
+                ? (0.9 * speechLevel, 0.6 * speechLevel, 0.3 * speechLevel, 0.2 * speechLevel, 0.1 * speechLevel)
+                : (0.1 * speechLevel, 0.2 * speechLevel, 0.4 * speechLevel, 0.7 * speechLevel, 0.9 * speechLevel)))
 
             let time = 3.0 + Double(tick) / Waveform.sampleRate
             let bars = HUDWaveform.Stretch.bars(
@@ -522,35 +674,55 @@ final class AnimationFluidityTests: XCTestCase {
             }
             previousBarHeights = currentHeights
 
-            let taper = HUDWaveform.Silk.edge(0.5)
-            let centre = HUDWaveform.Silk.centreOffset(
-                ribbon: 0,
-                u: 0.5,
-                energy: speechLevel,
-                reach: silkReach,
-                time: time,
-                taper: taper
+            dust.update(
+                history: history,
+                speechTops: [],
+                speechTop: top,
+                spectrum: spectrum,
+                written: Waveform.historyLength + tick,
+                into: &record
             )
-            let half = HUDWaveform.Silk.halfThickness(
-                ribbon: 0,
-                u: 0.5,
-                energy: speechLevel,
-                reach: silkReach,
-                time: time,
-                taper: taper
-            )
-            XCTAssertTrue(centre.isFinite)
-            XCTAssertTrue(half.isFinite)
-            let excursion = abs(centre) + half
-            XCTAssertLessThanOrEqual(excursion, silkReach + 0.01)
-            if let prior = previousSilkExcursion {
-                maxSilkJump = max(maxSilkJump, abs(excursion - prior))
+            // Two display frames a tick, as a 120 Hz screen draws them.
+            for half in [0.0, 0.5] {
+                dust.grains(record: record, width: canvasSize.width, height: canvasSize.height, phase: half, into: &grains)
+                var current: [Int: HUDWaveform.Stardust.Grain] = [:]
+                var currentDY: [Int: Double] = [:]
+                let newestTick = record.written - 1
+                for grain in grains {
+                    XCTAssertTrue(grain.x.isFinite && grain.y.isFinite && grain.intensity.isFinite)
+                    let id = grain.tick * 64 + grain.index
+                    current[id] = grain
+                    if let prior = previousGrains[id], prior.intensity >= 0.05 {
+                        maxGrainDX = max(maxGrainDX, abs(grain.x - prior.x))
+                        let dy = grain.y - prior.y
+                        currentDY[id] = dy
+                        // A grain opens out from the birth point quickly and
+                        // smoothly (time constant 0.14 s); once open it drifts slowly.
+                        let ageSeconds = (Double(newestTick - grain.tick) + half) / Waveform.sampleRate
+                        if ageSeconds > 0.5 {
+                            maxSettledDY = max(maxSettledDY, abs(dy))
+                        } else {
+                            maxYoungDY = max(maxYoungDY, abs(dy))
+                        }
+                        if let priorDY = previousDY[id] { maxDYChange = max(maxDYChange, abs(dy - priorDY)) }
+                        followed += 1
+                    }
+                }
+                previousGrains = current
+                previousDY = currentDY
             }
-            previousSilkExcursion = excursion
         }
 
         XCTAssertLessThan(maxBarJump, 8.0, "Stretch bar height jumped sharply across closed windows: \(maxBarJump)")
-        XCTAssertLessThan(maxSilkJump, 4.0, "Silk excursion jumped sharply between consecutive frames: \(maxSilkJump)")
+        print(String(format: "STARDUST frame-to-frame grain step: dx %.3f pt, settled dy %.3f pt, young dy %.3f pt, dy change %.3f pt over %d grains", maxGrainDX, maxSettledDY, maxYoungDY, maxDYChange, followed))
+        XCTAssertGreaterThan(followed, 1000, "too few grains were followed between frames")
+        XCTAssertLessThanOrEqual(maxGrainDX, 0.5 * dust.step * 1.06 + 1e-9, "a grain jumped \(maxGrainDX) pt along the record in one frame")
+        // Opening at most the dust's reach with time constant 0.14 s, a grain
+        // can move no faster than reach / 0.14 s, plus a little wander.
+        let youngCeiling = dust.reach(forHeight: canvasSize.height) * (0.5 / Waveform.sampleRate) / 0.14 + 0.2
+        XCTAssertLessThanOrEqual(maxYoungDY, youngCeiling, "a young grain moved \(maxYoungDY) pt in one frame, faster than it opens")
+        XCTAssertLessThan(maxSettledDY, 0.6, "an open grain moved \(maxSettledDY) pt across the record in one frame")
+        XCTAssertLessThan(maxDYChange, 0.1, "a grain's vertical step changed by \(maxDYChange) pt between frames, a jump")
     }
 
     private func findViews<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
@@ -978,7 +1150,7 @@ final class AnimationFluidityTests: XCTestCase {
     func testAllFiveVisualizersBroadDynamicRangeAndFilamentThermalPhysics() throws {
         var stretchHeights: [CGFloat] = []
         var filamentHeats: [Double] = []
-        var silkThicknesses: [Double] = []
+        var dustOpenings: [Double] = []
         var matrixDisplays: [Double] = []
         var haloRadii: [CGFloat] = []
         var haloKicks: [Double] = []
@@ -1013,7 +1185,19 @@ final class AnimationFluidityTests: XCTestCase {
             ).max() ?? 0
             filamentHeats.append(heat)
 
-            silkThicknesses.append(HUDWaveform.Silk.thicknessEnergy(level))
+            var speechTops: [Double] = []
+            meter.copyOrderedSpeechTops(into: &speechTops)
+            var dustRecord = HUDWaveform.Stardust.Record()
+            HUDWaveform.Stardust.update(
+                history: history,
+                speechTops: speechTops,
+                speechTop: meter.speechTop,
+                spectrum: spectrum,
+                written: nil,
+                spanDB: meter.windowSpanDB,
+                into: &dustRecord
+            )
+            dustOpenings.append(dustRecord.open.last ?? 0)
             matrixDisplays.append(pow(level, HUDWaveform.MatrixLattice.displayExponent))
             haloRadii.append(HUDWaveform.Halo.radius(ring: 0, width: 102, energy: level))
             haloKicks.append(HUDWaveform.Halo.kickEnergy(ring: 0, offset: 0, history: history))
@@ -1029,7 +1213,10 @@ final class AnimationFluidityTests: XCTestCase {
             if filamentHeats[idx - 1] < 0.99 {
                 XCTAssertGreaterThan(filamentHeats[idx], filamentHeats[idx - 1])
             }
-            XCTAssertGreaterThan(silkThicknesses[idx], silkThicknesses[idx - 1])
+            XCTAssertGreaterThanOrEqual(dustOpenings[idx], dustOpenings[idx - 1])
+            if dustOpenings[idx - 1] < 0.99 {
+                XCTAssertGreaterThan(dustOpenings[idx], dustOpenings[idx - 1])
+            }
             XCTAssertGreaterThan(matrixDisplays[idx], matrixDisplays[idx - 1])
             XCTAssertGreaterThan(haloRadii[idx], haloRadii[idx - 1])
             XCTAssertGreaterThan(haloKicks[idx], haloKicks[idx - 1])
@@ -1042,8 +1229,15 @@ final class AnimationFluidityTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(filamentHeats[1], 0.55, "ordinary speech (-30 dBFS) is still a dull red")
         XCTAssertGreaterThanOrEqual(filamentHeats[2], HUDWaveform.Filament.coreOnset)
         XCTAssertGreaterThanOrEqual(filamentHeats[4], 0.97)
-        XCTAssertLessThan(silkThicknesses[2], 0.55)
-        XCTAssertGreaterThan(silkThicknesses[4], 0.85)
+        // The stardust opens in decibels against the speaker's loud speech
+        // (-26 dBFS uncalibrated): a whisper (-40) stays mostly closed,
+        // ordinary speech (-30) opens part way, and only speech well above
+        // loud speech fills the slot.
+        print("STARDUST-UNCAL " + zip([-40, -30, -20, -10, 0], dustOpenings)
+            .map { String(format: "%d dBFS %.4f", $0, $1) }.joined(separator: ", "))
+        XCTAssertLessThanOrEqual(dustOpenings[0], 0.35)
+        XCTAssertTrue((0.40...0.80).contains(dustOpenings[1]), "ordinary speech opened the dust to \(dustOpenings[1])")
+        XCTAssertGreaterThanOrEqual(dustOpenings[4], 0.99)
         XCTAssertLessThan(matrixDisplays[1], 0.35)
         XCTAssertLessThanOrEqual(matrixDisplays[2], 0.55)
         XCTAssertGreaterThan(matrixDisplays[4], 0.85)
