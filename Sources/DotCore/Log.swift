@@ -33,7 +33,10 @@ public enum LogValue: Sendable {
         switch self {
         case .string(let value): value
         case .int(let value): value
-        case .double(let value): value
+        // JSONSerialization raises on infinity and NaN, and a raise is not a
+        // Swift error: it would abort the app on a silent take's minus-infinity
+        // peak.
+        case .double(let value): value.isFinite ? value : NSNull()
         case .bool(let value): value
         case .null: NSNull()
         }
