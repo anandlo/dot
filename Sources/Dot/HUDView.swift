@@ -1593,17 +1593,6 @@ private struct FrameLiveTextBody: View {
             .scrollIndicators(.never)
             .defaultScrollAnchor(.bottom)
             .frame(height: HUDState.liveHeight - HUDState.headerHeight)
-            .mask(alignment: .top) {
-                VStack(spacing: 0) {
-                    Rectangle()
-                    LinearGradient(
-                        colors: [.black, .black.opacity(0)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: 10)
-                }
-            }
             .onAppear { proxy.scrollTo(Self.bottomAnchor, anchor: .bottom) }
             .onChange(of: liveText) { _, _ in proxy.scrollTo(Self.bottomAnchor, anchor: .bottom) }
             .onChange(of: cardSize) { _, _ in proxy.scrollTo(Self.bottomAnchor, anchor: .bottom) }
