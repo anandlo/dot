@@ -78,7 +78,10 @@ public enum HUDState {
     /// The width of the recording card while it shows a live partial, in points.
     public static let liveWidth: CGFloat = 520
     /// The height of the recording card while it shows a live partial, in points.
-    public static let liveHeight: CGFloat = 84
+    ///
+    /// The header, two lines of the partial, and the card's vertical padding
+    /// below the newest line.
+    public static let liveHeight: CGFloat = 91
     /// The width of the card once it shows a transcript, in points.
     public static let transcriptWidth: CGFloat = 560
     /// The height of the header row of the transcript card, in points.
