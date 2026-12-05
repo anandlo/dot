@@ -17,9 +17,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// schedules the save, instead of waiting for something else to redraw.
     private let configStore = ConfigStore()
 
-    init(hud: HUD = HUD(), recorder: Recorder = Recorder()) {
+    init(
+        hud: HUD = HUD(),
+        recorder: Recorder = Recorder(),
+        historyURL: URL = HistoryStore.defaultURL()
+    ) {
         self.hud = hud
         self.recorder = recorder
+        self.historyURL = historyURL
+        self.history = HistoryStore.loadEntries(from: historyURL)
         super.init()
         // Every write schedules the debounced save, whoever made it.
         configStore.onWrite = { [weak self] in
@@ -138,7 +144,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var providerBuiltWithoutKey = true
     private var providerBuildGeneration: UInt64 = 0
     private var lastTranscript: String?
-    private var history = HistoryStore.loadEntries()
+    /// The file the history is read from and written to. Tests give a
+    /// delegate a file of its own so they never touch the person's history.
+    private let historyURL: URL
+    private var history: [HistoryStore.Entry]
     /// The Markdown copy of the day's takes, when the person has turned it on.
     ///
     /// It is an actor, so a delivery hands it the words and returns: the disk
@@ -596,7 +605,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         config = loaded.config
         // The history file is read against the limit this configuration asks
         // for, so the window, the palette and the menu open with the same list.
-        history = HistoryStore.loadEntries(limit: config.historyLimit)
+        history = HistoryStore.loadEntries(from: historyURL, limit: config.historyLimit)
         // The dwell of the card moved, and a file that never touched the slider
         // holds the old default. The migration rewrites it once and records the
         // revision, so a value the user chooses from now on is left alone.
@@ -639,7 +648,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `HUDView` draws no button without a closure, so every action the card
     /// offers is filled in here. Every closure is weak so the HUD, which the
     /// delegate owns, can never keep the delegate alive.
-    private func installHUDActions() {
+    func installHUDActions() {
         var actions = HUDActions()
         actions.stop = { [weak self] in self?.stopRecording() }
         actions.cancel = { [weak self] in self?.cancelRecording() }
@@ -648,15 +657,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A card that holds versions delivers the one on screen, named at the
         // click, and never re-shows the transcript: that would clear the layer
         // and lose the other versions.
-        actions.copyVersion = { [weak self] text in
+        actions.copyVersion = { [weak self] versionID, take, _ in
             guard let self else { return }
-            if self.rewrite.copySelected(text) {
+            self.hud.endInlineEditing()
+            if self.rewrite.copySelected(versionID: versionID, take: take) {
                 self.hud.showActionFeedback(for: .copy, outcome: .copied)
             }
         }
-        actions.pasteVersion = { [weak self] text in
+        actions.pasteVersion = { [weak self] versionID, take, _ in
             guard let self else { return }
-            switch self.rewrite.pasteSelectedOutcome(text) {
+            self.hud.endInlineEditing()
+            switch self.rewrite.pasteSelectedOutcome(versionID: versionID, take: take) {
             case .pasted:
                 self.hud.showActionFeedback(for: .paste, outcome: .pasted)
             case .fallbackCopied:
@@ -665,18 +676,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 break
             }
         }
-        actions.selectOriginal = { [weak self] in self?.rewrite.select(versionID: 0) }
-        actions.previousVersion = { [weak self] in self?.rewrite.selectPrevious() }
-        actions.nextVersion = { [weak self] in self?.rewrite.selectNext() }
+        actions.selectOriginal = { [weak self] in
+            guard let self else { return }
+            self.hud.endInlineEditing()
+            self.rewrite.select(versionID: 0)
+        }
+        actions.previousVersion = { [weak self] in
+            guard let self else { return }
+            self.hud.endInlineEditing()
+            self.rewrite.selectPrevious()
+        }
+        actions.nextVersion = { [weak self] in
+            guard let self else { return }
+            self.hud.endInlineEditing()
+            self.rewrite.selectNext()
+        }
         actions.rerunRewrite = { [weak self] in
             guard let self else { return }
+            self.hud.endInlineEditing()
             self.rewrite.rerun(configuration: self.config.assistant.rewrite)
         }
-        actions.beginInlineEdit = { [weak self] in self?.hud.beginInlineEditing() }
-        actions.endInlineEdit = { [weak self] in self?.hud.endInlineEditing() }
-        actions.updateTranscript = { [weak self] updated in
-            self?.applyInlineTranscriptEdit(updated)
+        actions.beginInlineEdit = { [weak self] target in
+            guard let self else { return false }
+            switch target {
+            case .original(let transcript):
+                guard transcript == self.hud.transcriptIdentity,
+                      self.hud.rewriteSelectedVersionID == nil
+                          || self.hud.rewriteSelectedVersionID == 0
+                else { return false }
+                self.hud.beginInlineEditing(target)
+                return true
+            case .version(let take, let id):
+                guard take == self.rewrite.currentTake,
+                      self.rewrite.beginVersionEdit(take: take, versionID: id)
+                else { return false }
+                self.hud.beginInlineEditing(target)
+                return true
+            }
         }
+        actions.canEditInline = { [weak self] target in
+            guard let self, self.hud.inlineEditTarget == target else { return false }
+            switch target {
+            case .original(let transcript):
+                return transcript == self.hud.transcriptIdentity
+                    && (self.hud.rewriteSelectedVersionID == nil
+                        || self.hud.rewriteSelectedVersionID == 0)
+            case .version(let take, let id):
+                return take == self.rewrite.currentTake
+                    && self.hud.rewriteSelectedVersionID == id
+            }
+        }
+        actions.endInlineEdit = { [weak self] target in
+            self?.hud.endInlineEditing(target: target)
+        }
+        actions.updateTranscript = { [weak self] target, updated in
+            guard let self, self.hud.inlineEditTarget == target else { return }
+            switch target {
+            case .original(let transcript):
+                guard transcript == self.hud.transcriptIdentity,
+                      self.hud.rewriteSelectedVersionID == nil
+                          || self.hud.rewriteSelectedVersionID == 0
+                else { return }
+                self.applyInlineTranscriptEdit(updated)
+            case .version(let take, let id):
+                guard self.hud.rewriteSelectedVersionID == id else { return }
+                self.rewrite.editVersion(take: take, versionID: id, text: updated)
+            }
+        }
+        actions.rewriteTake = { [weak self] in self?.rewrite.currentTake ?? 0 }
         actions.history = { [weak self] in
             guard let self else { return }
             self.hud.showActionFeedback(for: .history, outcome: .triggered)
@@ -688,7 +755,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.openSettings()
         }
         actions.close = { [weak self] in self?.hud.hide() }
-        actions.rewrite = { [weak self] style in self?.chooseRewrite(style) }
+        actions.rewrite = { [weak self] style in
+            guard let self else { return }
+            self.hud.endInlineEditing()
+            self.chooseRewrite(style)
+        }
         actions.cancelRewrite = { [weak self] in self?.rewrite.cancelStream() }
         actions.undoRewrite = { [weak self] in self?.rewrite.undo() }
         hud.actions = actions
@@ -700,6 +771,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // entry already carries this snapshot, so a streamed token never
             // reaches the disk.
             self.persistRewrite(card)
+        }
+        // A batch of version edits is written once, whether the delay or the
+        // end of editing finished it. The runner logs the event without words.
+        rewrite.onVersionEditFlush = { [weak self] card, _ in
+            guard let self else { return }
+            self.persistRewrite(card)
+        }
+        hud.onVersionEditEnded = { [weak self] in
+            self?.rewrite.endVersionEdit()
         }
         // The layer belongs to the card. A card that is replaced or hidden
         // stops the stream and forgets the versions, so a late answer can never
@@ -714,6 +794,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// The runner the island's version actions address.
+    var rewriteRunner: RewriteRunner { rewrite }
+
     /// Keeps the versions and the selection the card is showing.
     ///
     /// The card names the transcript it was built from, and the versions are
@@ -721,12 +804,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// history is therefore never brought back, an inline edit never inherits
     /// versions built on the old words, and a reset writes nothing at all.
     private func persistRewrite(_ card: RewriteCard?) {
+        // A keystroke is not a history write. The runner calls this again once
+        // the batch is quiet, and again at once when editing ends.
+        guard !rewrite.isVersionEditPending else { return }
         guard let card, let snapshot = RewriteSnapshot(card: card) else { return }
         guard let updated = HistoryStore.storing(snapshot, for: card.original, in: history) else {
             return
         }
         history = updated
-        HistoryStore.saveEntriesAsync(history, limit: config.historyLimit)
+        HistoryStore.saveEntriesAsync(history, to: historyURL, limit: config.historyLimit)
         Log.shared.info("history.rewrite.saved", [
             "versions": .int(snapshot.versions.count),
             "selected": .int(snapshot.selectedVersionID),
@@ -873,6 +959,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // every recording entry point knows the quit has begun.
         beginQuit()
         archiveShuttingDown = true
+        // The last version edit is written before the drain is registered, and
+        // before the card's own write below could be skipped as still pending.
+        hud.endInlineEditing()
+        rewrite.endVersionEdit()
         // The card's last versions are written here rather than in
         // `applicationWillTerminate`, so that write is one of the tasks the quit
         // waits for instead of one running underneath it as the process ends.
@@ -1249,6 +1339,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Starts a take whose mouse press has already ended, the branch a quick
+    /// click takes while the microphone permission is being answered. It
+    /// writes no setting, so a test can drive it without a configuration save.
+    func beginRecordingAfterMousePressEnded() {
+        startedFromMouse = true
+        beginRecording()
+    }
+
     private func beginRecording() {
         // The microphone prompt can be answered after the quit began, and the
         // answer arrives here rather than through the press.
@@ -1258,7 +1356,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // answer must not open a second recording over the first.
         guard state == .idle else { return }
         cancelPendingDelivery()
-        rewrite.reset()
         // In hold mode the press may already be over: the microphone prompt
         // takes long enough for a quick tap to end while it is up, and a
         // recording whose key was released can never be stopped by that key.
@@ -1276,6 +1373,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         startedFromHotkey = false
         startedFromMouse = false
+        // A take that actually starts clears the previous rewrite layer. A
+        // press that ended early leaves the visible transcript and its edit
+        // session alone.
+        rewrite.reset()
         // The paste target is the app that was frontmost at the press. Opening
         // the microphone takes as long as the device takes, and by the time the
         // take ends a card of Dot's own may have been in front: asking now is
@@ -2147,7 +2248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             to: history,
             limit: config.historyLimit
         )
-        HistoryStore.saveEntriesAsync(history, limit: config.historyLimit)
+        HistoryStore.saveEntriesAsync(history, to: historyURL, limit: config.historyLimit)
         // The date of this delivery, which is not always the date the history
         // holds for these words: a sentence dictated again keeps the first date
         // it was heard. The card is given the same instant, so its rewrites are
@@ -2570,7 +2671,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         history = []
-        HistoryStore.saveEntriesAsync(history)
+        HistoryStore.saveEntriesAsync(history, to: historyURL)
         lastTranscript = nil
         refreshMenu()
         // An open history window must not keep showing transcripts that no
@@ -3039,7 +3140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // dictation: the window is open on the list being shortened.
                 if self.history.count > self.config.historyLimit {
                     self.history = Array(self.history.prefix(self.config.historyLimit))
-                    HistoryStore.saveEntriesAsync(self.history, limit: self.config.historyLimit)
+                    HistoryStore.saveEntriesAsync(self.history, to: self.historyURL, limit: self.config.historyLimit)
                     self.refreshMenu()
                 }
                 // The mode is read again on every press and release, so a switch

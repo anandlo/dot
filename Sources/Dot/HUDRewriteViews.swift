@@ -39,30 +39,57 @@ extension HUDView {
         VStack(alignment: .leading, spacing: 0) {
             ZStack(alignment: .topLeading) {
                 VStack(alignment: .leading, spacing: 0) {
-                    ScrollView(.vertical) {
-                        draftBody(card)
-                            .font(HUDTheme.transcriptFont)
-                            .lineSpacing(HUDTheme.transcriptLineSpacing)
-                            .hudInk(.primary)
-                            .multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, HUDTheme.padding)
-                            .padding(.vertical, HUDTheme.verticalPadding)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(DotScrollViewConfigurator(surface: "hud"))
-                            // A body that has no words yet is drawn at nothing, so
-                            // the first line of a rewrite does not sit on the
-                            // surface as a stray mark before the stream fills it.
-                            .opacity(card.visibleBodyText.isEmpty ? 0 : 1)
-                            .animation(
-                                reduceMotion ? nil : .easeOut(duration: 0.16),
-                                value: card.visibleBodyText.isEmpty
-                            )
+                    if card.isStreaming {
+                        ScrollView(.vertical) {
+                            draftBody(card)
+                                .font(HUDTheme.transcriptFont)
+                                .lineSpacing(HUDTheme.transcriptLineSpacing)
+                                .hudInk(.primary)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, HUDTheme.padding)
+                                .padding(.vertical, HUDTheme.verticalPadding)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(DotScrollViewConfigurator(surface: "hud"))
+                                // A body that has no words yet is drawn at nothing, so
+                                // the first line of a rewrite does not sit on the
+                                // surface as a stray mark before the stream fills it.
+                                .opacity(card.visibleBodyText.isEmpty ? 0 : 1)
+                                .animation(
+                                    reduceMotion ? nil : .easeOut(duration: 0.16),
+                                    value: card.visibleBodyText.isEmpty
+                                )
+                        }
+                        .scrollIndicators(.never)
+                        .defaultScrollAnchor(.top)
+                        .accessibilityLabel(Text(card.selectedVersion.accessibilityLabel))
+                        .accessibilityValue(Text(versionPosition(card)))
+                    } else {
+                        // A finished version is a reviewable take in its own
+                        // right. It uses the Original's text view so selection,
+                        // editing, undo and the first-click key path are the
+                        // same words in the same surface; the edit lands on
+                        // this version, never on the transcript it came from.
+                        HUDInlineTranscriptView(
+                            target: .version(
+                                take: actions.rewriteTake?() ?? 0,
+                                id: card.selectedVersionID
+                            ),
+                            text: card.selectedVersion.text,
+                            isEditing: model.isEditingVersion,
+                            usesSystemInk: usesSystemInk,
+                            onBeginEditing: { actions.beginInlineEdit?($0) ?? false },
+                            canEdit: { actions.canEditInline?($0) ?? false },
+                            onEndEditing: { actions.endInlineEdit?($0) },
+                            onUpdateText: { target, updated in
+                                actions.updateTranscript?(target, updated)
+                            }
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .frame(height: transcriptBodyHeight(card))
+                        .accessibilityLabel(Text(card.selectedVersion.accessibilityLabel))
+                        .accessibilityValue(Text(versionPosition(card)))
                     }
-                    .scrollIndicators(.never)
-                    .defaultScrollAnchor(.top)
-                    .accessibilityLabel(Text(card.selectedVersion.accessibilityLabel))
-                    .accessibilityValue(Text(versionPosition(card)))
                 }
                 .id(card.selectedVersionID)
                 .transition(transition)

@@ -180,8 +180,8 @@ final class HUDInteractionTests: XCTestCase {
         model.rewrite = card
 
         var actions = HUDActions()
-        actions.copyVersion = { _ in }
-        actions.pasteVersion = { _ in }
+        actions.copyVersion = { _, _, _ in }
+        actions.pasteVersion = { _, _, _ in }
         actions.selectOriginal = {}
         actions.previousVersion = {}
         actions.nextVersion = { next.fulfill() }
@@ -267,11 +267,11 @@ final class HUDInteractionTests: XCTestCase {
         var actions = HUDActions()
         actions.copy = { XCTFail("the plain transcript copy ran") }
         actions.paste = {}
-        actions.copyVersion = { text in
+        actions.copyVersion = { _, _, text in
             delivered = text
             copied.fulfill()
         }
-        actions.pasteVersion = { _ in }
+        actions.pasteVersion = { _, _, _ in }
         actions.settings = {}
         actions.close = {}
 
@@ -345,8 +345,8 @@ final class HUDInteractionTests: XCTestCase {
         model.rewrite = card
 
         var actions = HUDActions()
-        actions.copyVersion = { _ in }
-        actions.pasteVersion = { _ in }
+        actions.copyVersion = { _, _, _ in }
+        actions.pasteVersion = { _, _, _ in }
         actions.selectOriginal = { selectedOriginal.fulfill() }
         actions.previousVersion = {}
         actions.nextVersion = {}

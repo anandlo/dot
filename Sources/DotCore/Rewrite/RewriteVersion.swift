@@ -4,9 +4,9 @@ import Foundation
 ///
 /// The original is version 0 and is never replaced. Every successful request
 /// appends one more version, in the order the person asked for them, including
-/// a second request for a style they already ran. A version is immutable: its
-/// id, its words and its place in the list do not change when another one is
-/// generated or selected.
+/// a second request for a style they already ran. A version keeps its id, its
+/// origin and its place in the list; a finished rewrite's words can be edited
+/// in place, and those edited words are what the card delivers and saves.
 public struct RewriteVersion: Identifiable, Equatable, Sendable {
     /// Where the words came from.
     public enum Origin: Equatable, Sendable {
@@ -23,7 +23,10 @@ public struct RewriteVersion: Identifiable, Equatable, Sendable {
     /// The name the chip and VoiceOver use, e.g. `Original` or `Concise`.
     public let title: String
     /// The words this version shows, already assembled for delivery.
-    public let text: String
+    ///
+    /// A finished rewrite may be edited after it arrives. The original's words
+    /// are changed by rebasing the card, never by assigning this field.
+    public var text: String
     /// Which request of this style this is, starting at 1. The original is 0.
     public let ordinal: Int
 
