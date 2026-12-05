@@ -401,7 +401,7 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
                 <span class="badge" id="hring" style="background:none"><i class="atrack" style="border-radius:50%"></i><i class="arc" id="hring-arc" style="border-radius:50%"></i></span>
                 <span class="lbl" id="title" style="color:rgb(184,176,164)">PASTED INTO MAIL</span>
                 <span class="check" id="check"><i></i>Checked</span>
-                <span class="clk">0:12</span>
+                <span class="clk" id="dclock">0:08</span>
                 <span class="b" id="b-stopr" style="color:rgb(168,163,154)"><svg><use href="#g-stop"/></svg></span>
                 <span class="ctl"><span class="div"></span>
                   <span class="b" id="b-copy"><svg><use href="#g-copy"/></svg></span>
@@ -1126,15 +1126,19 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
   function thousandths(text) { return text.split(',').map(function (v) { return Number(v) / 1000; }); }
   var ENVELOPE = thousandths(VOICE.envelope), BANDS = VOICE.bands.map(thousandths), LAST_TICK = VOICE.ticks - 1;
 
-  var T_PRESS = 1.6, TAKE = VOICE.duration, T_STOP = T_PRESS + TAKE;
+  /* The take is cut 0.9 s after the last word; what follows in the recording is silence. */
+  var T_PRESS = 1.6, TAKE = 8.4, T_STOP = T_PRESS + TAKE;
   /* The live text already held every word, so the stop reused it: the take's calibration
      scan, the reuse decision, then Paste's 15 ms between Command-V down and up. */
   var T_PASTE = T_STOP + 0.061495065689086914 + 0.0002789497375488281 + 0.015;
   var T_CLICK = T_PASTE + 3.96;
-  /* The live partials that arrived before the take ended, each replacing the last. */
-  var LIVE = [[4.705011987686158, 'Hey Priya, so the.'],
-    [7.015399932861328, 'Hey Priya, so the Q3 numbers are in the shared folder now.'],
-    [9.909936881065368, 'Hey Priya, so the Q3 numbers are in the shared folder now. Can we maybe go through them before stand up tomorrow?']];
+  /* The live partials of the take, each replacing the last, keyed by the end of the audio
+     each one covers. The recorded run received them 2.3 to 2.9 s after that; the page shows
+     each one live poll (0.35 s) after its last word so the text keeps pace with the voice. */
+  var LIVE_LAG = 0.35;
+  var LIVE = [[1.632 + LIVE_LAG, 'Hey Priya, so the.'],
+    [4.16 + LIVE_LAG, 'Hey Priya, so the Q3 numbers are in the shared folder now.'],
+    [7.365375 + LIVE_LAG, 'Hey Priya, so the Q3 numbers are in the shared folder now. Can we maybe go through them before stand up tomorrow?']];
   var T_LIVE = T_PRESS + LIVE[0][0];
   var TRANSCRIPT = 'Hey Priya, so the Q3 numbers are in the shared folder now. Can we maybe go through them before stand up tomorrow?';
   var DELTAS = [[2.5232789516448975, 'Priya,'],
@@ -1174,6 +1178,7 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
   var chipEls = el.lane.querySelectorAll('.chip'), pro = chipEls[PRO];
   var proTrack = pro.querySelector('.atrack'), proArc = pro.querySelector('.arc'), proGlow = pro.querySelector('.glow');
   el['live-text'].textContent = LIVE[0][1];
+  $('dclock').textContent = '0:' + String(Math.floor(TAKE)).padStart(2, '0');
 
   function clamp(x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
   function seg(t, a, b) { return clamp((t - a) / (b - a)); }
