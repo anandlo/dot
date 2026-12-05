@@ -27,10 +27,7 @@ enum HUDPreview {
         case rewriteLongLabels
         case rewriteFailure
         case rewriteReducedMotion
-        case rewriteAppliedFaithful
-        case rewriteAppliedCheck
         case rewritePromptApplied
-        case rewriteBlocked
         case rewriteCopied
     }
 
@@ -117,8 +114,6 @@ enum HUDPreview {
         actions.rewrite = { _ in }
         actions.cancelRewrite = {}
         actions.undoRewrite = {}
-        actions.applyRewriteAnyway = {}
-        actions.keepOriginal = {}
         return actions
     }
 
@@ -317,8 +312,7 @@ enum HUDPreview {
         case .rewriteOffered, .rewriteRunning, .rewriteOriginal,
              .rewriteTwoVersions, .rewriteThreeVersions, .rewriteLongTranscript,
              .rewriteLongLabels, .rewriteFailure, .rewriteReducedMotion,
-             .rewriteAppliedFaithful, .rewriteAppliedCheck, .rewritePromptApplied,
-             .rewriteBlocked, .rewriteCopied:
+             .rewritePromptApplied, .rewriteCopied:
             applyRewriteState(state, to: model)
         }
         return model
@@ -343,22 +337,22 @@ enum HUDPreview {
         )
         switch state {
         case .rewriteRunning:
-            card.append(id: 1, style: concise, text: rewrite, warning: nil)
+            card.append(id: 1, style: concise, text: rewrite)
             card.phase = .rewriting(styleID: concise.id, title: concise.title)
             card.draft = "Dot records the microphone, transcribes the words"
             card.selectedVersionID = 1
         case .rewriteOriginal:
-            card.append(id: 1, style: concise, text: rewrite, warning: nil)
-            card.append(id: 2, style: prompt, text: promptText, warning: nil)
+            card.append(id: 1, style: concise, text: rewrite)
+            card.append(id: 2, style: prompt, text: promptText)
             card.select(versionID: 0)
         case .rewriteTwoVersions:
-            card.append(id: 1, style: concise, text: rewrite, warning: nil)
+            card.append(id: 1, style: concise, text: rewrite)
         case .rewriteThreeVersions, .rewriteReducedMotion:
-            card.append(id: 1, style: concise, text: rewrite, warning: nil)
-            card.append(id: 2, style: prompt, text: promptText, warning: nil)
+            card.append(id: 1, style: concise, text: rewrite)
+            card.append(id: 2, style: prompt, text: promptText)
         case .rewriteLongTranscript:
-            card.append(id: 1, style: concise, text: rewrite, warning: nil)
-            card.append(id: 2, style: prompt, text: promptText, warning: nil)
+            card.append(id: 1, style: concise, text: rewrite)
+            card.append(id: 2, style: prompt, text: promptText)
             // The still proves the long body scrolls while the version row is
             // still there; the selected version is the original words.
             card.select(versionID: 0)
@@ -378,37 +372,22 @@ enum HUDPreview {
             card.append(
                 id: 1,
                 style: customs[0],
-                text: "Release notes for the next build, rewritten once.",
-                warning: nil
+                text: "Release notes for the next build, rewritten once."
             )
             card.append(
                 id: 2,
                 style: customs[1],
-                text: "Release notes for the next build, rewritten a second time with a different result.",
-                warning: nil
+                text: "Release notes for the next build, rewritten a second time with a different result."
             )
         case .rewriteFailure:
             card.note = RewriteCard.failureNote
-        case .rewriteAppliedFaithful:
-            card.append(id: 1, style: concise, text: rewrite, warning: nil)
-            card.phase = .applied(versionID: 1)
-            card.deliveryDestination = "Mail"
-            card.canUndo = false
-        case .rewriteAppliedCheck:
-            card.append(id: 1, style: concise, text: rewrite, warning: FaithfulnessCheck.nameChanged)
-            card.phase = .applied(versionID: 1)
-            card.deliveryDestination = "Mail"
-            card.canUndo = false
         case .rewritePromptApplied:
-            card.append(id: 1, style: prompt, text: promptText, warning: nil)
+            card.append(id: 1, style: prompt, text: promptText)
             card.phase = .applied(versionID: 1)
             card.deliveryDestination = "Mail"
             card.canUndo = false
-        case .rewriteBlocked:
-            card.phase = .blocked(styleID: concise.id, error: FaithfulnessCheck.numberChanged)
-            card.draft = rewrite
         case .rewriteCopied:
-            card.append(id: 1, style: concise, text: rewrite, warning: nil)
+            card.append(id: 1, style: concise, text: rewrite)
             card.phase = .copied(versionID: 1)
             card.note = RewriteCard.clipboardNote
         case .rewriteOffered:

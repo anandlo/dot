@@ -691,8 +691,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         actions.rewrite = { [weak self] style in self?.chooseRewrite(style) }
         actions.cancelRewrite = { [weak self] in self?.rewrite.cancelStream() }
         actions.undoRewrite = { [weak self] in self?.rewrite.undo() }
-        actions.applyRewriteAnyway = { [weak self] in self?.rewrite.useAnyway() }
-        actions.keepOriginal = { [weak self] in self?.rewrite.keepOriginal() }
         hud.actions = actions
         rewrite.onChange = { [weak self] card in
             guard let self else { return }

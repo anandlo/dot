@@ -16,14 +16,10 @@ final class HUDRewriteLayoutTests: XCTestCase {
         RewriteCard(original: original, choices: RewriteStyle.builtIns, destination: "Mail")
     }
 
-    private func blockedCard(_ original: String) -> RewriteCard {
-        RewriteCard(
-            original: original,
-            choices: RewriteStyle.builtIns,
-            phase: .blocked(styleID: "concise", error: FaithfulnessCheck.numberChanged),
-            draft: original,
-            destination: "Mail"
-        )
+    private func notedCard(_ original: String) -> RewriteCard {
+        var card = offeredCard(original)
+        card.note = RewriteCard.clipboardNote
+        return card
     }
 
     func testTheOfferedCardIsTheTranscriptCardPlusTheChipRow() {
@@ -53,7 +49,7 @@ final class HUDRewriteLayoutTests: XCTestCase {
     func testTheCopiedCardAddsTheNoteAndTheChips() {
         let text = HUDPreview.transcript
         var card = offeredCard(text)
-        card.append(id: 1, style: .concise, text: text, warning: nil)
+        card.append(id: 1, style: .concise, text: text)
         card.phase = .copied(versionID: 1)
         card.note = RewriteCard.clipboardNote
         let plain = HUD.transcriptSize(text: text)
@@ -64,19 +60,6 @@ final class HUDRewriteLayoutTests: XCTestCase {
             + HUDRewriteLayout.chipHeight
             + HUDState.verticalPadding
         XCTAssertEqual(copied.height, plain.height + expected, accuracy: 1)
-    }
-
-    func testTheBlockedCardCarriesTheErrorLineAndTheTwoButtons() {
-        let text = HUDPreview.transcript
-        let card = blockedCard(text)
-        let plain = HUD.transcriptSize(text: text)
-        let blocked = HUD.transcriptSize(text: text, rewrite: card)
-        let expected = HUDRewriteLayout.noteGap
-            + HUDRewriteLayout.noteHeight
-            + HUDRewriteLayout.rowGap
-            + HUDRewriteLayout.actionHeight
-            + HUDState.verticalPadding
-        XCTAssertEqual(blocked.height, plain.height + expected, accuracy: 1)
     }
 
     /// A running card pays for the chip row and for nothing above the draft.
@@ -126,7 +109,7 @@ final class HUDRewriteLayoutTests: XCTestCase {
 
     func testTheTallestRewriteCardStillFitsThePanel() {
         let long = HUDPreview.longTranscript
-        let tallest = HUD.transcriptSize(text: long, rewrite: blockedCard(long))
+        let tallest = HUD.transcriptSize(text: long, rewrite: notedCard(long))
         XCTAssertLessThanOrEqual(
             tallest.height,
             HUD.maximumCardHeight,
@@ -138,10 +121,10 @@ final class HUDRewriteLayoutTests: XCTestCase {
     func testALongerTranscriptScrollsInsteadOfGrowingPastThePanel() {
         let veryLong = Array(repeating: HUDPreview.longTranscript, count: 4)
             .joined(separator: " ")
-        let card = HUD.transcriptSize(text: veryLong, rewrite: blockedCard(veryLong))
+        let card = HUD.transcriptSize(text: veryLong, rewrite: notedCard(veryLong))
         XCTAssertLessThanOrEqual(card.height, HUD.maximumCardHeight)
         let body = card.height - HUDTheme.headerHeight - 1
-            - HUD.rewriteExtraHeight(blockedCard(veryLong))
+            - HUD.rewriteExtraHeight(notedCard(veryLong))
         XCTAssertEqual(body, HUDTranscript.maxBodyHeight, accuracy: 1, "the body scrolls at its cap")
     }
 
@@ -157,11 +140,7 @@ final class HUDRewriteLayoutTests: XCTestCase {
         XCTAssertTrue(card.showsChips, "another chip can be picked while one runs")
         XCTAssertEqual(card.activeStyleID, "concise")
 
-        card.phase = .blocked(styleID: "concise", error: FaithfulnessCheck.numberChanged)
-        XCTAssertFalse(card.showsChips, "a refused rewrite asks one question, not another style")
-        XCTAssertTrue(card.showsRewrite)
-
-        card.append(id: 1, style: .concise, text: text, warning: nil)
+        card.append(id: 1, style: .concise, text: text)
         card.phase = .applied(versionID: 1)
         XCTAssertTrue(card.showsChips, "a second style starts from the original")
         XCTAssertEqual(card.selectedVersion.styleID, "concise")
@@ -177,7 +156,7 @@ final class HUDRewriteLayoutTests: XCTestCase {
 
     func testTheHeaderNamesTheRewriteAndTheApplication() {
         var card = offeredCard(HUDPreview.transcript)
-        card.append(id: 1, style: .concise, text: HUDPreview.rewrite, warning: nil)
+        card.append(id: 1, style: .concise, text: HUDPreview.rewrite)
         card.phase = .applied(versionID: 1)
         card.deliveryDestination = "Mail"
         XCTAssertEqual(
@@ -197,7 +176,7 @@ final class HUDRewriteLayoutTests: XCTestCase {
 
     func testAppliedPasteWithoutARecordedTargetIsNeutral() {
         var card = offeredCard(HUDPreview.transcript)
-        card.append(id: 1, style: .concise, text: HUDPreview.rewrite, warning: nil)
+        card.append(id: 1, style: .concise, text: HUDPreview.rewrite)
         card.phase = .applied(versionID: 1)
         // The take's destination is Mail, but no actual cursor target was
         // recorded. Naming Mail would claim a delivery that may have gone
@@ -214,7 +193,7 @@ final class HUDRewriteLayoutTests: XCTestCase {
 
     func testTheClipboardOutcomeKeepsTheWordCopied() {
         var card = offeredCard(HUDPreview.transcript)
-        card.append(id: 1, style: .concise, text: HUDPreview.rewrite, warning: nil)
+        card.append(id: 1, style: .concise, text: HUDPreview.rewrite)
         card.phase = .copied(versionID: 1)
         XCTAssertEqual(HUDHeader.title(for: card, delivery: .copied, destination: nil), "COPIED")
         XCTAssertEqual(HUDHeader.accessibilityLabel(for: card, delivery: .copied, destination: nil), "Copied")
@@ -231,7 +210,7 @@ final class HUDRewriteLayoutTests: XCTestCase {
 
     func testAGeneratedVersionWithoutDeliverySaysPreview() {
         var card = offeredCard(HUDPreview.transcript)
-        card.append(id: 1, style: .concise, text: HUDPreview.rewrite, warning: nil)
+        card.append(id: 1, style: .concise, text: HUDPreview.rewrite)
         XCTAssertEqual(
             HUDHeader.title(for: card, delivery: .pasted, destination: "Mail"),
             "PREVIEW"
@@ -244,7 +223,7 @@ final class HUDRewriteLayoutTests: XCTestCase {
 
     func testTheOriginalVersionKeepsTheTakeDeliveryEvenWithVersions() {
         var card = offeredCard(HUDPreview.transcript)
-        card.append(id: 1, style: .concise, text: HUDPreview.rewrite, warning: nil)
+        card.append(id: 1, style: .concise, text: HUDPreview.rewrite)
         card.select(versionID: 0)
         XCTAssertEqual(
             HUDHeader.title(for: card, delivery: .pasted, destination: "Mail"),
@@ -286,23 +265,9 @@ final class HUDRewriteLayoutTests: XCTestCase {
         )
     }
 
-    func testABlockedRewriteSaysReview() {
-        var card = offeredCard(HUDPreview.transcript)
-        card.phase = .blocked(styleID: "concise", error: FaithfulnessCheck.numberChanged)
-        card.draft = HUDPreview.rewrite
-        XCTAssertEqual(
-            HUDHeader.title(for: card, delivery: .pasted, destination: "Mail"),
-            "REVIEW"
-        )
-        XCTAssertEqual(
-            HUDHeader.accessibilityLabel(for: card, delivery: .pasted, destination: "Mail"),
-            "Review"
-        )
-    }
-
     func testCopyThenNavigatingAwayAndBackSaysPreview() {
         var card = offeredCard(HUDPreview.transcript)
-        card.append(id: 1, style: .concise, text: HUDPreview.rewrite, warning: nil)
+        card.append(id: 1, style: .concise, text: HUDPreview.rewrite)
         card.phase = .copied(versionID: 1)
         XCTAssertEqual(
             HUDHeader.title(for: card, delivery: .pasted, destination: "Mail"),
@@ -332,7 +297,7 @@ final class HUDRewriteLayoutTests: XCTestCase {
 
     func testPasteThenNavigatingAwayAndBackSaysPreview() {
         var card = offeredCard(HUDPreview.transcript)
-        card.append(id: 1, style: .concise, text: HUDPreview.rewrite, warning: nil)
+        card.append(id: 1, style: .concise, text: HUDPreview.rewrite)
         card.phase = .applied(versionID: 1)
         card.deliveryDestination = "Mail"
         XCTAssertEqual(
@@ -359,8 +324,8 @@ final class HUDRewriteLayoutTests: XCTestCase {
 
     func testADeliveryPhaseForAnotherVersionDoesNotDescribeTheSelection() {
         var card = offeredCard(HUDPreview.transcript)
-        card.append(id: 1, style: .concise, text: HUDPreview.rewrite, warning: nil)
-        card.append(id: 2, style: .formal, text: HUDPreview.rewrite, warning: nil)
+        card.append(id: 1, style: .concise, text: HUDPreview.rewrite)
+        card.append(id: 2, style: .formal, text: HUDPreview.rewrite)
         card.phase = .copied(versionID: 1)
         XCTAssertEqual(
             HUDHeader.title(for: card, delivery: .pasted, destination: "Mail"),
@@ -379,7 +344,7 @@ final class HUDRewriteLayoutTests: XCTestCase {
 
     func testCopyingTheOriginalSaysCopied() {
         var card = offeredCard(HUDPreview.transcript)
-        card.append(id: 1, style: .concise, text: HUDPreview.rewrite, warning: nil)
+        card.append(id: 1, style: .concise, text: HUDPreview.rewrite)
         card.select(versionID: 0)
         card.phase = .copied(versionID: 0)
         XCTAssertEqual(
@@ -394,7 +359,7 @@ final class HUDRewriteLayoutTests: XCTestCase {
 
     func testCursorPasteIntoAnotherAppNamesThatApp() {
         var card = offeredCard(HUDPreview.transcript)
-        card.append(id: 1, style: .concise, text: HUDPreview.rewrite, warning: nil)
+        card.append(id: 1, style: .concise, text: HUDPreview.rewrite)
         card.phase = .applied(versionID: 1)
         card.deliveryDestination = "Notes"
         // The take was pasted into Mail originally; the explicit cursor paste
@@ -411,7 +376,7 @@ final class HUDRewriteLayoutTests: XCTestCase {
 
     func testTheRewrittenTitleIsCutToTheHeaderCap() {
         var card = offeredCard(HUDPreview.transcript)
-        card.append(id: 1, style: .concise, text: HUDPreview.rewrite, warning: nil)
+        card.append(id: 1, style: .concise, text: HUDPreview.rewrite)
         card.phase = .applied(versionID: 1)
         let long = String(repeating: "Wide Application ", count: 8)
         card.deliveryDestination = long
@@ -467,8 +432,7 @@ extension HUDRewriteLayoutTests {
         card.append(
             id: 1,
             style: .prompt,
-            text: HUDPreview.promptRewrite,
-            warning: nil
+            text: HUDPreview.promptRewrite
         )
         card.phase = .applied(versionID: 1)
         let size = HUD.transcriptSize(text: text, rewrite: card)

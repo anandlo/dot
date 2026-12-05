@@ -47,10 +47,6 @@ struct HUDActions {
     /// Legacy anchored undo. Kept for the dead internal path; a cursor paste
     /// never sets `canUndo`, so the button is not drawn.
     var undoRewrite: (() -> Void)? = nil
-    /// Applies a rewrite the check refused.
-    var applyRewriteAnyway: (() -> Void)? = nil
-    /// Returns to the chips without writing the refused rewrite.
-    var keepOriginal: (() -> Void)? = nil
 }
 
 /// The card.
@@ -465,7 +461,7 @@ struct HUDView: View {
                     .fixedSize()
 
                 if card?.canUndo == true {
-                    RewriteCapsuleButton(title: "Undo", isPrimary: false) {
+                    RewriteCapsuleButton(title: "Undo") {
                         actions.undoRewrite?()
                     }
                     .accessibilityLabel("Undo the rewrite")
@@ -553,45 +549,11 @@ struct HUDView: View {
         return HUDHeader.accessibilityLabel(for: card, delivery: delivery, destination: destination)
     }
 
-    /// Whether the mechanical check badge is drawn.
-    ///
-    /// It appears for a completed model version, not while the draft is still
-    /// arriving and not for the original. The word is "Checked" or "Review",
-    /// never "Faithful": the check is a short list of mechanical rules, not a
-    /// proof that the meaning survived.
-    ///
-    /// It is not drawn while the header is acknowledging that same version's
-    /// delivery. "COPIED" beside "Review" reads as a contradiction — one says
-    /// the version left the card, the other asks whether it was safe to use —
-    /// and the acknowledgement is the newer and more specific fact. The warning
-    /// is not discarded: it stays on the version, the badge returns as soon as
-    /// the selection moves, and a delivery recorded for another version changes
-    /// nothing here.
-    static func showsCheckBadge(_ card: RewriteCard) -> Bool {
-        guard !card.isStreaming, !card.isBlocked, !card.selectedVersion.isOriginal else {
-            return false
-        }
-        switch card.phase {
-        case .applied(let versionID), .copied(let versionID):
-            return card.selectedVersionID != versionID
-        case .failed:
-            // The header names the failure itself; a check badge beside it
-            // would be a second verdict on a version the failure never
-            // produced.
-            return false
-        case .offered, .rewriting, .blocked:
-            return true
-        }
-    }
-
-    /// The room the title has once the badge is drawn, and once the legacy
-    /// Undo capsule is drawn when a card still carries one.
+    /// The room the title has once the legacy Undo capsule is drawn, when a
+    /// card still carries one.
     private func headerTitleCap(for card: RewriteCard?) -> CGFloat {
         var cap = HUDHeader.maximumTitleWidth
         guard let card else { return cap }
-        if Self.showsCheckBadge(card) {
-            cap -= 72
-        }
         if card.canUndo {
             cap -= 54
         }
@@ -1768,10 +1730,6 @@ private struct FrameRewriteIdentity: View {
                 .frame(maxWidth: titleCap, alignment: .leading)
                 .fixedSize(horizontal: true, vertical: false)
                 .accessibilityLabel(Text(accessibilityTitle))
-        }
-
-        if let card, !announcing, HUDView.showsCheckBadge(card) {
-            RewriteCheckBadge(warning: card.warning)
         }
     }
 }

@@ -70,12 +70,7 @@ final class HUDRailRegressionTests: XCTestCase {
             "selecting a version recentred the rail"
         )
 
-        card.append(
-            id: 3,
-            style: card.choices[2],
-            text: HUDPreview.longTranscript,
-            warning: nil
-        )
+        card.append(id: 3, style: card.choices[2], text: HUDPreview.longTranscript)
         fixture.hud.setRewrite(card)
         settle(fixture.hud)
         XCTAssertEqual(
@@ -112,8 +107,8 @@ final class HUDRailRegressionTests: XCTestCase {
             original: HUDPreview.longTranscript,
             choices: RewriteStyle.builtIns + custom
         )
-        card.append(id: 1, style: card.choices[0], text: HUDPreview.longTranscript, warning: nil)
-        card.append(id: 2, style: card.choices[1], text: HUDPreview.longTranscript, warning: nil)
+        card.append(id: 1, style: card.choices[0], text: HUDPreview.longTranscript)
+        card.append(id: 2, style: card.choices[1], text: HUDPreview.longTranscript)
 
         let hud = HUD(offscreen: true)
         hud.dwell = 60
