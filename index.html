@@ -1113,7 +1113,8 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
      playing, pausing, replaying and scrubbing are the same call. Every number
      the HUD draws comes from the app's own code (the block above) and from a
      real take exported by the app: the voice meter and spectrum at 60 Hz, the
-     live text, the transcript and the streamed rewrite with their timings. */
+     live text's words, the transcript and the streamed rewrite with its timings.
+     The live text's timing and the stop are paced for the page (below). */
   var VOICE = { rate: 60, duration: 12.418, ticks: 745,
     envelope: '0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,23,36,289,504,627,698,738,760,773,769,765,743,705,671,640,624,622,694,736,760,775,781,786,790,788,787,784,780,776,772,767,759,740,723,681,627,577,530,488,449,413,380,350,322,296,272,251,315,420,505,553,580,587,664,720,751,767,779,782,781,780,773,759,756,764,769,769,752,721,693,675,664,691,743,772,786,792,788,784,766,733,712,692,675,675,727,757,775,786,796,801,806,808,811,814,818,819,819,818,816,814,813,810,808,808,808,808,804,796,795,794,794,793,791,784,777,767,754,755,756,769,775,775,775,774,777,777,782,782,782,788,799,798,798,797,798,795,788,781,774,768,762,757,751,745,769,779,785,785,786,786,787,787,786,785,783,781,771,753,721,690,662,638,624,689,726,755,770,779,783,785,784,784,784,783,777,760,761,776,785,785,787,791,793,801,806,806,805,803,801,799,797,795,793,791,787,785,784,779,776,769,760,752,736,714,673,636,585,538,495,456,419,386,355,327,300,276,254,234,215,198,320,413,571,668,723,753,767,783,792,799,799,797,797,797,801,800,804,806,806,809,815,815,815,814,812,810,809,807,806,801,788,777,770,787,796,799,801,798,787,763,741,725,724,750,769,779,783,783,782,781,780,772,745,717,691,673,659,705,731,761,776,784,790,793,790,779,764,767,769,779,784,788,790,796,797,792,776,761,762,775,774,773,762,739,706,680,656,640,694,738,764,773,782,784,784,784,783,779,771,764,758,751,725,667,614,605,661,716,744,761,770,772,776,779,782,788,798,796,794,785,787,787,786,789,788,787,774,762,731,674,620,618,616,626,681,730,758,775,792,802,801,801,800,800,799,798,796,795,793,791,790,788,786,783,782,779,777,774,772,770,762,743,719,678,642,590,543,500,460,423,389,358,329,303,279,257,236,217,200,184,169,156,143,132,121,111,103,94,87,80,73,68,62,57,53,48,45,41,38,35,32,29,27,25,23,21,19,18,16,15,14,13,12,11,10,9,8,8,7,7,6,6,5,5,4,4,4,3,3,3,3,2,2,2,2,2,2,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0',
     bands: [
@@ -1128,12 +1129,14 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
 
   /* The take is cut 0.9 s after the last word; what follows in the recording is silence. */
   var T_PRESS = 1.6, TAKE = 8.4, T_STOP = T_PRESS + TAKE;
-  /* The live text already held every word, so the stop reused it: the take's calibration
-     scan, the reuse decision, then Paste's 15 ms between Command-V down and up. */
+  /* Scripted on the recorded stop: the full live text is on screen, so the stop reuses it
+     with that run's calibration scan and reuse decision, then Paste's 15 ms between
+     Command-V down and up. In the recorded run the full partial arrived at 9.9 s, after
+     this shortened take ends. */
   var T_PASTE = T_STOP + 0.061495065689086914 + 0.0002789497375488281 + 0.015;
   var T_CLICK = T_PASTE + 3.96;
   /* The live partials of the take, each replacing the last, keyed by the end of the audio
-     each one covers. The recorded run received them 2.3 to 2.9 s after that; the page shows
+     each one covers. The recorded run received them 2.5 to 3.1 s after that; the page shows
      each one live poll (0.35 s) after its last word so the text keeps pace with the voice. */
   var LIVE_LAG = 0.35;
   var LIVE = [[1.632 + LIVE_LAG, 'Hey Priya, so the.'],
