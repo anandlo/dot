@@ -277,6 +277,16 @@ else
   warn "not rendering the cask: its url names the arm64 DMG and this build is $ARCH"
 fi
 
+# MARK: - The site
+
+# index.html names one release's disk image for visitors whose browser cannot
+# ask GitHub for the newest. It can only name this release once the release is
+# public, so it is bumped afterwards; this is the reminder to do it.
+SITE_VERSION="$(awk 'match($0, /releases\/download\/v[^\/"]*\//) { print substr($0, RSTART + 19, RLENGTH - 20); exit }' "$PROJECT_DIR/index.html" 2>/dev/null || true)"
+if [ "$SITE_VERSION" != "$VERSION" ]; then
+  warn "the site still downloads Dot ${SITE_VERSION:-(no version)}: once this release is public, run scripts/site-download-link.sh and commit index.html"
+fi
+
 # MARK: - Summary
 
 log "Release artifacts in ${RELEASE_DIR#"$PROJECT_DIR/"}"
