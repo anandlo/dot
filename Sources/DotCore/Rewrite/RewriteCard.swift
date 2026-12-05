@@ -234,6 +234,23 @@ public struct RewriteCard: Equatable, Sendable {
         versions.filter { $0.styleID == styleID }.count
     }
 
+    /// Replaces the words of one finished rewrite, leaving every other version
+    /// and the original where they are.
+    ///
+    /// The id belongs to the version the person was editing, not to whichever
+    /// one the card happens to show now. A draft is not a version, and the
+    /// original is changed by ``rebase(original:)`` instead.
+    ///
+    /// - Returns: whether the edit was applied.
+    @discardableResult
+    public mutating func editVersion(id: Int, text: String) -> Bool {
+        guard id != 0, !isStreaming,
+              let index = versions.firstIndex(where: { $0.id == id })
+        else { return false }
+        versions[index].text = text
+        return true
+    }
+
     // MARK: - Navigation
 
     /// Selects one version by id, clearing a delivery note from a previous one.

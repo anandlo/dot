@@ -78,6 +78,21 @@ final class HUD {
 
     private let panel: HUDPanel
     var panelScreen: NSScreen? { panel.screen }
+    /// Whether the native text view is editing a finished rewrite.
+    var isEditingRewriteVersion: Bool { model.isEditingVersion }
+    var isEditingOriginalTranscript: Bool { model.isEditingTranscript }
+    /// The target of the current inline session, for routing its callbacks.
+    var inlineEditTarget: InlineEditTarget? { model.inlineEditTarget }
+    var transcriptIdentity: Int { model.transcriptIdentity }
+    /// The transcript the card is currently drawing.
+    var displayedTranscript: String? {
+        if case .transcript(let text, _, _, _) = model.mode { return text }
+        return nil
+    }
+    /// Whether the panel holds the key for an inline editor.
+    var isKeyForInlineEdit: Bool { panel.isKeyWindow }
+    /// The version the card is showing when editing begins.
+    var rewriteSelectedVersionID: Int? { model.rewrite?.selectedVersionID }
     private let model = HUDModel()
     private let frameModel = HUDFrameModel()
     private let meter = VoiceMeter()
@@ -108,6 +123,8 @@ final class HUD {
     var onTranscriptEnded: (() -> Void)?
     /// Called when the card is hidden for any reason, including the countdown.
     var onHide: (() -> Void)?
+    /// Called when a version edit ends, so the runner can write its batch.
+    var onVersionEditEnded: (() -> Void)?
     /// Called when active HUD rendering starts or stops.
     var onRenderActivityChange: ((Bool) -> Void)?
 
@@ -621,6 +638,8 @@ final class HUD {
         grammar: DictationTarget? = nil,
         grammarWasLong: Bool = false
     ) {
+        endInlineEditing()
+        model.transcriptIdentity += 1
         isPreviewingVisualizer = false
         isPreviewingMaterial = false
         clearActionFeedback()
@@ -935,8 +954,23 @@ final class HUD {
 
     /// Begins inline editing of the transcript inside the HUD island.
     func beginInlineEditing() {
+        guard let target = model.inlineEditTarget else { return }
+        beginInlineEditing(target)
+    }
+
+    /// Begins an inline session for one named editor, not for whichever card
+    /// happens to be showing now.
+    func beginInlineEditing(_ target: InlineEditTarget) {
         guard case .transcript = model.mode else { return }
-        model.isEditingTranscript = true
+        model.inlineEditTarget = target
+        switch target {
+        case .original:
+            model.isEditingTranscript = true
+            model.isEditingVersion = false
+        case .version:
+            model.isEditingTranscript = false
+            model.isEditingVersion = true
+        }
         panel.allowsKey = true
         panel.makeKey()
     }
@@ -944,13 +978,24 @@ final class HUD {
     /// Concludes inline editing of the transcript inside the HUD island and
     /// immediately releases keyboard focus back to whatever app the user is in.
     func endInlineEditing() {
-        guard model.isEditingTranscript || panel.allowsKey else { return }
+        endInlineEditing(target: nil)
+    }
+
+    /// Ends the named session. A callback from another editor cannot end this
+    /// one or release its key while it is still typing.
+    func endInlineEditing(target: InlineEditTarget?) {
+        if let target, model.inlineEditTarget != target { return }
+        let editedVersion = model.isEditingVersion
+        guard model.isEditingTranscript || editedVersion || panel.allowsKey else { return }
+        model.inlineEditTarget = nil
         model.isEditingTranscript = false
+        model.isEditingVersion = false
         panel.makeFirstResponder(nil)
         panel.allowsKey = false
         if panel.isKeyWindow {
             panel.resignKey()
         }
+        if editedVersion { onVersionEditEnded?() }
     }
 
     /// Updates the transcript text displayed inside the HUD island while editing.
@@ -960,11 +1005,15 @@ final class HUD {
 
     /// Hides the card.
     func hide() {
+        endInlineEditing()
+        model.transcriptIdentity += 1
         clearLiveText()
         model.grammar = nil
         model.grammarWasLong = false
         model.rewrite = nil
         model.isEditingTranscript = false
+        model.isEditingVersion = false
+        model.inlineEditTarget = nil
         model.hoveredAction = nil
         clearActionFeedback()
         model.messageAction = nil
@@ -2964,6 +3013,7 @@ final class HUD {
     /// of card changes. The clock of the recording card only changes text, so
     /// it does not restart anything.
     private func setMode(_ mode: HUDMode, size: CGSize) {
+        if case .transcript = mode {} else { endInlineEditing() }
         let changed = !Self.sameKind(mode, model.mode)
         var wasTranscript = false
         var wasRecording = false

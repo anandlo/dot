@@ -103,8 +103,8 @@ enum HUDPreview {
         actions.cancel = {}
         actions.copy = {}
         actions.paste = {}
-        actions.copyVersion = { _ in }
-        actions.pasteVersion = { _ in }
+        actions.copyVersion = { _, _, _ in }
+        actions.pasteVersion = { _, _, _ in }
         actions.selectOriginal = {}
         actions.previousVersion = {}
         actions.nextVersion = {}
