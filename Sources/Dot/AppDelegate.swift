@@ -1620,21 +1620,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         /// of the live loop, not a capability of a provider: the request itself
         /// never carries more than ``maxSegmentSeconds(_:)``.
         static let maximumCommitSeconds = 60
-        /// How long the recording runs before the first request.
-        static let initialDelay: Duration = .milliseconds(300)
-        /// The pause after one request before the next one starts.
-        static let interval: Duration = .milliseconds(350)
-        /// The pause when the recording has not produced a sample yet.
-        static let emptyDelay: Duration = .milliseconds(200)
-        /// How much new audio, in seconds, justifies a new partial.
-        static let minimumGrowth: Double = 1.1
-        /// How long a stop or a recovery waits for the live request it
+        /// How long a failed-take recovery waits for the live request it
         /// cancelled before sending the tail.
         ///
         /// A cancelled request can still be finishing on the wire; a tail sent
-        /// over it would put two uploads of one take at the service. The bound
-        /// is the same second a last partial gets, and a request that ignores
-        /// cancellation longer than that is left behind.
+        /// over it would put two uploads of one take at the service. A request
+        /// that ignores cancellation longer than that is left behind. A normal
+        /// stop cancels the live request without this wait.
         static let partialWait: Duration = .milliseconds(1000)
         /// How many consecutive failures end the loop.
         static let failureLimit = 5
@@ -1679,14 +1671,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ledger = TranscriptLedger(commitSeconds: commitSeconds)
         let settings = config.settings(for: provider.id)
         liveTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Live.initialDelay)
             var failures = 0
             while !Task.isCancelled {
                 guard let self, self.state == .recording, !self.quitPending,
                       let currentLedger = self.ledger else { return }
                 let sampleCount = self.recorder.sampleCount
                 if sampleCount <= 0 {
-                    try? await Task.sleep(for: Live.emptyDelay)
+                    try? await Task.sleep(for: LivePacing.delay(after: .nothingDue))
                     continue
                 }
                 let committed = currentLedger.committedSamples
@@ -1698,12 +1689,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 )
                 guard !Task.isCancelled, self.state == .recording, !self.quitPending else { return }
                 let afterWait = CFAbsoluteTimeGetCurrent()
-                guard prepared.plan != nil else {
-                    try? await Task.sleep(for: Live.interval)
-                    continue
-                }
-                guard let request = prepared.request else {
-                    try? await Task.sleep(for: Live.emptyDelay)
+                guard prepared.plan != nil, let request = prepared.request else {
+                    try? await Task.sleep(for: LivePacing.delay(after: .nothingDue))
                     continue
                 }
                 let reqRange = request.range
@@ -1713,6 +1700,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.hud.recordLiveTranscriptionMainActor(
                     ms: (CFAbsoluteTimeGetCurrent() - afterWait) * 1000
                 )
+                let step: LivePacing.Step
                 do {
                     let text = try await provider.transcribe(
                         wav: wav,
@@ -1726,6 +1714,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let textReceived = CFAbsoluteTimeGetCurrent()
                     failures = 0
                     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    step = LivePacing.Step(isCommit: isCommit, text: trimmed)
                     if isCommit {
                         self.ledger?.commit(range: committed..<commitUpTo, text: trimmed)
                         Log.shared.info("live.committed", [
@@ -1741,6 +1730,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.hud.recordLiveTranscriptionMainActor(ms: (afterCommit - textReceived) * 1000)
                 } catch {
                     guard !Task.isCancelled, self.state == .recording, !self.quitPending else { return }
+                    step = .stalled
                     switch LiveFailureOutcome(error: error) {
                     case .noText:
                         failures = 0
@@ -1766,7 +1756,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         }
                     }
                 }
-                try? await Task.sleep(for: Live.interval)
+                let delay = LivePacing.delay(after: step)
+                if delay > .zero {
+                    try? await Task.sleep(for: delay)
+                }
             }
         }
     }
@@ -2012,8 +2005,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if let inFlightLiveTask {
                 // The request was cancelled, not completed. Let it settle so
-                // the tail does not overlap it at the provider. The bound is
-                // the same second the stop gives a last partial.
+                // the tail does not overlap it at the provider.
                 _ = await TaskCompletion.wait(for: inFlightLiveTask, upTo: Live.partialWait)
             }
             // The await above is the gap a quit can land in. The task may not
