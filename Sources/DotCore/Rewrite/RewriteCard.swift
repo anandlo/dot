@@ -37,8 +37,6 @@ public struct RewriteCard: Equatable, Sendable {
         case applied(versionID: Int)
         /// An explicit Copy put the named version on the clipboard.
         case copied(versionID: Int)
-        /// The check found an error; the draft is not a version until it is kept.
-        case blocked(styleID: String, error: String)
         /// The attempt did not finish.
         case failed
     }
@@ -90,7 +88,7 @@ public struct RewriteCard: Equatable, Sendable {
     public var versions: [RewriteVersion]
     /// The id of the version the body and Copy/Paste act on.
     public var selectedVersionID: Int
-    /// The rewrite as it arrives, or the draft a refused check is holding.
+    /// The rewrite as it arrives.
     public var draft: String
     /// When each append of the draft landed, oldest first.
     ///
@@ -99,8 +97,6 @@ public struct RewriteCard: Equatable, Sendable {
     /// thing that knows when that was, so it records it as it appends; an empty
     /// table means the draft is not arriving and nothing ramps.
     public var draftChunks: [RewriteDraftChunk]
-    /// The first warning of the check for the draft.
-    public var draftWarning: String?
     /// One line under the body: why a Paste fell back, or that the attempt failed.
     public var note: String?
     /// The application the transcript was delivered into.
@@ -124,7 +120,6 @@ public struct RewriteCard: Equatable, Sendable {
         selectedVersionID: Int = 0,
         draft: String = "",
         draftChunks: [RewriteDraftChunk] = [],
-        draftWarning: String? = nil,
         note: String? = nil,
         destination: String? = nil,
         deliveryDestination: String? = nil,
@@ -144,7 +139,6 @@ public struct RewriteCard: Equatable, Sendable {
             : (self.versions.first?.id ?? 0)
         self.draft = draft
         self.draftChunks = draftChunks
-        self.draftWarning = draftWarning
         self.note = note
         self.destination = destination
         self.deliveryDestination = deliveryDestination
@@ -187,9 +181,7 @@ public struct RewriteCard: Equatable, Sendable {
 
     /// The body's words: the draft while it arrives, otherwise the selection.
     public var bodyText: String {
-        if isStreaming || isBlocked {
-            return draft
-        }
+        if isStreaming { return draft }
         return selectedVersion.text
     }
 
@@ -229,18 +221,8 @@ public struct RewriteCard: Equatable, Sendable {
         draftChunks = []
     }
 
-    /// The first warning of the check for whatever the body shows.
-    public var warning: String? {
-        if isStreaming || isBlocked {
-            return draftWarning
-        }
-        return selectedVersion.warning
-    }
-
     /// Whether a Copy or a Paste may deliver the selection right now.
-    public var canDeliverSelected: Bool {
-        !isStreaming && !isBlocked
-    }
+    public var canDeliverSelected: Bool { !isStreaming }
 
     /// The latest version a style produced, if it produced one.
     public func latestVersion(styleID: String) -> RewriteVersion? {
@@ -300,7 +282,6 @@ public struct RewriteCard: Equatable, Sendable {
         lastNavigation = .previous
         phase = .offered
         clearDraft()
-        draftWarning = nil
         note = nil
         dropDeliveryState()
     }
@@ -315,8 +296,7 @@ public struct RewriteCard: Equatable, Sendable {
     public mutating func append(
         id: Int,
         style: RewriteStyle,
-        text: String,
-        warning: String?
+        text: String
     ) -> RewriteVersion {
         let ordinal = versionCount(styleID: style.id) + 1
         let version = RewriteVersion(
@@ -324,15 +304,13 @@ public struct RewriteCard: Equatable, Sendable {
             origin: .style(style.id),
             title: style.title,
             text: text,
-            ordinal: ordinal,
-            warning: warning
+            ordinal: ordinal
         )
         versions.append(version)
         selectedVersionID = version.id
         lastNavigation = .next
         phase = .offered
         clearDraft()
-        draftWarning = nil
         note = nil
         dropDeliveryState()
         return version
@@ -344,13 +322,12 @@ public struct RewriteCard: Equatable, Sendable {
     /// - Returns: whether older generated versions were discarded.
     @discardableResult
     public mutating func rebase(original text: String) -> Bool {
-        let hadVersions = versions.contains { !$0.isOriginal } || isStreaming || isBlocked
+        let hadVersions = versions.contains { !$0.isOriginal } || isStreaming
         original = text
         versions = [RewriteVersion.original(text: text)]
         selectedVersionID = versions[0].id
         phase = .offered
         clearDraft()
-        draftWarning = nil
         note = hadVersions ? Self.rebaseNote : nil
         deliveryDestination = nil
         canUndo = false
@@ -364,7 +341,7 @@ public struct RewriteCard: Equatable, Sendable {
         case .applied, .copied:
             phase = .offered
             deliveryDestination = nil
-        case .offered, .rewriting, .blocked, .failed:
+        case .offered, .rewriting, .failed:
             break
         }
     }
@@ -388,28 +365,20 @@ public struct RewriteCard: Equatable, Sendable {
         return nil
     }
 
-    /// Whether the chip row is drawn. The confirmation of a blocked rewrite is
-    /// two capsules, not chips: the choice is yes or no, not another style.
+    /// Whether the chip row is drawn.
     public var showsChips: Bool {
-        if case .blocked = phase { return false }
-        return !choices.isEmpty || versions.count > 1
+        !choices.isEmpty || versions.count > 1
     }
 
     /// Whether the body is a rewrite rather than the transcript.
     public var showsRewrite: Bool {
-        if isStreaming || isBlocked { return true }
+        if isStreaming { return true }
         return !selectedVersion.isOriginal
     }
 
     /// Whether the rewrite is still arriving.
     public var isStreaming: Bool {
         if case .rewriting = phase { return true }
-        return false
-    }
-
-    /// Whether the check refused the draft and is waiting for a decision.
-    public var isBlocked: Bool {
-        if case .blocked = phase { return true }
         return false
     }
 }

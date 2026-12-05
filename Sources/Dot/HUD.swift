@@ -1826,7 +1826,6 @@ final class HUD {
     /// fingers lift is ignored.
     private func handleRewriteSwipe(_ event: HUDPointerEvent, at screenPoint: CGPoint) {
         guard let card = model.rewrite,
-              !card.isBlocked,
               !model.isEditingTranscript,
               event.isPrecise,
               event.momentumPhase.isEmpty
@@ -1937,9 +1936,7 @@ final class HUD {
     static func rewriteChipRowFrame(cardFrame: CGRect, card: RewriteCard?) -> CGRect {
         guard let card, card.showsChips else { return .zero }
         let leading = HUDTheme.padding + HUDRewriteLayout.versionArrowWidth
-        let showsRerun = card.selectedVersion.styleID != nil
-            && !card.isStreaming
-            && !card.isBlocked
+        let showsRerun = card.selectedVersion.styleID != nil && !card.isStreaming
         let trailing = leading
             + (showsRerun ? HUDRewriteLayout.chipGap + HUDRewriteLayout.versionArrowWidth : 0)
         let width = cardFrame.width - leading - trailing
@@ -3314,15 +3311,8 @@ final class HUD {
         // card, so the chips cannot be pushed past the bottom edge in the frame
         // the failure arrives. Every other note grows the card as it always has.
         let noteReserve = rewrite.phase == .failed && rewrite.note != nil
-            ? HUDRewriteLayout.extraHeight(
-                showsChips: rewrite.showsChips,
-                showsActions: false,
-                noteLines: 1
-            ) - HUDRewriteLayout.extraHeight(
-                showsChips: rewrite.showsChips,
-                showsActions: false,
-                noteLines: 0
-            )
+            ? HUDRewriteLayout.extraHeight(showsChips: rewrite.showsChips, noteLines: 1)
+                - HUDRewriteLayout.extraHeight(showsChips: rewrite.showsChips, noteLines: 0)
             : 0
         // One budget for the header, the body and every row under it.
         let body = min(
@@ -3337,14 +3327,9 @@ final class HUD {
 
     /// The height the rewrite layer adds under the body of the card.
     static func rewriteExtraHeight(_ card: RewriteCard) -> CGFloat {
-        var blocked = false
-        if case .blocked = card.phase { blocked = true }
-        var noteLines = card.note == nil ? 0 : 1
-        if blocked { noteLines += 1 }
-        return HUDRewriteLayout.extraHeight(
+        HUDRewriteLayout.extraHeight(
             showsChips: card.showsChips,
-            showsActions: blocked,
-            noteLines: noteLines
+            noteLines: card.note == nil ? 0 : 1
         )
     }
 

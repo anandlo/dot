@@ -514,8 +514,7 @@ final class HUDRailWheelTests: XCTestCase {
         card.append(
             id: 3,
             style: card.choices[2],
-            text: "A third version, completed while the rail was being read.",
-            warning: nil
+            text: "A third version, completed while the rail was being read."
         )
         fixture.hud.setRewrite(card)
         settle(fixture.hud)
@@ -949,8 +948,8 @@ final class HUDRailWheelTests: XCTestCase {
         )
         let first = card.choices[0]
         let second = card.choices[1]
-        card.append(id: 1, style: first, text: HUDPreview.longTranscript, warning: nil)
-        card.append(id: 2, style: second, text: HUDPreview.longTranscript, warning: nil)
+        card.append(id: 1, style: first, text: HUDPreview.longTranscript)
+        card.append(id: 2, style: second, text: HUDPreview.longTranscript)
         let hud = HUD(offscreen: true)
         hud.dwell = 60
         hud.debugHoldTheOpeningCorrection = true
@@ -1197,7 +1196,7 @@ final class HUDRailWheelTests: XCTestCase {
             original: HUDPreview.longTranscript,
             choices: fixture.card.choices
         )
-        nextCard.append(id: 1, style: nextCard.choices[0], text: "New words.", warning: nil)
+        nextCard.append(id: 1, style: nextCard.choices[0], text: "New words.")
         fixture.hud.setRewrite(nextCard)
         settle(fixture.hud)
         let newRail = try XCTUnwrap(HUD.chipRowScrollView(in: fixture.hud.debugRootView))
@@ -1305,18 +1304,8 @@ final class HUDRailWheelTests: XCTestCase {
         )
         let first = card.choices[0]
         let second = card.choices.count > 1 ? card.choices[1] : first
-        card.append(
-            id: 1,
-            style: first,
-            text: HUDPreview.longTranscript,
-            warning: nil
-        )
-        card.append(
-            id: 2,
-            style: second,
-            text: HUDPreview.longTranscript,
-            warning: nil
-        )
+        card.append(id: 1, style: first, text: HUDPreview.longTranscript)
+        card.append(id: 2, style: second, text: HUDPreview.longTranscript)
         let hud = HUD(offscreen: true)
         hud.dwell = 60
         hud.actions = actions

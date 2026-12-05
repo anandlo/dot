@@ -4,11 +4,11 @@ import Foundation
 
 /// Runs one rewrite at a time for the transcript card.
 ///
-/// It owns the state machine the card draws: offered, rewriting, blocked,
-/// failed, and the explicit delivery outcomes. A successful request appends a
-/// version; it never writes to another application and it never touches the
-/// clipboard. The stream, the check and the explicit Copy or Paste are separate
-/// steps on purpose, because each can fail in a way the person has to see.
+/// It owns the state machine the card draws: offered, rewriting, failed, and
+/// the explicit delivery outcomes. A successful request appends a version; it
+/// never writes to another application and it never touches the clipboard. The
+/// stream and the explicit Copy or Paste are separate steps on purpose, because
+/// each can fail in a way the person has to see.
 @MainActor
 final class RewriteRunner {
     /// The deadlines of one request.
@@ -105,9 +105,8 @@ final class RewriteRunner {
     /// Agent prompt.
     ///
     /// The block is captured when the request starts rather than read when the
-    /// version is appended: the answer, the check and the block are one act,
-    /// and a settings change in between must not rewrite a version that was
-    /// generated under other rules.
+    /// version is appended, so a settings change in between cannot rewrite a
+    /// version that was generated under other rules.
     private var pendingStandingRules: String?
 
     init(
@@ -430,31 +429,7 @@ final class RewriteRunner {
         cancelWork()
         card?.phase = .offered
         card?.draft = ""
-        card?.draftWarning = nil
         card?.note = nil
-    }
-
-    /// Accepts a draft the check refused, as a version, without delivering it.
-    func useAnyway() {
-        guard let current = card,
-              case .blocked(let styleID, _) = current.phase,
-              let style = current.choices.first(where: { $0.id == styleID })
-        else { return }
-        let text = current.draft
-        let warning = current.draftWarning
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            fail(note: RewriteCard.failureNote)
-            return
-        }
-        cancelWork()
-        appendVersion(style: style, text: deliveredWords(text, style: style), warning: warning)
-    }
-
-    /// Returns to the original without writing anything.
-    func keepOriginal() {
-        guard card != nil else { return }
-        cancelWork()
-        card?.keepOriginal()
     }
 
     // MARK: - Explicit delivery
@@ -611,7 +586,6 @@ final class RewriteRunner {
         case .replace:
             card?.phase = .offered
             card?.draft = ""
-            card?.draftWarning = nil
             card?.note = nil
             card?.canUndo = false
             card?.select(versionID: 0)
@@ -620,7 +594,6 @@ final class RewriteRunner {
             copyToClipboard(current.original)
             card?.phase = .offered
             card?.draft = ""
-            card?.draftWarning = nil
             card?.note = nil
             card?.canUndo = false
             card?.select(versionID: 0)
@@ -673,7 +646,6 @@ final class RewriteRunner {
         var running = current
         running.phase = .rewriting(styleID: style.id, title: style.title)
         running.draft = ""
-        running.draftWarning = nil
         running.note = nil
         running.lastNavigation = nil
         card = running
@@ -962,13 +934,7 @@ final class RewriteRunner {
         return AttemptOutput(text: accumulated, stop: stop, hitCap: hitCap)
     }
 
-    /// Checks the finished rewrite and keeps it, or asks first.
-    ///
-    /// The check reads the model's answer as the model wrote it, trimmed: the
-    /// standing rules an Agent prompt carries are Dot's own block and are added
-    /// after the check, so neither the numbers, the negations, the names nor
-    /// the length band are measured against words the person never asked the
-    /// model for.
+    /// Keeps a finished rewrite as a version.
     private func finish(
         style: RewriteStyle,
         text: String,
@@ -976,32 +942,15 @@ final class RewriteRunner {
         take takeToken: Int
     ) {
         guard generation == token,
-              take == takeToken,
-              let current = card
+              take == takeToken
         else { return }
         let output = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !output.isEmpty else {
             fail(note: RewriteCard.failureNote)
             return
         }
-        let report = FaithfulnessCheck.check(
-            original: current.original,
-            rewrite: output,
-            style: style
-        )
-        guard let error = report.firstError else {
-            cancelWork()
-            appendVersion(
-                style: style,
-                text: deliveredWords(output, style: style),
-                warning: report.firstWarning
-            )
-            return
-        }
-        card?.phase = .blocked(styleID: style.id, error: error)
-        card?.draft = output
-        card?.draftWarning = report.firstWarning
-        card?.note = nil
+        cancelWork()
+        appendVersion(style: style, text: deliveredWords(output, style: style))
     }
 
     /// The words a version carries: the model's answer, then Dot's block.
@@ -1019,20 +968,19 @@ final class RewriteRunner {
         return RewritePrompt.delivered(output, standingRules: pendingStandingRules)
     }
 
-    private func appendVersion(style: RewriteStyle, text: String, warning: String?) {
+    private func appendVersion(style: RewriteStyle, text: String) {
         guard var current = card else { return }
         let id = nextVersionID
         nextVersionID += 1
-        current.append(id: id, style: style, text: text, warning: warning)
+        current.append(id: id, style: style, text: text)
         card = current
     }
 
-    /// Clears a refused or running draft after a selection change.
+    /// Clears a running draft after a selection change.
     private func settleDraft() {
-        guard var current = card, current.isStreaming || current.isBlocked else { return }
+        guard var current = card, current.isStreaming else { return }
         current.phase = .offered
         current.draft = ""
-        current.draftWarning = nil
         current.note = nil
         card = current
     }
@@ -1081,7 +1029,6 @@ final class RewriteRunner {
         cancelWork()
         card?.phase = .offered
         card?.draft = ""
-        card?.draftWarning = nil
         showNote(note)
     }
 

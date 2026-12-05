@@ -144,13 +144,9 @@ extension HUDView {
         return "Version \(index) of \(card.versions.count)"
     }
 
-    /// Everything under the body: the note, the refusal and the version row.
+    /// Everything under the body: the note and the version row.
     @ViewBuilder
     func rewriteSection(_ card: RewriteCard) -> some View {
-        let blocked: String? = {
-            if case .blocked(_, let error) = card.phase { return error }
-            return nil
-        }()
         VStack(alignment: .leading, spacing: 0) {
             if let note = card.note {
                 Text(note)
@@ -163,39 +159,16 @@ extension HUDView {
                     .padding(.top, HUDRewriteLayout.noteGap)
             }
 
-            if let blocked {
-                Text(blocked)
-                    .font(DotType.font(HUDRewriteLayout.noteFontSize, .medium))
-                    .foregroundStyle(HUDTheme.warning)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, HUDTheme.padding)
-                    .padding(.top, HUDRewriteLayout.noteGap)
-
-                HStack(spacing: HUDRewriteLayout.actionGap) {
-                    RewriteCapsuleButton(title: "Use anyway", isPrimary: true) {
-                        actions.applyRewriteAnyway?()
-                    }
-                    RewriteCapsuleButton(title: "Keep original", isPrimary: false) {
-                        actions.keepOriginal?()
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, HUDTheme.padding)
-                .padding(.top, HUDRewriteLayout.rowGap)
-            }
-
             if card.showsChips {
                 chipRow(card)
                     .padding(.horizontal, HUDTheme.padding)
-                    .padding(.top, blocked == nil && card.note == nil
+                    .padding(.top, card.note == nil
                         ? HUDRewriteLayout.rowTopGap
                         : HUDRewriteLayout.rowGap)
             }
         }
         .padding(.bottom, HUDRewriteLayout.extraHeight(
             showsChips: card.showsChips,
-            showsActions: blocked != nil,
             noteLines: noteLineCount(card)
         ) > 0 ? HUDState.verticalPadding : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -215,9 +188,7 @@ extension HUDView {
 
     /// How many lines the section under the body draws.
     func noteLineCount(_ card: RewriteCard) -> Int {
-        var lines = card.note == nil ? 0 : 1
-        if case .blocked = card.phase { lines += 1 }
-        return lines
+        card.note == nil ? 0 : 1
     }
 }
 
@@ -273,9 +244,7 @@ private struct FrameRewriteChipRow: View {
             },
             onPrevious: { actions.previousVersion?() },
             onNext: { actions.nextVersion?() },
-            onRerun: card.selectedVersion.styleID != nil
-                && !card.isStreaming
-                && !card.isBlocked
+            onRerun: card.selectedVersion.styleID != nil && !card.isStreaming
                 ? { actions.rerunRewrite?() }
                 : nil
         )
@@ -531,51 +500,10 @@ struct RewriteArcRing<S: InsettableShape>: View {
     }
 }
 
-/// The badge that says the mechanical check ran.
-///
-/// It is a dot and one word. "Checked" is not a promise of fidelity: the check
-/// looks for changed numbers, dropped negations, added links, missing capitals
-/// and a length outside the style's band, and it can miss a changed meaning
-/// that keeps the same facts. A warning is shown as "Review", the tooltip
-/// carries the first warning, and the person always keeps the choice.
-struct RewriteCheckBadge: View {
-    let warning: String?
-
-    @Environment(\.hudUsesSystemInk) private var usesSystemInk
-
-    private var isQuiet: Bool { warning == nil }
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Circle()
-                .hudInk(.secondary, when: isQuiet, otherwise: HUDTheme.warning)
-                .frame(
-                    width: HUDRewriteLayout.badgeDotSize,
-                    height: HUDRewriteLayout.badgeDotSize
-                )
-            Text(isQuiet ? "Checked" : "Review")
-                .font(DotType.font(HUDRewriteLayout.chipFontSize, .medium))
-                .hudInk(.secondary, when: isQuiet, otherwise: HUDTheme.warning)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 8)
-        .frame(height: HUDRewriteLayout.badgeHeight)
-        .background(Capsule(style: .circular).fill(HUDTheme.actionFill))
-        .help(warning ?? "Checked for changed numbers, dropped negations and added links.")
-        .accessibilityLabel(Text(isQuiet ? "Checked" : "Review: \(warning ?? "")"))
-        .accessibilityHint(Text(
-            "The check looks for changed numbers, dropped negations and added links. It cannot prove the meaning is unchanged."
-        ))
-    }
-}
-
-/// A titled capsule: the two answers to a refused rewrite.
-///
-/// It is also the shape the legacy Undo control used, but no current paste
-/// sets `canUndo`, so the card does not draw one.
+/// A titled capsule used by the legacy Undo control. No current paste sets
+/// `canUndo`, so the card does not draw one.
 struct RewriteCapsuleButton: View {
     let title: String
-    let isPrimary: Bool
     let perform: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -586,21 +514,17 @@ struct RewriteCapsuleButton: View {
         Button(action: perform) {
             Text(title)
                 .font(DotType.font(HUDRewriteLayout.chipFontSize, .medium))
-                .hudInk(.primary, when: !isPrimary, otherwise: Color.black.opacity(0.86))
+                .hudInk(.primary)
                 .lineLimit(1)
                 .padding(.horizontal, HUDRewriteLayout.actionHPadding)
                 .frame(height: HUDRewriteLayout.actionHeight)
                 .background(
                     Capsule(style: .circular)
-                        .fill(isPrimary
-                            ? HUDTheme.ink
-                            : (hovering ? HUDTheme.actionFillHover : HUDTheme.actionFill))
+                        .fill(hovering ? HUDTheme.actionFillHover : HUDTheme.actionFill)
                 )
                 .overlay {
-                    if !isPrimary {
-                        Capsule(style: .circular)
-                            .strokeBorder(HUDTheme.actionBorder, lineWidth: 0.75)
-                    }
+                    Capsule(style: .circular)
+                        .strokeBorder(HUDTheme.actionBorder, lineWidth: 0.75)
                 }
                 .contentShape(Capsule(style: .circular))
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
