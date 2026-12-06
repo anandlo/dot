@@ -433,33 +433,21 @@ final class RecorderStartTests: XCTestCase {
         }
     }
 
-    /// Watches the main queue for gaps, the way the app's own heartbeat does.
+    /// Times each block the recorder hands to the main thread.
     ///
-    /// A timer that expects to run every ten milliseconds records the difference
-    /// between the ticks: a block of work longer than the interval shows up as a
-    /// gap that no measurement inside the blocked code could see.
-    private final class MainQueueProbe: @unchecked Sendable {
-        private var timer: Timer?
-        private var last = CACurrentMediaTime()
-        private var largest: TimeInterval = 0
+    /// The recorder's main-thread work during a start is the call itself and
+    /// the blocks it delivers, so timing those measures the recorder rather than
+    /// whatever else the machine is doing between run loop turns.
+    @MainActor
+    private final class MainThreadWork {
+        private(set) var blocks = 0
+        private(set) var longest: TimeInterval = 0
 
-        func start(interval: TimeInterval = 0.01) {
-            last = CACurrentMediaTime()
-            let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
-                guard let self else { return }
-                let now = CACurrentMediaTime()
-                self.largest = max(self.largest, now - self.last)
-                self.last = now
-            }
-            RunLoop.main.add(timer, forMode: .common)
-            self.timer = timer
-        }
-
-        /// Stops sampling and returns the largest gap in milliseconds.
-        func stop() -> Double {
-            timer?.invalidate()
-            timer = nil
-            return largest * 1000
+        func run(_ work: @MainActor () -> Void) {
+            let began = CACurrentMediaTime()
+            work()
+            longest = max(longest, CACurrentMediaTime() - began)
+            blocks += 1
         }
     }
 
@@ -570,19 +558,52 @@ final class RecorderStartTests: XCTestCase {
 
     @MainActor
     func testTheMainQueueKeepsAnsweringWhileTheEngineStarts() async throws {
+        let catalog = CatalogCache(discovery: {
+            CatalogCache.Snapshot(devices: [], defaultInputUID: nil)
+        })
+        let previousCache = MicrophoneCatalog.cache
+        MicrophoneCatalog.cache = catalog
+        defer { MicrophoneCatalog.cache = previousCache }
+        await waitUntil { catalog.snapshot().isLoaded }
+
         let engine = try StubEngine(startDelay: 0.3)
-        let recorder = self.recorder(engine)
+        let delivered = MainThreadWork()
+        let recorder = self.recorder(engine) { work in
+            MainThreadTick.run { delivered.run(work) }
+        }
+        let held = engine.blockNextStart()
         let answered = expectation(description: "the start was answered")
-        let probe = MainQueueProbe()
-        probe.start()
         var report: Recorder.StartReport?
+        let callBegan = CACurrentMediaTime()
         recorder.start(deviceUID: nil) { value in
             report = value
             answered.fulfill()
         }
+        let callMilliseconds = (CACurrentMediaTime() - callBegan) * 1000
+
+        // The engine is held inside its own start. A main queue that runs a
+        // block now is one that is not waiting for the microphone to open, however
+        // long the open takes. The wait for the engine happens off the main thread
+        // so the test does not block the queue it is asking about.
+        let entered = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: held.entered.wait(timeout: .now() + 5))
+            }
+        }
+        XCTAssertEqual(entered, .success, "the engine never started opening")
+        let answeredWhileHeld = expectation(description: "the main queue answered while the engine was opening")
+        DispatchQueue.main.async { answeredWhileHeld.fulfill() }
+        await fulfillment(of: [answeredWhileHeld], timeout: 5)
+        XCTAssertNil(report, "the start answered before its engine had opened")
+        XCTAssertEqual(recorder.state, .starting)
+        held.release.signal()
+
         await fulfillment(of: [answered], timeout: 10)
-        let largestGap = probe.stop()
-        print("BENCH pressPath mainQueueGap=\(Int(largestGap))ms with a 300 ms engine")
+        let longestDelivery = delivered.longest * 1000
+        print(
+            "BENCH pressPath startCall=\(Int(callMilliseconds))ms "
+                + "longestDelivery=\(Int(longestDelivery))ms with a 300 ms engine"
+        )
 
         guard case .success? = report?.result else {
             return XCTFail("the start should have succeeded, got \(String(describing: report))")
@@ -590,10 +611,16 @@ final class RecorderStartTests: XCTestCase {
         XCTAssertTrue(recorder.isRecording)
         XCTAssertEqual(engine.startCount, 1)
         XCTAssertEqual(engine.tapCount, 1)
+        XCTAssertGreaterThan(delivered.blocks, 0, "the start delivered nothing to the main thread to time")
         XCTAssertLessThan(
-            largestGap,
+            callMilliseconds,
             100,
-            "the main queue stalled for \(Int(largestGap)) ms while the engine was starting"
+            "start() held the main thread for \(Int(callMilliseconds)) ms"
+        )
+        XCTAssertLessThan(
+            longestDelivery,
+            100,
+            "a block the start delivered held the main thread for \(Int(longestDelivery)) ms"
         )
     }
 
@@ -643,29 +670,6 @@ final class RecorderStartTests: XCTestCase {
         XCTAssertEqual(recording.duration, 0)
         XCTAssertFalse(recorder.isRecording)
         await fulfillment(of: [answered], timeout: 10)
-    }
-
-    /// The instrument Test A leans on: a blocked main queue is seen as a gap.
-    ///
-    /// Without this, a probe that never fired would let the main-queue test pass
-    /// over a main thread that was blocked for the whole start.
-    @MainActor
-    func testTheProbeNoticesABlockedMainQueue() {
-        let probe = MainQueueProbe()
-        probe.start()
-        // Block the main thread the way a synchronous start used to. The timer
-        // that came due during the block runs on the next turn of the run loop,
-        // and that is where it reads the gap.
-        let until = CACurrentMediaTime() + 0.2
-        while CACurrentMediaTime() < until {}
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        let largestGap = probe.stop()
-        print("BENCH pressPath controlGap=\(Int(largestGap))ms for a 200 ms block")
-        XCTAssertGreaterThan(
-            largestGap,
-            150,
-            "the probe did not see a 200 ms block on the main queue"
-        )
     }
 
     /// A take that is starting answers the record key the way a recording does.
