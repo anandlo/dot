@@ -465,7 +465,7 @@ final class HUDMotionPolishTests: XCTestCase {
             "Rewriting as \(RewriteStyle.concise.title)"
         )
         var done = card
-        done.append(id: 1, style: .concise, text: HUDPreview.rewrite, warning: nil)
+        done.append(id: 1, style: .concise, text: HUDPreview.rewrite)
         XCTAssertNil(done.activeStyleTitle, "a finished rewrite still names a style")
         var cancelled = card
         cancelled.keepOriginal()
@@ -505,7 +505,7 @@ final class HUDMotionPolishTests: XCTestCase {
         // The chip row is still what the card pays for under the body.
         XCTAssertEqual(
             after.height - HUD.transcriptSize(text: text).height,
-            HUDRewriteLayout.extraHeight(showsChips: true, showsActions: false, noteLines: 0),
+            HUDRewriteLayout.extraHeight(showsChips: true, noteLines: 0),
             accuracy: 0.001
         )
         // An original that cannot be measured still gets a body.
@@ -678,21 +678,19 @@ final class HUDMotionPolishTests: XCTestCase {
     func testEveryRewriteStateStaysInsideTheThreeHundredAndTwelvePointBudget() {
         var streaming = Self.streamingCard(draft: HUDPreview.rewrite)
         streaming.draft = String(repeating: HUDPreview.longTranscript, count: 2)
-        var blocked = Self.streamingCard(draft: HUDPreview.transcript)
-        blocked.phase = .blocked(styleID: RewriteStyle.concise.id, error: FaithfulnessCheck.numberChanged)
         var failed = Self.streamingCard(draft: "")
         failed.phase = .failed
         failed.note = RewriteCard.failureNote
         var noted = Self.baseCard()
-        noted.append(id: 1, style: .concise, text: HUDPreview.transcript, warning: nil)
+        noted.append(id: 1, style: .concise, text: HUDPreview.transcript)
         noted.phase = .copied(versionID: 1)
         noted.note = RewriteCard.clipboardNote
         var long = Self.baseCard(longOriginal: true)
-        long.append(id: 1, style: .concise, text: HUDPreview.longTranscript, warning: nil)
+        long.append(id: 1, style: .concise, text: HUDPreview.longTranscript)
         long.phase = .copied(versionID: 1)
         long.note = RewriteCard.clipboardNote
 
-        let cards = [Self.baseCard(), streaming, blocked, failed, noted, long]
+        let cards = [Self.baseCard(), streaming, failed, noted, long]
         for card in cards {
             let size = HUD.transcriptSize(
                 text: card.original.isEmpty ? HUDPreview.transcript : card.original,
@@ -1027,7 +1025,7 @@ final class HUDMotionPolishTests: XCTestCase {
     /// glow are drawn on it.
     func testTheRerunOfTheSelectedStyleDrawsTheArcOnThePill() throws {
         var card = Self.baseCard()
-        card.append(id: 1, style: .concise, text: HUDPreview.rewrite, warning: nil)
+        card.append(id: 1, style: .concise, text: HUDPreview.rewrite)
         card.phase = .rewriting(
             styleID: RewriteStyle.concise.id,
             title: RewriteStyle.concise.title
@@ -1366,68 +1364,6 @@ final class HUDMotionPolishTests: XCTestCase {
         try writeCrop(idle, rows: headerRows, named: "evidence-f-header-idle")
     }
 
-    /// A Copy is acknowledged once: the owner's Review-after-Copy bug.
-    ///
-    /// The same card, with the same mechanical warning on its selected version,
-    /// drawn before and after the Copy click. Before, the header says PREVIEW and
-    /// the badge says Review. After, the header says COPIED and the badge is
-    /// gone — but the warning is still on the version, and moving to another
-    /// warned version brings the check back.
-    func testTheCopiedCardDoesNotAlsoSayReview() throws {
-        var card = Self.warnedCard()
-        XCTAssertEqual(
-            HUDHeader.title(for: card, delivery: .pasted, destination: "Mail"),
-            "PREVIEW"
-        )
-        XCTAssertTrue(HUDView.showsCheckBadge(card), "the fixture draws no check before the click")
-        let before = try render(
-            card,
-            text: HUDPreview.transcript,
-            time: 1.1,
-            named: "t119-before-review"
-        )
-
-        card.phase = .copied(versionID: 1)
-        XCTAssertEqual(
-            HUDHeader.title(for: card, delivery: .pasted, destination: "Mail"),
-            "COPIED"
-        )
-        XCTAssertEqual(card.warning, Self.warning, "the Copy erased the mechanical warning")
-        XCTAssertFalse(
-            HUDView.showsCheckBadge(card),
-            "the card draws Review beside its own COPIED acknowledgement"
-        )
-        let after = try render(
-            card,
-            text: HUDPreview.transcript,
-            time: 1.1,
-            named: "t119-after-copied"
-        )
-        XCTAssertGreaterThan(
-            differingPixels(before.bitmap, after.bitmap),
-            0,
-            "the Copy click changed nothing in the drawn header"
-        )
-
-        var switched = card
-        XCTAssertTrue(switched.select(versionID: 2), "the second version could not be selected")
-        XCTAssertEqual(
-            HUDHeader.title(for: switched, delivery: .pasted, destination: "Mail"),
-            "PREVIEW",
-            "the header still acknowledges the version that was copied"
-        )
-        XCTAssertTrue(
-            HUDView.showsCheckBadge(switched),
-            "the check did not return with the new version's warning"
-        )
-        _ = try render(
-            switched,
-            text: HUDPreview.transcript,
-            time: 1.1,
-            named: "t119-after-switched"
-        )
-    }
-
     /// The clock clears 4.5:1 on the card's dark material.
     ///
     /// The header used the secondary ink for the elapsed time, which the judge
@@ -1513,22 +1449,16 @@ final class HUDMotionPolishTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(ratio, 4.5, "the clock reads at \(ratio):1")
     }
 
-    /// A failed rewrite names itself in the header and does not draw the check.
-    ///
-    /// The judge's finding: the failure card said PREVIEW with a check over
-    /// "The rewrite didn't finish." The header now carries the failure's own
-    /// glyph and words in the card's amber, the check is suppressed, and the
-    /// version the person was reading is still on the card and still
-    /// deliverable.
+    /// A failed rewrite names itself in the header while keeping the selected
+    /// version on the card and deliverable.
     func testTheFailedHeaderNamesTheFailure() throws {
-        var card = Self.warnedCard()
+        var card = Self.doneCard()
         card.phase = .failed
         card.note = RewriteCard.failureNote
         XCTAssertEqual(
             HUDHeader.title(for: card, delivery: .pasted, destination: "Mail"),
             "REWRITE FAILED"
         )
-        XCTAssertFalse(HUDView.showsCheckBadge(card))
         XCTAssertTrue(card.canDeliverSelected)
         XCTAssertEqual(card.selectedVersion.text, HUDPreview.rewrite)
 
@@ -1606,11 +1536,9 @@ final class HUDMotionPolishTests: XCTestCase {
         // gap above it and the gap a bare chip row keeps.
         let noteSpace = HUDRewriteLayout.extraHeight(
             showsChips: failed.showsChips,
-            showsActions: false,
             noteLines: 1
         ) - HUDRewriteLayout.extraHeight(
             showsChips: failed.showsChips,
-            showsActions: false,
             noteLines: 0
         )
         let body = failedSize.height - HUDTheme.headerHeight - 1 - HUD.rewriteExtraHeight(failed)
@@ -1718,11 +1646,10 @@ final class HUDMotionPolishTests: XCTestCase {
     func testThePhaseChangeTakesTheArcOffTheSameView() throws {
         let running = Self.reviewingCard()
         var completed = running
-        completed.append(id: 2, style: .casual, text: HUDPreview.rewrite, warning: nil)
+        completed.append(id: 2, style: .casual, text: HUDPreview.rewrite)
         var cancelled = running
         cancelled.phase = .offered
         cancelled.clearDraft()
-        cancelled.draftWarning = nil
         cancelled.note = nil
         var failed = running
         failed.phase = .failed
@@ -1836,14 +1763,14 @@ final class HUDMotionPolishTests: XCTestCase {
         }
     }
 
-    /// Keep Original takes the arc off in the frame that changes the phase.
-    func testKeepOriginalTakesTheArcOffImmediately() throws {
+    /// Clearing the draft takes the arc off in the frame that changes the phase.
+    func testClearingTheDraftTakesTheArcOffImmediately() throws {
         let running = Self.streamingCard(draft: Self.midDraft)
         let live = liveCard(running, text: HUDPreview.transcript, animated: true)
         defer { live.close() }
         let rows = Self.chipRowRows(cardHeight: live.size.height)
 
-        let before = try capture(live, named: "keep-original-before")
+        let before = try capture(live, named: "clear-draft-before")
         XCTAssertGreaterThan(
             amberPixels(of: before, rows: rows, cols: 0 ..< before.pixelsWide),
             20,
@@ -1860,9 +1787,9 @@ final class HUDMotionPolishTests: XCTestCase {
             "the original card never drew a frame that differed from the running one"
         )
         let elapsed = ProcessInfo.processInfo.systemUptime - started
-        try write(first, to: Self.evidence.appendingPathComponent("keep-original-first.png"))
+        try write(first, to: Self.evidence.appendingPathComponent("clear-draft-first.png"))
         print(
-            "keep-original first: amber=\(amberPixels(of: first, rows: rows, cols: 0 ..< first.pixelsWide)) "
+            "clear-draft first: amber=\(amberPixels(of: first, rows: rows, cols: 0 ..< first.pixelsWide)) "
                 + "drawn \(String(format: "%.1f", elapsed * 1_000)) ms after the card changed"
         )
         let chipRows = Self.chipRowRows(cardHeight: live.size.height)
@@ -1913,7 +1840,7 @@ final class HUDMotionPolishTests: XCTestCase {
             named: "card-before-first-token"
         )
         var rerun = Self.baseCard()
-        rerun.append(id: 1, style: .concise, text: HUDPreview.rewrite, warning: nil)
+        rerun.append(id: 1, style: .concise, text: HUDPreview.rewrite)
         rerun.phase = .rewriting(
             styleID: RewriteStyle.concise.id,
             title: RewriteStyle.concise.title
@@ -1957,7 +1884,7 @@ final class HUDMotionPolishTests: XCTestCase {
     /// none of it.
     func testTheArcFadesOutInThePixelsOfTheCard() throws {
         var running = Self.baseCard()
-        running.append(id: 1, style: .concise, text: HUDPreview.rewrite, warning: nil)
+        running.append(id: 1, style: .concise, text: HUDPreview.rewrite)
         running.phase = .rewriting(
             styleID: RewriteStyle.concise.id,
             title: RewriteStyle.concise.title
@@ -2232,7 +2159,7 @@ final class HUDMotionPolishTests: XCTestCase {
     /// style: the state a completion, a cancel or a failure leaves from.
     private static func reviewingCard() -> RewriteCard {
         var card = baseCard()
-        card.append(id: 1, style: .concise, text: HUDPreview.rewrite, warning: nil)
+        card.append(id: 1, style: .concise, text: HUDPreview.rewrite)
         card.phase = .rewriting(
             styleID: RewriteStyle.casual.id,
             title: RewriteStyle.casual.title
@@ -2243,36 +2170,9 @@ final class HUDMotionPolishTests: XCTestCase {
 
     private static func doneCard() -> RewriteCard {
         var card = baseCard()
-        card.append(id: 1, style: .concise, text: HUDPreview.rewrite, warning: nil)
+        card.append(id: 1, style: .concise, text: HUDPreview.rewrite)
         return card
     }
-
-    /// A card whose selected version carries a mechanical warning.
-    private static func warnedCard() -> RewriteCard {
-        var card = doneCard()
-        card.versions[1] = RewriteVersion(
-            id: 1,
-            origin: .style(RewriteStyle.concise.id),
-            title: RewriteStyle.concise.title,
-            text: HUDPreview.rewrite,
-            ordinal: 1,
-            warning: warning
-        )
-        card.versions.append(
-            RewriteVersion(
-                id: 2,
-                origin: .style(RewriteStyle.casual.id),
-                title: RewriteStyle.casual.title,
-                text: HUDPreview.rewrite,
-                ordinal: 1,
-                warning: "A negation was dropped."
-            )
-        )
-        return card
-    }
-
-    /// The first warning the mechanical check can report, for the Copy cases.
-    private static let warning = "A number changed: 12 to 13."
 
     private static func cancelledCard() -> RewriteCard {
         var card = streamingCard(draft: midDraft)

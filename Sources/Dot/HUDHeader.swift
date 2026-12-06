@@ -97,15 +97,15 @@ enum HUDHeader {
     /// original version keeps the delivery title it has always had until an
     /// explicit Copy or Paste names its own outcome. A generated version says
     /// `PREVIEW` until it has been explicitly delivered; Copy and Paste report
-    /// their own outcome, and a stream or a refused draft reports its state. A
-    /// delivery recorded for another version never describes the version on
-    /// screen, and a paste names only the field it actually wrote into.
+    /// their own outcome, and a stream reports its state. A delivery recorded
+    /// for another version never describes the version on screen, and a paste
+    /// names only the field it actually wrote into.
     ///
     /// - Parameters:
     ///   - card: the rewrite layer.
     ///   - delivery: how the transcript was delivered.
     ///   - destination: the application the transcript went into.
-    /// - Returns: `"PREVIEW"`, `"REWRITING"`, `"REVIEW"`, `"COPIED"`,
+    /// - Returns: `"PREVIEW"`, `"REWRITING"`, `"COPIED"`,
     ///   `"PASTED"`, `"PASTED INTO <app>"`, `"REWRITTEN"`,
     ///   `"REWRITTEN INTO <app>"`, or the original delivery title.
     static func title(
@@ -121,8 +121,6 @@ enum HUDHeader {
             // preview: the selected words are still there and still deliverable,
             // but the request that was meant to add to them did not finish.
             return "REWRITE FAILED"
-        case .blocked:
-            return "REVIEW"
         case .applied(let versionID):
             guard card.selectedVersionID == versionID else {
                 return fallbackTitle(card, delivery: delivery, destination: destination)
@@ -156,8 +154,6 @@ enum HUDHeader {
             return "Rewriting"
         case .failed:
             return "Rewrite failed"
-        case .blocked:
-            return "Review"
         case .applied(let versionID):
             guard card.selectedVersionID == versionID else {
                 return fallbackAccessibilityLabel(card, delivery: delivery, destination: destination)

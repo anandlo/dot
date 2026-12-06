@@ -133,36 +133,6 @@ extension RewriteNoAdditionsTests {
         }
     }
 
-    /// The length check has to read the answer, not the answer with the block.
-    ///
-    /// The premise is measured: the same answer passes the Agent prompt's band
-    /// and the delivered text, which carries the block, falls outside it. A
-    /// pipeline that measured the delivered text would report every faithful
-    /// answer as a rewrite that changed its length.
-    func testTheLengthCheckReadsTheAnswerWithoutTheBlock() {
-        let original = String(repeating: "Ship the build to the staging server tonight. ", count: 3)
-        let answer = original
-        let rules = String(repeating: "Standing rule line. ", count: 20)
-        let style = RewriteStyle(.prompt)
-
-        let onTheAnswer = FaithfulnessCheck.check(original: original, rewrite: answer, style: style)
-        XCTAssertTrue(onTheAnswer.isFaithful, "the premise: the answer alone is faithful")
-
-        let delivered = RewritePrompt.delivered(answer, standingRules: rules)
-        XCTAssertGreaterThan(Double(delivered.count), Double(original.count) * 3)
-        XCTAssertLessThanOrEqual(Double(answer.count), Double(original.count) * 3)
-        let onTheDeliveredText = FaithfulnessCheck.check(
-            original: original,
-            rewrite: delivered,
-            style: style
-        )
-        XCTAssertEqual(
-            onTheDeliveredText.warnings,
-            [FaithfulnessCheck.lengthChanged],
-            "the premise: counting the block breaks the length band"
-        )
-    }
-
     /// The block is held to the length the settings keep.
     func testTheStandingRulesAreCappedAtTwoThousandCharacters() {
         XCTAssertEqual(RewriteConfiguration.maximumStandingRulesLength, 2_000)

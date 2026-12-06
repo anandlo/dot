@@ -134,8 +134,9 @@ enum HUDTheme {
     static let transcriptLineHeight: CGFloat = 22
     /// The distance between the two lines of the live partial.
     static let liveLineSpacing: CGFloat = 1
-    /// How much room the live partial keeps below it.
-    static let liveBottomPadding: CGFloat = 6
+    /// How much room the live partial keeps below it: the card's vertical
+    /// padding.
+    static let liveBottomPadding: CGFloat = verticalPadding
 
     // MARK: - Geometry
 
