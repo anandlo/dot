@@ -4,9 +4,9 @@ import Foundation
 ///
 /// The original is version 0 and is never replaced. Every successful request
 /// appends one more version, in the order the person asked for them, including
-/// a second request for a style they already ran. A version is immutable: its
-/// id, its words and its place in the list do not change when another one is
-/// generated or selected.
+/// a second request for a style they already ran. A version keeps its id, its
+/// origin and its place in the list; a finished rewrite's words can be edited
+/// in place, and those edited words are what the card delivers and saves.
 public struct RewriteVersion: Identifiable, Equatable, Sendable {
     /// Where the words came from.
     public enum Origin: Equatable, Sendable {
@@ -23,11 +23,12 @@ public struct RewriteVersion: Identifiable, Equatable, Sendable {
     /// The name the chip and VoiceOver use, e.g. `Original` or `Concise`.
     public let title: String
     /// The words this version shows, already assembled for delivery.
-    public let text: String
+    ///
+    /// A finished rewrite may be edited after it arrives. The original's words
+    /// are changed by rebasing the card, never by assigning this field.
+    public var text: String
     /// Which request of this style this is, starting at 1. The original is 0.
     public let ordinal: Int
-    /// The first warning of the check, when it found something to review.
-    public let warning: String?
 
     /// Creates a version.
     public init(
@@ -35,15 +36,13 @@ public struct RewriteVersion: Identifiable, Equatable, Sendable {
         origin: Origin,
         title: String,
         text: String,
-        ordinal: Int = 0,
-        warning: String? = nil
+        ordinal: Int = 0
     ) {
         self.id = id
         self.origin = origin
         self.title = title
         self.text = text
         self.ordinal = ordinal
-        self.warning = warning
     }
 
     /// The original transcript.
@@ -87,14 +86,14 @@ extension RewriteVersion: Codable {
         case title
         case text
         case ordinal
-        case warning
     }
 
     /// Reads one version, keeping every field it can.
     ///
     /// A malformed field is defaulted rather than thrown: an `id` written as a
-    /// string, an `ordinal` that is missing, or a warning of the wrong type must
-    /// not cost the person the words. The one field that cannot be defaulted is
+    /// string or an `ordinal` that is missing must not cost the person the
+    /// words. Keys from older files that this build no longer writes are ignored.
+    /// The one field that cannot be defaulted is
     /// `text`, because a version with no words has nothing to review.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -116,8 +115,7 @@ extension RewriteVersion: Codable {
             origin: styleID.map { .style($0) } ?? .original,
             title: storedTitle?.isEmpty == false ? storedTitle ?? fallbackTitle : fallbackTitle,
             text: text,
-            ordinal: max(0, (try? container.decode(Int.self, forKey: .ordinal)) ?? 0),
-            warning: (try? container.decodeIfPresent(String.self, forKey: .warning)) ?? nil
+            ordinal: max(0, (try? container.decode(Int.self, forKey: .ordinal)) ?? 0)
         )
     }
 
@@ -131,17 +129,16 @@ extension RewriteVersion: Codable {
         try container.encode(title, forKey: .title)
         try container.encode(text, forKey: .text)
         try container.encode(ordinal, forKey: .ordinal)
-        try container.encodeIfPresent(warning, forKey: .warning)
     }
 }
 
 /// The completed versions a history entry keeps, and the one it was showing.
 ///
 /// It is the only part of a card that survives a launch: the original is the
-/// entry's own text, and a draft, a refusal, a delivery destination or an
-/// insertion anchor are states of one take rather than versions of a
-/// transcript. The snapshot therefore holds what can be reviewed offline and
-/// nothing that could be mistaken for a delivery.
+/// entry's own text, and a draft, a delivery destination or an insertion anchor
+/// are states of one take rather than versions of a transcript. The snapshot
+/// therefore holds what can be reviewed offline and nothing that could be
+/// mistaken for a delivery.
 ///
 /// Version 0 is never stored. It is rebuilt from the entry's text every time,
 /// so a file cannot disagree with the transcript about what was dictated.
@@ -167,12 +164,12 @@ public struct RewriteSnapshot: Codable, Equatable, Sendable {
 
     /// The completed versions of a card, when it has any worth keeping.
     ///
-    /// A card that is still streaming, or one whose draft the check refused, has
-    /// no completed version to store: its body is a draft, not a version. That
-    /// is also why persisting a card is silent per token - the snapshot of a
-    /// streaming card is `nil` until a version is appended.
+    /// A card that is still streaming has no completed version to store: its
+    /// body is a draft, not a version. That is also why persisting a card is
+    /// silent per token - the snapshot of a streaming card is `nil` until a
+    /// version is appended.
     public init?(card: RewriteCard) {
-        guard !card.isStreaming, !card.isBlocked else { return nil }
+        guard !card.isStreaming else { return nil }
         let completed = card.versions.filter { !$0.isOriginal }
         guard !completed.isEmpty else { return nil }
         guard let normalized = RewriteSnapshot(
@@ -232,8 +229,7 @@ public struct RewriteSnapshot: Codable, Equatable, Sendable {
                 origin: entry.version.origin,
                 title: entry.version.title,
                 text: entry.version.text,
-                ordinal: entry.version.ordinal,
-                warning: entry.version.warning
+                ordinal: entry.version.ordinal
             ))
         }
         guard !resolved.isEmpty else { return nil }

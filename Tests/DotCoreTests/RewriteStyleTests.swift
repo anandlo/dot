@@ -146,8 +146,8 @@ final class RewriteStyleTests: XCTestCase {
     /// The warm style is asked for the same facts-first rewrite as every other.
     ///
     /// The register changes; the data sentence does not. A style that invited
-    /// the model to fill a gap would be a style the faithfulness check has to
-    /// catch after the fact, and the check cannot see a plausible invention.
+    /// the model to fill a gap could invent a plausible detail the speaker never
+    /// said.
     func testTheWarmTemplateKeepsEveryFactAndInventsNothing() {
         let template = RewriteStyleID.warm.template
         for rule in [
@@ -276,15 +276,6 @@ final class RewriteStyleTests: XCTestCase {
             "a style that says each point once may not reward padding"
         )
         XCTAssertEqual(CustomRewriteStyle.lengthRatio, 0.3 ... 3.0)
-    }
-
-    func testOnlyThePromptStyleSkipsTheNameCheck() {
-        XCTAssertFalse(RewriteStyleID.prompt.checksNames)
-        for style in RewriteStyleID.allCases where style != .prompt {
-            XCTAssertTrue(style.checksNames, style.rawValue)
-        }
-        XCTAssertTrue(RewriteStyleID.warm.checksNames, "a warm rewrite keeps the names it was given")
-        XCTAssertTrue(RewriteStyle(CustomRewriteStyle(title: "Mine", instruction: "x")).checksNames)
     }
 
     func testACustomInstructionCarriesTheFixedSuffix() {

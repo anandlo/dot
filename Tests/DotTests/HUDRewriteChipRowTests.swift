@@ -1414,13 +1414,6 @@ final class HUDRewriteChipRowTests: XCTestCase {
             HUD.rewriteChipRowFrame(cardFrame: cardFrame, card: nil).isEmpty,
             "a plain transcript has a chip band"
         )
-        var blocked = RewriteCard(original: "Words.", choices: twelveStyles())
-        blocked.phase = .blocked(styleID: "concise", error: "The draft dropped a fact.")
-        XCTAssertFalse(blocked.showsChips)
-        XCTAssertTrue(
-            HUD.rewriteChipRowFrame(cardFrame: cardFrame, card: blocked).isEmpty,
-            "a refused rewrite drew a band for chips it does not draw"
-        )
         XCTAssertTrue(
             HUD.rewriteChipRowFrame(
                 cardFrame: CGRect(x: 0, y: 0, width: 60, height: 100),

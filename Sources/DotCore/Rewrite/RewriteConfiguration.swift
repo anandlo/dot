@@ -45,10 +45,9 @@ public struct RewriteConfiguration: Codable, Sendable, Equatable {
     /// The text Dot appends to an Agent prompt, word for word.
     ///
     /// The model never reads it and never writes it: it is copied under the
-    /// answer after the faithfulness check has read the answer alone, so the
-    /// rules cannot change what the model says or how the check measures it.
-    /// The block belongs to the version Dot keeps, so the saved versions and a
-    /// Paste carry it too.
+    /// answer after the model has finished, so the rules cannot change what the
+    /// model says. The block belongs to the version Dot keeps, so the saved
+    /// versions and a Paste carry it too.
     public var standingRules: String
 
     /// A fresh configuration: every built-in style, no custom ones.

@@ -111,10 +111,6 @@ final class RewriteRunnerTests: XCTestCase {
         XCTAssertTrue(held, message, file: file, line: line)
     }
 
-    private func isBlocked(_ runner: RewriteRunner? = nil) -> Bool {
-        (runner ?? self.runner).card?.isBlocked == true
-    }
-
     // MARK: - The day a rewrite is filed under
 
     /// A sentence said again on another day has its rewrite filed under the day
@@ -289,6 +285,38 @@ final class RewriteRunnerTests: XCTestCase {
         XCTAssertEqual(copied, [], "a generated version touched the clipboard")
         XCTAssertEqual(runner.card?.versions.count, 2)
         XCTAssertTrue(runner.card?.selectedVersion.isOriginal == false)
+    }
+
+    /// A contracted negation in a formal rewrite still becomes the selected
+    /// version, with no verdict carried into history.
+    func testAContractedNegationBecomesAVersionWithoutAWarning() async throws {
+        let source = "I can't make the call on Friday."
+        let answer = "I cannot attend the call on Friday."
+        let stream = RewriteStreamSpy(deltas: chunks(of: answer))
+        let factory = RewriteFactorySpy(provider: stream)
+        let fields = FakeTextFieldAccess(document: source)
+        let local = makeRunner(factory: factory, fields: fields)
+        let anchor = local.captureAnchor(insertedText: source, at: clock.value)
+        XCTAssertTrue(local.begin(
+            text: source,
+            delivery: .pasted,
+            destination: "Mail",
+            configuration: configuration,
+            anchor: anchor
+        ))
+        local.choose(.formal, configuration: configuration)
+        await expectTrue(
+            { local.card?.versions.map(\.text) == [source, answer] },
+            "the finished rewrite did not become a version"
+        )
+        XCTAssertEqual(local.card?.selectedVersion.text, answer)
+        XCTAssertEqual(local.card?.phase, .offered)
+        let snapshot = try XCTUnwrap(local.card.flatMap(RewriteSnapshot.init(card:)))
+        let data = try JSONEncoder().encode(snapshot)
+        XCTAssertFalse(
+            String(decoding: data, as: UTF8.self).contains("warning"),
+            "the version carried a check verdict"
+        )
     }
 
     func testTheRequestCarriesNoToolsAndWrapsTheTranscript() async {
@@ -711,58 +739,6 @@ final class RewriteRunnerTests: XCTestCase {
         XCTAssertEqual(runner.card?.versions.count, 2)
     }
 
-    // MARK: - Blocked
-
-    func testABlockedDraftIsNotAVersionAndWritesNothing() async {
-        let insecure = "Send Priya the report; don't forget the appendix."
-        let bad = RewriteStreamSpy(deltas: chunks(of: insecure))
-        let badFactory = RewriteFactorySpy(provider: bad)
-        let local = makeRunner(factory: badFactory)
-        XCTAssertTrue(begin(runner: local))
-        local.choose(.concise, configuration: configuration)
-        await expectTrue { self.isBlocked(local) }
-        XCTAssertEqual(local.card?.versions.count, 1, "a blocked draft became a version")
-        XCTAssertEqual(local.card?.draft, insecure)
-        let selected = local.card?.selectedVersion.text ?? ""
-        XCTAssertFalse(local.pasteSelected(selected), "a blocked draft was pasteable")
-        XCTAssertEqual(fields.writes, [])
-        XCTAssertEqual(copied, [])
-    }
-
-    func testUseAnywayKeepsTheDraftWithoutWriting() async {
-        let insecure = "Send Priya the report; don't forget the appendix."
-        let bad = RewriteStreamSpy(deltas: chunks(of: insecure))
-        let badFactory = RewriteFactorySpy(provider: bad)
-        let local = makeRunner(factory: badFactory)
-        XCTAssertTrue(begin(runner: local))
-        local.choose(.concise, configuration: configuration)
-        await expectTrue { self.isBlocked(local) }
-        local.useAnyway()
-        XCTAssertEqual(local.card?.versions.count, 2)
-        XCTAssertEqual(local.card?.selectedVersion.text, insecure)
-        XCTAssertEqual(fields.writes, [], "Use anyway wrote without an explicit Paste")
-        XCTAssertEqual(copied, [])
-        XCTAssertEqual(local.card?.phase, .offered)
-    }
-
-    func testKeepOriginalDiscardsTheDraftAndKeepsEveryVersion() async {
-        let insecure = "Send Priya the report; don't forget the appendix."
-        let bad = RewriteStreamSpy(deltas: chunks(of: insecure))
-        let queueFactory = RewriteFactorySpy(provider: stream)
-        queueFactory.queue = [bad]
-        let local = makeRunner(factory: queueFactory)
-        XCTAssertTrue(begin(runner: local))
-        local.choose(.concise, configuration: configuration)
-        await expectTrue { self.generated(local) }
-        local.choose(.formal, configuration: configuration)
-        await expectTrue { self.isBlocked(local) }
-        local.keepOriginal()
-        XCTAssertEqual(local.card?.versions.count, 2, "Keep original deleted a version")
-        XCTAssertEqual(local.card?.selectedVersion.isOriginal, true)
-        XCTAssertEqual(local.card?.draft, "")
-        XCTAssertEqual(fields.writes, [])
-    }
-
     // MARK: - Failure and staleness
 
     func testProviderFailurePreservesTheVersionsAlreadyKept() async {
@@ -954,8 +930,7 @@ final class RewriteRunnerTests: XCTestCase {
         RewritePrompt.outputLimit(inputCharacters: input.count, style: style)
     }
 
-    /// A text of exactly `count` characters that keeps the take's number and
-    /// negation, so the check's own errors cannot decide the outcome.
+    /// A text of exactly `count` characters built from the take's own sentence.
     private func answer(exactly count: Int) -> String {
         let sentence = "Send Priya the report by 5 pm; do not forget the appendix. "
         var text = ""
@@ -1397,70 +1372,6 @@ extension RewriteRunnerTests {
         XCTAssertEqual(local.runner.card?.selectedVersion.text, rewritten)
     }
 
-    /// The check reads the model's output, which is the answer Dot keeps.
-    func testTheLengthCheckReadsTheModelOutput() async {
-        let local = makeLocalRunner(answering: original)
-        local.runner.choose(.prompt, configuration: configuration)
-        await expectTrue { self.hasGenerated(local.runner) }
-        XCTAssertNil(
-            local.runner.card?.selectedVersion.warning,
-            "a faithful answer was reported as a length change"
-        )
-    }
-
-    /// A block long enough to break the Agent prompt's band still leaves the
-    /// version unreported, because the band measured the answer alone.
-    ///
-    /// The premise is measured first: the transcript and the answer are the
-    /// same text, so the answer alone is inside the band, and the same answer
-    /// with the block under it is outside it.
-    func testABlockThatBreaksTheBandIsNotCountedAsALengthChange() async {
-        let answer = original
-        let rules = String(repeating: "Standing rule line. ", count: 20)
-        let record = standing(rules)
-        let style = RewriteStyle(.prompt)
-        XCTAssertTrue(
-            FaithfulnessCheck.check(original: original, rewrite: answer, style: style).isFaithful,
-            "the premise: the answer alone is faithful"
-        )
-        XCTAssertEqual(
-            FaithfulnessCheck.check(
-                original: original,
-                rewrite: answer + "\n\n" + rules,
-                style: style
-            ).warnings,
-            [FaithfulnessCheck.lengthChanged],
-            "the premise: counting the block breaks the band"
-        )
-
-        let local = makeLocalRunner(answering: answer, configuration: record)
-        local.runner.choose(.prompt, configuration: record)
-        await expectTrue { self.hasGenerated(local.runner) }
-        XCTAssertEqual(local.runner.card?.selectedVersion.text, answer + "\n\n" + rules)
-        XCTAssertNil(
-            local.runner.card?.selectedVersion.warning,
-            "the block was measured as part of the model's answer"
-        )
-    }
-
-    /// A draft the check refused is delivered with the block when it is taken.
-    func testUsingABlockedDraftAnywayCarriesTheBlock() async {
-        // A number the answer dropped: an error, so the card asks first.
-        let answer = "Send the report to Priya, and don't forget the appendix."
-        let rules = "- Run the build and the tests."
-        let local = makeLocalRunner(answering: answer, configuration: standing(rules))
-        local.runner.choose(.prompt, configuration: standing(rules))
-        await expectTrue { self.isBlocked(local.runner) }
-        XCTAssertEqual(
-            local.runner.card?.draft,
-            answer,
-            "the draft holds words the model never wrote"
-        )
-        local.runner.useAnyway()
-        await expectTrue { self.hasGenerated(local.runner) }
-        XCTAssertEqual(local.runner.card?.selectedVersion.text, answer + "\n\n" + rules)
-    }
-
     /// A structured Agent prompt, as the style asks for it.
     private func aPrompt() -> String {
         """
@@ -1607,15 +1518,13 @@ extension RewriteRunnerTests {
                 origin: .style("retired"),
                 title: "Retired style",
                 text: rewritten,
-                ordinal: 1,
-                warning: "Review this."
+                ordinal: 1
             )],
             selected: 1
         )
         XCTAssertTrue(runner.restore(original: original, saved: saved, configuration: configuration))
         XCTAssertEqual(runner.card?.selectedVersion.styleID, "retired")
         XCTAssertEqual(runner.card?.selectedVersion.title, "Retired style")
-        XCTAssertEqual(runner.card?.selectedVersion.warning, "Review this.")
         XCTAssertTrue(runner.card?.choices.contains { $0.id == "retired" } == false)
         runner.selectPrevious()
         XCTAssertEqual(runner.card?.selectedVersionID, 0)

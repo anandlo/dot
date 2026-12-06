@@ -137,22 +137,16 @@ public enum RewriteStyleID: String, Codable, Sendable, CaseIterable {
         }
     }
 
-    /// The range a rewrite of this style may fall into, relative to its input.
+    /// The length a rewrite of this style is expected to fall into, relative to
+    /// its input. The upper bound sizes the output cap in ``RewritePrompt``.
     public var lengthRatio: ClosedRange<Double> {
         switch self {
         case .prompt: 0.8 ... 3.0
         case .concise: 0.35 ... 0.85
         case .plain, .casual, .genZ: 0.5 ... 1.3
         case .formal: 0.7 ... 1.5
-        // Saying each thing once may not make the text longer: the band stops
-        // just above the original so a rewrite that pads is reported.
+        // Saying each thing once should not make the text longer.
         case .warm: 0.4 ... 1.05
         }
     }
-
-    /// Whether a warning is raised for a capitalised word that disappeared.
-    ///
-    /// The prompt style restructures the text into its own sections, so a name
-    /// that moved into a heading is not a name that changed.
-    public var checksNames: Bool { self != .prompt }
 }

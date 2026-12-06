@@ -872,7 +872,6 @@ extension RewriteConfigurationTests {
         XCTAssertEqual(prompt?.title, "Agent prompt")
         XCTAssertEqual(prompt?.instruction, "Write a checklist.")
         XCTAssertEqual(prompt?.lengthRatio, RewriteStyleID.prompt.lengthRatio)
-        XCTAssertEqual(prompt?.checksNames, RewriteStyleID.prompt.checksNames)
 
         let formal = rewrite.choices.first { $0.id == "formal" }
         XCTAssertEqual(formal?.kind, .builtIn(.formal))

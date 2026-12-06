@@ -109,16 +109,14 @@ final class HistoryStoreTests: XCTestCase {
         _ text: String,
         style: String = "concise",
         title: String = "Concise",
-        ordinal: Int = 1,
-        warning: String? = nil
+        ordinal: Int = 1
     ) -> RewriteVersion {
         RewriteVersion(
             id: id,
             origin: .style(style),
             title: title,
             text: text,
-            ordinal: ordinal,
-            warning: warning
+            ordinal: ordinal
         )
     }
 
@@ -131,7 +129,7 @@ final class HistoryStoreTests: XCTestCase {
         let date = Date(timeIntervalSinceReferenceDate: 9_000)
         let saved = RewriteSnapshot(
             versions: [
-                version(1, "Send Priya the report.", warning: "A name changed."),
+                version(1, "Send Priya the report."),
                 version(4, "Please send the report.", style: "formal", title: "Professional", ordinal: 1),
             ],
             selectedVersionID: 4
@@ -144,7 +142,31 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(loaded.first?.rewrite?.versions.map(\.id), [1, 4])
         XCTAssertEqual(loaded.first?.rewrite?.selectedVersionID, 4)
         XCTAssertEqual(loaded.first?.rewrite?.versions.first?.ordinal, 1)
-        XCTAssertEqual(loaded.first?.rewrite?.versions.first?.warning, "A name changed.")
+    }
+
+    /// A file written before verdicts were removed still loads every version,
+    /// and a later save does not carry those keys forward.
+    func testLegacyWarningKeysLoadAndAreNotWrittenBack() throws {
+        let file = #"""
+        [{"text":"legacy","addedAt":0,"rewrite":{"selectedVersionID":4,"versions":[
+          {"id":1,"style":"concise","title":"Concise","text":"short","ordinal":1,
+           "warning":"A name may have changed"},
+          {"id":4,"style":"formal","title":"Professional","text":"longer","ordinal":1,
+           "warning":null}
+        ]}}]
+        """#
+        try file.write(to: url, atomically: true, encoding: .utf8)
+
+        let loaded = HistoryStore.loadEntries(from: url)
+        XCTAssertEqual(loaded.map(\.text), ["legacy"])
+        XCTAssertEqual(loaded.first?.rewrite?.versions.map(\.id), [1, 4])
+        XCTAssertEqual(loaded.first?.rewrite?.versions.map(\.text), ["short", "longer"])
+        XCTAssertEqual(loaded.first?.rewrite?.versions.map(\.styleID), ["concise", "formal"])
+        XCTAssertEqual(loaded.first?.rewrite?.selectedVersionID, 4)
+
+        HistoryStore.saveEntries(loaded, to: url)
+        let written = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertFalse(written.contains("warning"), "the legacy verdict was written back: \(written)")
     }
 
     /// Only versions and the selection are written. A card's draft, its phase,
@@ -226,7 +248,6 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(saved.selectedVersionID, 0, "an impossible selection did not fall back to the original")
         XCTAssertEqual(saved.versions.first?.title, "Removed style")
         XCTAssertEqual(saved.versions.first?.ordinal, 3)
-        XCTAssertEqual(saved.versions.first?.warning, "Review this.")
         XCTAssertEqual(saved.versions.first?.styleID, "gone")
         XCTAssertLessThanOrEqual(saved.nextVersionID, RewriteSnapshot.maximumVersionID + 1)
     }
@@ -320,7 +341,7 @@ final class HistoryStoreTests: XCTestCase {
 
     // MARK: - The card's snapshot
 
-    func testACardThatIsStreamingOrBlockedHasNothingToSave() {
+    func testAStreamingCardHasNothingToSave() {
         var card = RewriteCard(original: "words", choices: RewriteStyle.builtIns)
         XCTAssertNil(RewriteSnapshot(card: card), "a card with no version was saved")
 
@@ -328,12 +349,8 @@ final class HistoryStoreTests: XCTestCase {
         card.draft = "shor"
         XCTAssertNil(RewriteSnapshot(card: card), "a streaming draft was saved")
 
-        card.phase = .blocked(styleID: "concise", error: FaithfulnessCheck.numberChanged)
-        card.draft = "short"
-        XCTAssertNil(RewriteSnapshot(card: card), "a refused draft was saved")
-
         card.phase = .offered
-        card.append(id: 1, style: .concise, text: "short", warning: nil)
+        card.append(id: 1, style: .concise, text: "short")
         let saved = RewriteSnapshot(card: card)
         XCTAssertEqual(saved?.versions.map(\.id), [1])
         XCTAssertEqual(saved?.selectedVersionID, 1)

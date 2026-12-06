@@ -10,6 +10,7 @@
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="assets/icon-32.png" sizes="32x32">
 <link rel="apple-touch-icon" href="assets/icon-180.png">
+<link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@1&amp;display=swap">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Dot - Write as fast as you can think">
 <meta property="og:description" content="Write as fast as you can think. Dot turns your speech into text at the cursor, in any app on your Mac.">
@@ -17,7 +18,7 @@
 <meta property="og:image" content="https://dot.anandlo.com/assets/icon.png">
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Dot","description":"Dot turns your speech into text at the cursor, wherever you are working on your Mac.","url":"https://dot.anandlo.com/","applicationCategory":"UtilitiesApplication","operatingSystem":"macOS 14 or later","softwareVersion":"0.1.0-beta","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://github.com/anandlo/dot/blob/main/LICENSE","author":{"@type":"Person","name":"Anand Lo"}}
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Dot","description":"Dot turns your speech into text at the cursor, wherever you are working on your Mac.","url":"https://dot.anandlo.com/","applicationCategory":"UtilitiesApplication","operatingSystem":"macOS 14 or later","softwareVersion":"0.4.0-beta","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://github.com/anandlo/dot/blob/main/LICENSE","author":{"@type":"Person","name":"Anand Lo"}}
 </script>
 <!--
   The demonstration is a built stage, not a recording: every frame is a pure
@@ -73,24 +74,26 @@ a{color:inherit;text-decoration:none}
 .hero > *{opacity:0;transform:translateY(10px);animation:rise 700ms var(--e-out) forwards}
 .hero .lead{animation-delay:80ms}
 .hero .btn{animation-delay:160ms}
+.hero .get{animation-delay:240ms}
 @keyframes rise{to{opacity:1;transform:none}}
 
 /* demonstration frame */
 .demo{padding-bottom:clamp(56px,9vh,110px);perspective:1600px}
 .stage-wrap{position:relative;width:100%;aspect-ratio:5/3;border-radius:16px;overflow:hidden;
-  box-shadow:0 0 0 1px rgba(255,244,230,.1),0 50px 120px -30px rgba(0,0,0,.9); /* taste-skill-ignore shadow: the frame is a screen floating over the page */
+  box-shadow:0 0 0 1px #000,0 50px 120px -30px rgba(0,0,0,.9); /* taste-skill-ignore shadow: a black bezel the notch belongs to, floating over the page */
   transform-origin:50% 0;will-change:transform;cursor:pointer}
 .stage{position:absolute;top:0;left:0;width:1200px;height:720px;transform-origin:0 0;
   overflow:hidden;font-family:var(--text);letter-spacing:-.003em;color:var(--paper-ink)}
 .wall{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-.menubar{position:absolute;left:0;right:0;top:0;height:30px;display:flex;align-items:center;gap:20px;
+.menubar{position:absolute;left:0;right:0;top:0;height:32px;display:flex;align-items:center;gap:20px;
   padding:0 18px;font-size:13.5px;color:rgba(255,244,230,.92);background:rgba(16,12,9,.42);
   backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px)} /* taste-skill-ignore glass: the macOS menu bar inside the demonstration */
 .menubar b{font-weight:600}
 .menubar .r{margin-left:auto;display:flex;align-items:center;gap:16px}
-.menubar .mbmark{width:16px;height:16px;transition:transform .2s var(--e-out)}
+.menubar .mbmark{width:16px;height:16px}
+.notch{position:absolute;left:510.5px;top:0;width:179px;height:32px;background:#000;border-radius:0 0 8px 8px}
 
-.win{position:absolute;left:200px;top:96px;width:800px;height:400px;border-radius:12px;background:var(--paper);
+.win{position:absolute;left:200px;top:250px;width:800px;height:340px;border-radius:12px;background:var(--paper);
   box-shadow:0 0 0 .5px rgba(0,0,0,.4),0 30px 80px -20px rgba(0,0,0,.75); /* taste-skill-ignore shadow: a macOS window on a desktop */
   overflow:hidden}
 .win__bar{height:44px;display:flex;align-items:center;gap:8px;padding:0 16px;border-bottom:1px solid rgba(19,17,22,.08)} /* taste-skill-ignore hairline: a mail window title bar */
@@ -101,38 +104,70 @@ a{color:inherit;text-decoration:none}
 .field{display:flex;gap:10px;padding:11px 24px;border-bottom:1px solid rgba(19,17,22,.07);font-size:14.5px} /* taste-skill-ignore hairline: mail header fields */
 .field em{font-style:normal;color:var(--paper-2);width:60px}
 .body{padding:22px 24px;font-size:17px;line-height:1.6;color:var(--paper-ink)}
-.body .w{display:inline-block;white-space:pre}
+.body .sel{background:#B3D2FF}
 .caret{display:inline-block;width:2px;height:1.2em;margin-left:1px;vertical-align:-.22em;background:#2B6CF0}
+.ptr{position:absolute;left:0;top:0;width:24px;height:24px;pointer-events:none;will-change:transform}
+.ptr svg{position:absolute;left:0;top:0;width:24px;height:24px}
 
-.island{position:absolute;left:600px;top:40px;width:316px;height:54px;transform:translateX(-50%);border-radius:17px;
-  background:linear-gradient(180deg,rgba(18,16,13,.985),rgba(8,7,6,.985));color:rgba(255,244,230,.95);overflow:hidden;white-space:nowrap; /* taste-skill-ignore gradient: HUDTheme surfaceTop to surfaceBottom */
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.12),inset 0 0 0 1px rgba(255,255,255,.04),0 10px 44px rgba(0,0,0,.55)} /* taste-skill-ignore shadow: the HUD's own surface, border and shadow from HUDTheme */
-.layer{position:absolute;inset:0}
-.hrow{display:flex;align-items:center;height:54px;padding:0 16px}
-.hlbl{font-size:10.5px;font-weight:600;letter-spacing:1.6px}
-.clk{font:500 12px/1 var(--mono);color:rgba(255,244,230,.55)} /* taste-skill-ignore mono: the HUD clock is monospaced */
+/* the Dot HUD, from HUDTheme (black material) and HUDView */
+.hud{position:absolute;inset:0;pointer-events:none;font-family:Satoshi,var(--text);font-optical-sizing:auto;
+  letter-spacing:0;color:rgba(255,244,230,.95);-webkit-font-smoothing:auto}
+.pour{position:absolute;left:0;top:0;width:1200px;height:400px;overflow:visible}
+.shade{position:absolute;left:0;top:0;border-radius:17px;will-change:transform}
+.card{position:absolute;left:0;top:0;border-radius:17px;overflow:hidden;white-space:nowrap}
+.mode{position:absolute;left:0;top:0;right:0}
+.hrow{display:flex;align-items:center;padding:0 16px}
+.lbl{font-size:10.605px;font-weight:600;letter-spacing:1.6px;line-height:14px}
+.clk{font-size:12.12px;font-weight:500;font-variant-numeric:tabular-nums;letter-spacing:-.4848px;color:rgba(255,244,230,.70);line-height:14px}
 .ldot{position:relative;width:8px;height:8px;flex:0 0 auto}
-.ldot i,.ldot b{position:absolute;inset:0;border-radius:50%}
-.ldot b{background:#F5B944;box-shadow:0 0 8px rgba(245,185,68,.55)} /* taste-skill-ignore shadow: the live dot glows in the app */
-.ldot i{border:1.5px solid #F5B944}
-.hwave{flex:1;display:flex;justify-content:center;align-items:center;height:26px}
-.hwave canvas{width:120px;height:26px}
-.ctl{display:flex;align-items:center;gap:4px;margin-left:10px}
-.ctl .div{width:1px;height:14px;background:rgba(255,255,255,.075);margin-right:6px}
-.ctl .b{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:rgba(255,255,255,.055);
-  box-shadow:inset 0 0 0 1px rgba(255,255,255,.045)} /* taste-skill-ignore shadow: HUD action button border */
-.ctl svg{width:10px;height:10px}
-.hlive{position:absolute;left:16px;right:16px;top:40px;font-size:13px;line-height:17px;color:rgba(255,244,230,.55);white-space:normal}
-.hlive .w,.tbody .w{display:inline-block}
-.wdot{width:7px;height:7px;border-radius:50%;background:#A8A39A;box-shadow:0 0 4px rgba(168,163,154,.5);flex:0 0 auto} /* taste-skill-ignore shadow: working dot glow from HUDView */
-.spin{width:15px;height:15px;border-radius:50%;border:1.8px solid rgba(168,163,154,.10);border-top-color:#A8A39A;margin-left:auto}
-.thead{display:flex;align-items:center;gap:10px;height:44px;padding:0 16px}
-.badge{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;background:rgba(184,176,164,.14);color:#B8B0A4}
-.badge svg{width:10px;height:10px}
-.thead .hlbl{color:#B8B0A4}
-.thead .clk{margin-left:auto}
-.hair{height:1px;background:rgba(255,255,255,.075)} /* taste-skill-ignore hairline: the HUD's header rule */
-.tbody{padding:11px 20px;font-size:15px;line-height:22px;white-space:normal;color:rgba(255,244,230,.95)}
+.ldot i{position:absolute;left:50%;top:50%;border-radius:50%}
+.slot{position:relative;flex:1 1 0;min-width:0;height:26px}
+.slot canvas{position:absolute;left:0;top:0;max-width:none}
+.ctl{display:flex;align-items:center;flex:0 0 auto}
+.ctl .b+.b{margin-left:4px}
+.div{width:1px;height:14px;border-radius:.5px;background:rgba(255,255,255,.075);margin:0 8px;flex:0 0 auto}
+.sp .div{margin-right:18px}
+.b{position:relative;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;flex:0 0 auto;
+  background:rgba(255,255,255,.055);box-shadow:inset 0 0 0 .75px rgba(255,255,255,.045);color:rgba(255,244,230,.38)} /* taste-skill-ignore shadow: HUD action button border */
+.b svg{width:24px;height:24px;overflow:visible}
+.b .pulse{position:absolute;inset:0;border-radius:50%;box-shadow:inset 0 0 0 1.25px rgba(242,237,229,.9);opacity:0} /* taste-skill-ignore shadow: the confirm pulse ring */
+.b .ok{position:absolute;inset:0;display:grid;place-items:center;opacity:0}
+.live{position:absolute;left:0;right:0;top:44px;height:47px;display:flex;flex-direction:column;justify-content:flex-end;
+  padding:0 16px 13px;font-size:13.13px;line-height:17px;color:rgba(255,244,230,.70);white-space:normal;overflow:hidden}
+/* The app sets the partial's baselines 17 pt apart, the last 3 pt above the text's bottom;
+   the offset puts Chrome's baselines on the app render's, measured from the Matrix dot row. */
+.live span{position:relative;top:1.445px}
+.wdot{width:7px;height:7px;border-radius:50%;background:rgb(168,163,154);box-shadow:0 0 4px rgba(168,163,154,.5);flex:0 0 auto} /* taste-skill-ignore shadow: working pulse glow from HUDView */
+.spin{width:15px;height:15px;flex:0 0 auto;margin-left:auto;filter:drop-shadow(0 0 1.5px rgba(168,163,154,.45))}
+.thead{height:44px;gap:10px}
+.badge{position:relative;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;flex:0 0 auto;background:rgba(184,176,164,.14);color:rgb(184,176,164)}
+.badge svg{width:25.2px;height:25.2px;max-width:none;margin:-2.6px;overflow:visible}
+.ring{position:absolute;inset:0;border-radius:50%}
+.thead .clk{margin-left:auto;width:26px;flex:0 0 auto}
+.hair{height:1px;background:rgba(255,255,255,.075)}
+.tbody{position:relative;height:92px}
+.tbody p{position:absolute;left:0;top:0;width:560px;padding:10.5px 16px 0;font-size:15.15px;line-height:24px;white-space:normal;
+  color:rgb(245,245,247);will-change:transform,opacity}
+.chips{position:relative;height:24px;margin:12px 16px 0;display:flex;gap:6px;align-items:center}
+.arw{width:24px;height:24px;border-radius:12px;display:grid;place-items:center;flex:0 0 auto;background:rgba(255,255,255,.055)}
+.arw svg{width:22.8px;height:22.8px;overflow:visible}
+.chip{position:relative;height:24px;padding:0 10px;border-radius:12px;display:flex;align-items:center;flex:0 0 auto;
+  font-size:11.615px;font-weight:500;color:rgba(255,244,230,.70);background:rgba(255,255,255,.055);overflow:hidden}
+.chip span{position:relative}
+.chip.on{background:rgba(255,244,230,.95);color:rgba(0,0,0,.86)}
+.view{position:relative;flex:0 0 auto;height:24px;overflow:hidden}
+.view .lane{display:flex;gap:6px;height:24px}
+.more{width:20px;height:24px;display:grid;place-items:center;flex:0 0 auto;color:rgba(255,244,230,.38)}
+.more svg{width:20.4px;height:20.4px;max-width:none;margin:0 -.2px;overflow:visible}
+.arc{position:absolute;inset:0;border-radius:12px;padding:1.5px;
+  -webkit-mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
+.atrack{position:absolute;inset:0;border-radius:12px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)} /* taste-skill-ignore shadow: the arc ring's track */
+.glow{position:absolute;left:0;top:0;width:32px;height:32px;margin:-16px 0 0 -16px;border-radius:50%}
+.tip{position:absolute;top:0;left:0;display:flex;align-items:center;gap:5px;height:21px;padding:0 9px;border-radius:10.5px;
+  font-size:11.11px;font-weight:500;color:rgba(255,244,230,.95);transform-origin:50% 100%;
+  background:linear-gradient(rgba(36,38,46,.96),rgba(18,20,26,.98));
+  box-shadow:inset 0 0 0 .85px rgba(255,255,255,.2),0 2px 6px rgba(0,0,0,.45)} /* taste-skill-ignore shadow: HUD tooltip pill */
+.tip svg{width:22.8px;height:22.8px;max-width:none;margin:0 -5.32px;flex:0 0 auto;overflow:visible}
 .keys{position:absolute;left:600px;bottom:58px;transform:translateX(-50%);display:flex;gap:10px;align-items:flex-end}
 .key{min-width:64px;height:60px;padding:0 14px;border-radius:12px;display:flex;align-items:center;justify-content:center;
   font-size:24px;color:var(--paper-ink);background:#F4EFE6;
@@ -237,12 +272,21 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
 .v-hist div:first-child{color:var(--ink)}
 @keyframes push{0%{transform:translateY(-46px);opacity:.0}10%,100%{transform:none;opacity:1}}
 
-/* install */
-.cmds{display:grid;gap:10px;margin-top:clamp(22px,3.4vh,32px);max-width:820px}
-.cmd{display:flex;align-items:center;gap:16px;min-height:54px;padding:6px 6px 6px 18px;border-radius:12px;background:var(--tile)}
-.cmd__k{flex:0 0 82px;font-size:13.5px;color:var(--ink-3)}
-.cmd code{flex:1;min-width:0;font-family:var(--mono);font-size:14px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.copy{flex:0 0 auto;width:40px;height:40px;border-radius:9px;display:grid;place-items:center;color:var(--ink-2);
+/* download and install */
+.get{display:flex;flex-direction:column;align-items:center;gap:12px;width:100%;max-width:660px}
+.get__bar{display:flex;align-items:center;gap:6px;width:100%;padding:5px;border-radius:12px;background:var(--tile)}
+.get__tabs{display:flex;flex:0 0 auto;gap:2px}
+.get__tabs [role=tab]{height:34px;padding:0 12px;border-radius:8px;font-size:13.5px;color:var(--ink-2);
+  transition:background var(--t-hover) var(--e-out),color var(--t-hover) var(--e-out)}
+.get__tabs [role=tab]:hover{color:var(--ink)}
+.get__tabs [aria-selected=true]{background:var(--tile-2);color:var(--ink)}
+.get__cmd{display:flex;align-items:center;flex:1;min-width:0;gap:4px}
+.get__cmd[hidden]{display:none}
+.get__cmd code{flex:1;min-width:0;padding-left:8px;font-family:var(--mono);font-size:13.5px;color:var(--ink);text-align:left;
+  white-space:nowrap;overflow-x:auto;scrollbar-width:none}
+.get__cmd code::-webkit-scrollbar{display:none}
+.get__cmd code.more{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 32px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 32px),transparent)}
+.copy{flex:0 0 auto;width:34px;height:34px;border-radius:8px;display:grid;place-items:center;color:var(--ink-2);
   transition:background var(--t-hover) var(--e-out),color var(--t-hover) var(--e-out),transform 90ms var(--e-out)}
 .copy:hover{background:var(--tile-2);color:var(--ink)}
 .copy:active{transform:scale(.94)}
@@ -252,13 +296,13 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
 .copy.done{color:var(--accent)}
 .copy.done .i-done{opacity:1}
 .copy.done .i-copy{opacity:0}
-.install .note{margin-top:18px;color:var(--ink-2);max-width:62ch;font-size:15.5px}
-.install a{text-decoration:underline;text-decoration-color:var(--ink-3);text-underline-offset:3px}
-.install a:hover{text-decoration-color:var(--ink)}
+.get__note{font-size:12.5px;line-height:1.5;color:#837C71;text-wrap:pretty} /* 4.8:1 on --ground; --ink-3 (4.47:1) is under AA for small text */
+.get__note a{color:var(--ink-2);text-decoration:underline;text-decoration-color:var(--ink-3);text-underline-offset:3px}
+.get__note a:hover{text-decoration-color:var(--ink)}
 @media (max-width:640px){
-  .cmd{flex-wrap:wrap;gap:4px 12px;padding:12px 6px 12px 14px}
-  .cmd__k{flex-basis:100%}
-  .cmd code{white-space:normal;word-break:break-all;font-size:13px}
+  .get__bar{flex-wrap:wrap}
+  .get__tabs{flex-basis:100%}
+  .get__tabs [role=tab]{flex:1}
 }
 /* footer */
 .foot{display:flex;flex-wrap:wrap;gap:16px 24px;align-items:center;color:var(--ink-2);
@@ -291,35 +335,114 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
     <a class="brand" href="#main"><svg width="26" height="26" aria-hidden="true"><use href="#mark"/></svg>Dot</a>
     <a class="lnk" href="#how">How it works</a>
     <a class="lnk" href="#install">Install</a>
-    <a class="go" href="https://github.com/anandlo/dot/releases/latest">Download</a>
+    <a class="go" id="nav-get" href="https://github.com/anandlo/dot/releases/download/v0.4.0-beta/Dot-0.4.0-beta-arm64.dmg">Download</a>
   </nav>
 </header>
 <main id="main">
   <section class="wrap hero">
     <h1>Write as fast as you can think.</h1>
     <p class="lead">Dot turns your speech into text at the cursor, in any app on your Mac.</p>
-    <a class="btn" href="https://github.com/anandlo/dot/releases/latest">Download for macOS</a>
+    <a class="btn" id="get" href="https://github.com/anandlo/dot/releases/download/v0.4.0-beta/Dot-0.4.0-beta-arm64.dmg">Download for macOS</a>
+    <div class="get" id="install">
+      <div class="get__bar">
+        <div class="get__tabs" role="tablist" aria-label="Install from the command line">
+          <button type="button" role="tab" id="tab-brew" aria-selected="true" aria-controls="cmd-brew">Homebrew</button>
+          <button type="button" role="tab" id="tab-term" aria-selected="false" aria-controls="cmd-term" tabindex="-1">Terminal</button>
+        </div>
+        <div class="get__cmd" role="tabpanel" id="cmd-brew" aria-labelledby="tab-brew"><code tabindex="0">brew install --cask anandlo/tap/dot</code><button class="copy" type="button" data-copy="brew install --cask anandlo/tap/dot" aria-label="Copy the Homebrew command"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect class="i-copy" x="5.5" y="5.5" width="8" height="8" rx="1.8"/><path class="i-copy" d="M10.5 3.5v-.3A1.7 1.7 0 0 0 8.8 1.5H4.2a1.7 1.7 0 0 0-1.7 1.7v4.6a1.7 1.7 0 0 0 1.7 1.7h.3"/><path class="i-done" d="M3.5 8.5l3 3 6-7" stroke-linecap="round"/></svg></button></div>
+        <div class="get__cmd" role="tabpanel" id="cmd-term" aria-labelledby="tab-term" hidden><code tabindex="0">curl -fsSL https://raw.githubusercontent.com/anandlo/dot/main/scripts/install-remote.sh | sh</code><button class="copy" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/anandlo/dot/main/scripts/install-remote.sh | sh" aria-label="Copy the Terminal command"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect class="i-copy" x="5.5" y="5.5" width="8" height="8" rx="1.8"/><path class="i-copy" d="M10.5 3.5v-.3A1.7 1.7 0 0 0 8.8 1.5H4.2a1.7 1.7 0 0 0-1.7 1.7v4.6a1.7 1.7 0 0 0 1.7 1.7h.3"/><path class="i-done" d="M3.5 8.5l3 3 6-7" stroke-linecap="round"/></svg></button></div>
+      </div>
+      <p class="get__note" id="get-note">For Macs with Apple silicon and macOS 14 or later.<br>If Dot won’t open the first time, click Open Anyway in Privacy &amp; Security settings.</p>
+    </div>
   </section>
 
   <section class="wrap demo" aria-label="Demonstration">
     <div class="stage-wrap" id="frame" tabindex="0" data-ui
-         aria-label="Demonstration of Dot: a shortcut is pressed, a sentence is spoken, the shortcut is pressed again and the sentence appears in an email. Activate to pause or play.">
+         aria-label="Demonstration of Dot: a shortcut is pressed, a sentence is spoken and the shortcut is pressed again, the sentence is pasted into an email, then selected and rewritten as Professional, and the rewrite is pasted over the selection. Activate to pause or play.">
       <div class="stage" id="stage" aria-hidden="true" inert>
+        <svg width="0" height="0" style="position:absolute">
+          <defs><mask id="m-doc" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"><rect width="24" height="24" fill="#fff"/><path d="M10.9 8.85H8.5A1.1 1.1 0 0 0 7.4 9.95V16.65A1.1 1.1 0 0 0 8.5 17.75H13.05A1.1 1.1 0 0 0 14.15 16.65V12.1Z" fill="#000" stroke="#000" stroke-width="1.1" stroke-linejoin="round"/></mask></defs>
+          <symbol id="g-stop" viewBox="0 0 24 24"><rect x="7.9" y="7.85" width="8.2" height="8.3" rx="1.2" fill="currentColor"/></symbol>
+          <symbol id="g-x" viewBox="0 0 24 24"><path d="M8.6 9.05L15.4 15.95M15.4 9.05L8.6 15.95" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+          <symbol id="g-copy" viewBox="0 0 24 24"><path d="M13.55 6.28H10.95A1.1 1.1 0 0 0 9.85 7.38V14.1A1.1 1.1 0 0 0 10.95 15.2H15.5A1.1 1.1 0 0 0 16.6 14.1V9.33ZM13.45 6.33V8.5A1.1 1.1 0 0 0 14.55 9.6H16.55" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" mask="url(#m-doc)"/><path d="M10.9 8.85H8.5A1.1 1.1 0 0 0 7.4 9.95V16.65A1.1 1.1 0 0 0 8.5 17.75H13.05A1.1 1.1 0 0 0 14.15 16.65V12.1ZM10.5 8.9V11.5A1.1 1.1 0 0 0 11.6 12.6H14.1" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+          <symbol id="g-paste" viewBox="0 0 24 24"><path d="M10.85 5.75H15.55A1.6 1.6 0 0 1 17.15 7.35V14.15A1.6 1.6 0 0 1 15.55 15.75H10.85A1.6 1.6 0 0 1 9.25 14.15V7.35A1.6 1.6 0 0 1 10.85 5.75ZM12.12 6.8A.375 .375 0 0 0 12.12 7.55H14.33A.375 .375 0 0 0 14.33 6.8Z" fill="currentColor" fill-rule="evenodd" mask="url(#m-doc)"/><path d="M10.9 8.85H8.5A1.1 1.1 0 0 0 7.4 9.95V16.65A1.1 1.1 0 0 0 8.5 17.75H13.05A1.1 1.1 0 0 0 14.15 16.65V12.1ZM10.5 8.9V11.5A1.1 1.1 0 0 0 11.6 12.6H14.1" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+          <symbol id="g-history" viewBox="0 0 24 24"><path d="M8.69 15.04A4.55 4.55 0 1 0 7.64 10.98M12.07 9.75V12.55L13.35 13.85" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.6 11.1L8.65 11.2L7.6 12.95Z" fill="currentColor" stroke="currentColor" stroke-width=".6" stroke-linejoin="round"/></symbol>
+          <symbol id="g-gear" viewBox="0 0 24 24"><path d="M11.32 7.13A4.92 4.92 0 0 1 12.68 7.13L12.96 8.41A3.72 3.72 0 0 1 13.86 8.78L14.96 8.07A4.92 4.92 0 0 1 15.93 9.04L15.22 10.14A3.72 3.72 0 0 1 15.59 11.04L16.87 11.32A4.92 4.92 0 0 1 16.87 12.68L15.59 12.96A3.72 3.72 0 0 1 15.22 13.86L15.93 14.96A4.92 4.92 0 0 1 14.96 15.93L13.86 15.22A3.72 3.72 0 0 1 12.96 15.59L12.68 16.87A4.92 4.92 0 0 1 11.32 16.87L11.04 15.59A3.72 3.72 0 0 1 10.14 15.22L9.04 15.93A4.92 4.92 0 0 1 8.07 14.96L8.78 13.86A3.72 3.72 0 0 1 8.41 12.96L7.13 12.68A4.92 4.92 0 0 1 7.13 11.32L8.41 11.04A3.72 3.72 0 0 1 8.78 10.14L8.07 9.04A4.92 4.92 0 0 1 9.04 8.07L10.14 8.78A3.72 3.72 0 0 1 11.04 8.41Z" fill="none" stroke="currentColor" stroke-width=".95" stroke-linejoin="round"/><circle cx="12" cy="12" r="1.43" fill="none" stroke="currentColor" stroke-width=".95"/></symbol>
+          <symbol id="g-left" viewBox="0 0 24 24"><path d="M13.3 8.15L9.4 12L13.3 15.85" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+          <symbol id="g-right" viewBox="0 0 24 24"><path d="M10.7 8.15L14.6 12L10.7 15.85" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+          <symbol id="g-arrow" viewBox="0 0 24 24"><path d="M7.9 12H16.1M12.9 8.7L16.1 12L12.9 15.3" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+          <symbol id="g-rerun" viewBox="0 0 24 24"><path d="M15.85 12.95A3.85 3.85 0 1 1 12 9.1H13.6M11.85 7.2L13.75 9.1L11.85 11.05" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+          <symbol id="g-check" viewBox="0 0 24 24"><path d="M8.3 12.3L11 15.5L15.7 8.45" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+        </svg>
         <img class="wall" src="assets/wallpaper.webp" width="1600" height="960" alt="">
-        <div class="menubar"><b>Mail</b><span>File</span><span>Edit</span><span>View</span><span>Message</span>
-          <span class="r"><svg class="mbmark" id="mbmark"><use href="#mark"/></svg><span>Tue 9:41</span></span></div>
-        <div class="win">
+        <div class="menubar"><b>Mail</b><span>File</span><span>Edit</span><span>View</span><span>Mailbox</span><span>Message</span>
+          <span class="r"><svg class="mbmark"><use href="#mark"/></svg><span>Tue 9:41</span></span></div>
+        <div class="notch"></div>
+        <div class="win" id="win">
           <div class="win__bar"><i></i><i></i><i></i><span>Q3 numbers</span></div>
           <div class="win__send">Send</div>
           <div class="field"><em>To:</em>Priya Raman</div>
           <div class="field"><em>Subject:</em>Q3 numbers</div>
-          <div class="body">Hi Priya,<br><br><span id="typed"></span><span class="caret" id="caret"></span></div>
+          <div class="body"><span id="typed"></span><span class="caret" id="caret"></span></div>
         </div>
-        <div class="island" id="island">
-          <div class="layer" id="l-rec"><div class="hrow" id="rec-row"><span class="ldot"><i id="ring"></i><b id="ldot"></b></span><span class="hlbl" style="margin-left:10px">REC</span><span class="clk" id="isl-clock" style="margin-left:10px">0:00</span><span class="hwave"><canvas id="wave" width="120" height="26"></canvas></span><span class="ctl"><span class="div"></span><span class="b"><svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" rx="1.4" fill="rgba(242,237,229,.72)"/></svg></span><span class="b"><svg viewBox="0 0 10 10" fill="none" stroke="rgba(255,244,230,.95)" stroke-width="1.5" stroke-linecap="round"><path d="M2 2l6 6M8 2L2 8"/></svg></span></span></div><p class="hlive" id="live"></p></div>
-          <div class="layer" id="l-work"><div class="hrow"><span class="wdot" id="wdot"></span><span class="hlbl" style="margin-left:10px;color:rgba(255,244,230,.55)">TRANSCRIBING</span><span class="spin" id="spin"></span><span class="ctl"><span class="div"></span><span class="b"><svg viewBox="0 0 10 10" fill="none" stroke="rgba(255,244,230,.95)" stroke-width="1.5" stroke-linecap="round"><path d="M2 2l6 6M8 2L2 8"/></svg></span></span></div></div>
-          <div class="layer" id="l-done"><div class="thead"><span class="badge"><svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 5.3l1.9 1.9 3.8-4.4"/></svg></span><span class="hlbl" id="dest">PASTED INTO MAIL</span><span class="clk" id="done-clock">0:07</span><span class="ctl"><span class="div"></span><span class="b"><svg viewBox="0 0 10 10" fill="none" stroke="rgba(242,237,229,.72)" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"><path d="M3.5 3.5h5v5h-5zM1.5 6.5v-5h5"/></svg></span><span class="b"><svg viewBox="0 0 10 10" fill="none" stroke="rgba(242,237,229,.72)" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"><path d="M2.5 2h5v7h-5zM4 1h2v1.6H4z"/></svg></span><span class="b"><svg viewBox="0 0 10 10" fill="none" stroke="rgba(242,237,229,.72)" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"><path d="M5 3.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2zM5 .9v1.2M5 7.9v1.2M.9 5h1.2M7.9 5h1.2M2.1 2.1l.8.8M7.1 7.1l.8.8M2.1 7.9l.8-.8M7.1 2.9l.8-.8"/></svg></span><span class="b"><svg viewBox="0 0 10 10" fill="none" stroke="rgba(255,244,230,.95)" stroke-width="1.5" stroke-linecap="round"><path d="M2 2l6 6M8 2L2 8"/></svg></span></span></div><div class="hair"></div><p class="tbody" id="tbody"></p></div>
+        <div class="hud">
+          <div class="shade" id="shade"></div>
+          <svg class="pour" viewBox="0 0 1200 400" width="1200" height="400">
+            <defs>
+              <linearGradient id="surf" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="54"><stop offset="0" stop-color="rgb(15,15,18)"/><stop offset="1" stop-color="rgb(5,5,6)"/></linearGradient>
+              <linearGradient id="edge" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="54"><stop offset="0" stop-color="#fff" stop-opacity=".09"/><stop offset="1" stop-color="#fff" stop-opacity=".02"/></linearGradient>
+            </defs>
+            <g id="pour"><path id="pour-black" fill="#000"/><path id="pour-surf" fill="url(#surf)"/><path id="pour-edge" fill="none" stroke="url(#edge)" stroke-width="1"/></g>
+          </svg>
+          <div class="card" id="card">
+            <div class="mode" id="m-rec">
+              <div class="hrow" id="rec-row" style="height:54px">
+                <span class="ldot"><i id="glow"></i><i id="pring"></i><i id="core"></i></span>
+                <span class="lbl" id="rec-lbl" style="margin-left:10px;width:27px;flex:0 0 auto">REC</span>
+                <span class="clk" id="rclock" style="margin-left:10px;width:26px;flex:0 0 auto">0:00</span>
+                <span class="slot" id="slot" style="margin-left:14px"><canvas id="matrix" width="1" height="1"></canvas></span>
+                <span class="ctl"><span class="div"></span><span class="b"><svg><use href="#g-stop"/></svg></span><span class="b"><svg><use href="#g-x"/></svg></span></span>
+              </div>
+              <div class="live" id="live"><span id="live-text"></span></div>
+            </div>
+            <div class="mode" id="m-work">
+              <div class="hrow sp" style="height:54px;gap:10px">
+                <span class="wdot" id="wdot"></span>
+                <span class="lbl" style="color:rgba(255,244,230,.70)">TRANSCRIBING</span>
+                <svg class="spin" id="spin" viewBox="0 0 15 15"><circle cx="7.5" cy="7.5" r="6.6" fill="none" stroke="rgba(168,163,154,.10)" stroke-width="1.8"/><circle cx="7.5" cy="7.5" r="6.6" fill="none" stroke="rgb(168,163,154)" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="26 100" pathLength="100" id="spin-arc"/></svg>
+                <span class="ctl"><span class="div"></span><span class="b"><svg><use href="#g-x"/></svg></span></span>
+              </div>
+            </div>
+            <div class="mode" id="m-done">
+              <div class="hrow thead sp">
+                <span class="badge" id="badge"><svg><use href="#g-check"/></svg></span>
+                <span class="badge" id="hring" style="background:none"><i class="atrack" style="border-radius:50%"></i><i class="arc" id="hring-arc" style="border-radius:50%"></i></span>
+                <span class="lbl" id="title" style="color:rgb(184,176,164)">PASTED INTO MAIL</span>
+                <span class="clk" id="dclock">0:08</span>
+                <span class="b" id="b-stopr" style="color:rgb(168,163,154)"><svg><use href="#g-stop"/></svg></span>
+                <span class="ctl"><span class="div"></span>
+                  <span class="b" id="b-copy"><svg><use href="#g-copy"/></svg></span>
+                  <span class="b" id="b-paste"><i class="pulse" id="paste-pulse"></i><svg id="paste-ico"><use href="#g-paste"/></svg><span class="ok" id="paste-ok"><svg><use href="#g-check"/></svg></span></span>
+                  <span class="b"><svg><use href="#g-history"/></svg></span>
+                  <span class="b"><svg><use href="#g-gear"/></svg></span>
+                  <span class="b" id="b-close"><svg><use href="#g-x"/></svg></span>
+                </span>
+              </div>
+              <div class="hair"></div>
+              <div class="tbody"><p id="body-a"></p><p id="body-b"></p></div>
+              <div class="chips">
+                <span class="arw" id="prev"><svg><use href="#g-left"/></svg></span>
+                <span class="chip on" id="chip-orig"><span>Original</span></span>
+                <span class="view" id="view"><span class="lane" id="lane"></span></span>
+                <span class="more" id="more"><svg><use href="#g-arrow"/></svg></span>
+                <span class="arw" id="next"><svg><use href="#g-right"/></svg></span>
+                <span class="arw" id="rerun"><svg><use href="#g-rerun"/></svg></span>
+              </div>
+            </div>
+          </div>
+          <div class="tip" id="tip"><svg><use id="tip-ico" href="#g-paste"/></svg><span id="tip-text"></span></div>
         </div>
+        <div class="ptr" id="ptr"><svg id="ptr-arrow" viewBox="0 0 24 24"><path d="M5 2.5v16.2l4-3.9 2.6 6.1 2.6-1.1-2.6-6h5.6z" fill="#000" stroke="#fff" stroke-width="1.3" stroke-linejoin="round"/></svg><svg id="ptr-beam" viewBox="0 0 24 24"><path d="M9 3.5c1.6 0 2.4.6 3 1.4.6-.8 1.4-1.4 3-1.4M12 4.9v14.2M9 20.5c1.6 0 2.4-.6 3-1.4.6.8 1.4 1.4 3 1.4M10.2 12h3.6" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/><path d="M9 3.5c1.6 0 2.4.6 3 1.4.6-.8 1.4-1.4 3-1.4M12 4.9v14.2M9 20.5c1.6 0 2.4-.6 3-1.4.6.8 1.4 1.4 3 1.4M10.2 12h3.6" fill="none" stroke="#000" stroke-width="1.1" stroke-linecap="round"/></svg></div>
         <div class="keys" id="keys"><span class="key">⌥</span><span class="key">⌘</span><span class="key">D</span></div>
       </div>
     </div>
@@ -364,14 +487,6 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
     </div>
   </section>
 
-  <section id="install" class="wrap band install">
-    <h2 class="sec rv">Install.</h2>
-    <div class="cmds rv">
-      <div class="cmd"><span class="cmd__k">Homebrew</span><code>brew install --cask anandlo/tap/dot</code><button class="copy" type="button" data-copy="brew install --cask anandlo/tap/dot" aria-label="Copy the Homebrew command"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect class="i-copy" x="5.5" y="5.5" width="8" height="8" rx="1.8"/><path class="i-copy" d="M10.5 3.5v-.3A1.7 1.7 0 0 0 8.8 1.5H4.2a1.7 1.7 0 0 0-1.7 1.7v4.6a1.7 1.7 0 0 0 1.7 1.7h.3"/><path class="i-done" d="M3.5 8.5l3 3 6-7" stroke-linecap="round"/></svg></button></div>
-      <div class="cmd"><span class="cmd__k">Terminal</span><code>curl -fsSL https://raw.githubusercontent.com/anandlo/dot/main/scripts/install-remote.sh | sh</code><button class="copy" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/anandlo/dot/main/scripts/install-remote.sh | sh" aria-label="Copy the install script command"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect class="i-copy" x="5.5" y="5.5" width="8" height="8" rx="1.8"/><path class="i-copy" d="M10.5 3.5v-.3A1.7 1.7 0 0 0 8.8 1.5H4.2a1.7 1.7 0 0 0-1.7 1.7v4.6a1.7 1.7 0 0 0 1.7 1.7h.3"/><path class="i-done" d="M3.5 8.5l3 3 6-7" stroke-linecap="round"/></svg></button></div>
-    </div>
-    <p class="note rv">Or download the disk image from <a href="https://github.com/anandlo/dot/releases/latest">Releases</a>, or <a href="https://github.com/anandlo/dot#building-from-source">build from source</a>. Dot is self-signed, so on first launch macOS asks once: System Settings, Privacy &amp; Security, Open Anyway.</p>
-  </section>
 </main>
 
 <footer class="wrap">
@@ -392,138 +507,1175 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
   var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   var $ = function (id) { return document.getElementById(id); };
 
-  /* One clock drives the demonstration: render(t) is a pure function of t, so
-     playing, pausing, replaying and scrubbing are the same call. The island's
-     sizes, springs and timings are the app's own (HUDState, HUDView). */
-  var LENGTH = 13;
-  var BEATS = [['Press', 0], ['Speak', 1.5], ['Again', 7.4], ['Pasted', 8.5], ['Done', 10.6]];
-  var ON = 0.62, STOP = 7.7, PASTE = 8.5, LEAVE = 10.6;
-  var CHUNKS = [[3.0, 'The Q3 numbers are in the shared folder.'], [4.9, 'Can we go through them'], [6.3, 'before the standup tomorrow?']];
-  var SENTENCE = CHUNKS.map(function (c) { return c[1]; }).join(' ');
-  /* Card sizes per state, in points: recording, live, working, transcript. */
-  var SIZES = [[0, 316, 54], [3.0, 520, 84], [STOP, 316, 54], [PASTE, 560, 110]];
+  /* app-motion:start */
+  /* Ports of the app's own motion and drawing code, named after the Swift they
+     come from (Spring, MeterRamp, HUDEmergence, HUDWaveform.MatrixLattice,
+     VisualizerCGRenderer.drawMatrix, RewriteDraftRamp, HUDRewriteActivity,
+     HUDRewriteLayout). Pure functions of their arguments; nothing here reads or
+     writes the page. */
 
-  var frame = $('frame'), stage = $('stage'), island = $('island'), wave = $('wave');
-  if (!frame || !stage || !wave) return;
-  var lRec = $('l-rec'), lWork = $('l-work'), lDone = $('l-done'), recRow = $('rec-row');
-  var ring = $('ring'), ldot = $('ldot'), wdot = $('wdot'), spin = $('spin');
-  var clock = $('isl-clock'), live = $('live'), tbody = $('tbody'), keys = $('keys');
-  var typed = $('typed'), caret = $('caret'), ctx = wave.getContext('2d');
-  var win = stage.querySelector('.win');
-  var capEls = keys.querySelectorAll('.key');
+  /* DotCore/Spring.swift: the exact damped oscillator in 1/480 s sub-steps. */
+  function Spring(value, target, duration, bounce) {
+    this.value = value === undefined ? 0 : value;
+    this.velocity = 0;
+    this.target = target === undefined ? 1 : target;
+    this.duration = Math.max(0.0001, duration === undefined ? 0.25 : duration);
+    this.bounce = bounce || 0;
+  }
+  Spring.subStep = 1 / 480;
+  Spring.prototype.to = function (target, duration, bounce) {
+    this.target = target;
+    if (duration !== undefined) this.duration = Math.max(0.0001, duration);
+    if (bounce !== undefined) this.bounce = bounce;
+  };
+  Spring.prototype.snap = function (value) { this.value = value; this.velocity = 0; };
+  Spring.prototype.isResting = function () {
+    return Math.abs(this.value - this.target) < 1e-4 && Math.abs(this.velocity) < 4e-4;
+  };
+  Spring.prototype.advance = function (dt) {
+    if (!(dt > 0)) return;
+    var remaining = dt;
+    while (remaining > 0) {
+      var interval = Math.min(Spring.subStep, remaining);
+      this.step(interval);
+      remaining -= interval;
+    }
+  };
+  Spring.prototype.step = function (dt) {
+    var omega = 2 * Math.PI / this.duration, zeta = 1 - this.bounce;
+    var displacement = this.value - this.target, a, b, decay;
+    if (Math.abs(zeta - 1) < 1e-9) {
+      a = displacement;
+      b = this.velocity + omega * displacement;
+      decay = Math.exp(-omega * dt);
+      var criticalValue = this.target + (a + b * dt) * decay;
+      var criticalVelocity = (this.velocity - omega * b * dt) * decay;
+      this.value = criticalValue;
+      this.velocity = criticalVelocity;
+      return;
+    }
+    if (zeta < 1) {
+      var omegaD = omega * Math.sqrt(1 - zeta * zeta);
+      a = displacement;
+      b = (this.velocity + zeta * omega * displacement) / omegaD;
+      decay = Math.exp(-zeta * omega * dt);
+      var cosT = Math.cos(omegaD * dt), sinT = Math.sin(omegaD * dt);
+      var newValue = this.target + decay * (a * cosT + b * sinT);
+      var newVelocity = decay * ((-zeta * omega * a + omegaD * b) * cosT + (-zeta * omega * b - omegaD * a) * sinT);
+      this.value = newValue;
+      this.velocity = newVelocity;
+      return;
+    }
+    var root = omega * Math.sqrt(zeta * zeta - 1);
+    var r1 = -zeta * omega + root, r2 = -zeta * omega - root;
+    var c1 = (this.velocity - r2 * displacement) / (r1 - r2), c2 = displacement - c1;
+    var e1 = Math.exp(r1 * dt), e2 = Math.exp(r2 * dt);
+    this.value = this.target + c1 * e1 + c2 * e2;
+    this.velocity = c1 * r1 * e1 + c2 * r2 * e2;
+  };
+  Spring.prototype.copy = function () {
+    var s = new Spring(this.value, this.target, this.duration, this.bounce);
+    s.velocity = this.velocity;
+    return s;
+  };
+
+  /* Dot/HUDEmergence.swift HUDCrossfade: the reduced-motion presence, linear over 0.15 s. */
+  function HUDCrossfade(value, duration) {
+    this.value = value || 0; this.target = this.value;
+    this.duration = Math.max(0.0001, duration === undefined ? 0.15 : duration);
+  }
+  HUDCrossfade.prototype.to = function (target) { this.target = target; };
+  HUDCrossfade.prototype.advance = function (dt) {
+    if (!(dt > 0)) return;
+    var step = dt / this.duration;
+    if (this.value < this.target) this.value = Math.min(this.target, this.value + step);
+    else if (this.value > this.target) this.value = Math.max(this.target, this.value - step);
+  };
+  HUDCrossfade.prototype.copy = function () {
+    var c = new HUDCrossfade(this.value, this.duration); c.target = this.target; return c;
+  };
+
+  /* SwiftUI .timingCurve(x1, y1, x2, y2): a cubic Bezier from (0,0) to (1,1). */
+  function timingCurve(x1, y1, x2, y2) {
+    function bx(s) { return 3 * x1 * s * (1 - s) * (1 - s) + 3 * x2 * s * s * (1 - s) + s * s * s; }
+    function by(s) { return 3 * y1 * s * (1 - s) * (1 - s) + 3 * y2 * s * s * (1 - s) + s * s * s; }
+    function dx(s) { return 3 * x1 * (1 - s) * (1 - s) + 6 * (x2 - x1) * s * (1 - s) + 3 * (1 - x2) * s * s; }
+    return function (x) {
+      if (!(x > 0)) return 0;
+      if (x >= 1) return 1;
+      var s = x, i;
+      for (i = 0; i < 8; i++) {
+        var e = bx(s) - x, d = dx(s);
+        if (Math.abs(e) < 1e-7) break;
+        if (Math.abs(d) < 1e-6) break;
+        s -= e / d;
+      }
+      if (s < 0 || s > 1 || Math.abs(bx(s) - x) > 1e-5) {
+        var lo = 0, hi = 1;
+        for (i = 0; i < 40; i++) { s = (lo + hi) / 2; if (bx(s) < x) lo = s; else hi = s; }
+      }
+      return by(s);
+    };
+  }
+  function easeOutCurve(x) { return timingCurve(0, 0, 0.58, 1)(x); }
+
+  /* DotCore/MeterRamp.swift (black material). */
+  var MeterRamp = (function () {
+    function T(red, green, blue, opacity) { return { red: red, green: green, blue: blue, opacity: opacity }; }
+    var bodyPosition = 0.52, peakPosition = 0.78;
+    var BLACK = {
+      floor: T(212 / 255, 147 / 255, 18 / 255, 1),
+      body: T(1, 196 / 255, 20 / 255, 1),
+      peak: T(1, 212 / 255, 38 / 255, 1),
+      specular: T(1, 242 / 255, 194 / 255, 1)
+    };
+    function stops() { return BLACK; }
+    function smoothstep(edge0, edge1, value) {
+      if (!(edge1 > edge0)) return value >= edge1 ? 1 : 0;
+      var t = Math.min(Math.max((value - edge0) / (edge1 - edge0), 0), 1);
+      return t * t * (3 - 2 * t);
+    }
+    function linear(c) { return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+    function encoded(c) {
+      var clamped = Math.min(Math.max(c, 0), 1);
+      return clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
+    }
+    function oklab(tint) {
+      var r = linear(tint.red), g = linear(tint.green), b = linear(tint.blue);
+      var l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+      var m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+      var s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+      return {
+        lightness: 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+        a: 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+        b: 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+      };
+    }
+    function srgb(lab) {
+      var l = lab.lightness + 0.3963377774 * lab.a + 0.2158037573 * lab.b;
+      var m = lab.lightness - 0.1055613458 * lab.a - 0.0638541728 * lab.b;
+      var s = lab.lightness - 0.0894841775 * lab.a - 1.2914855480 * lab.b;
+      var rl = l * l * l, ml = m * m * m, sl = s * s * s;
+      return {
+        red: encoded(4.0767416621 * rl - 3.3077115913 * ml + 0.2309699292 * sl),
+        green: encoded(-1.2684380046 * rl + 2.6097574011 * ml - 0.3413193965 * sl),
+        blue: encoded(-0.0041960863 * rl - 0.7034186147 * ml + 1.7076147010 * sl)
+      };
+    }
+    function mix(from, to, amount) {
+      var t = Math.min(Math.max(amount, 0), 1);
+      if (t === 0) return from;
+      if (t === 1) return to;
+      var a = oklab(from), b = oklab(to);
+      var rgb = srgb({
+        lightness: a.lightness + (b.lightness - a.lightness) * t,
+        a: a.a + (b.a - a.a) * t,
+        b: a.b + (b.b - a.b) * t
+      });
+      return T(rgb.red, rgb.green, rgb.blue, from.opacity + (to.opacity - from.opacity) * t);
+    }
+    function rgb(level) {
+      var height = Math.min(Math.max(level, 0), 1), s = stops();
+      if (height <= bodyPosition) return mix(s.floor, s.body, height / bodyPosition);
+      return mix(s.body, s.peak, smoothstep(bodyPosition, peakPosition, height));
+    }
+    function tint(level) {
+      var height = Math.min(Math.max(level, 0), 1), colour = rgb(height);
+      return T(colour.red, colour.green, colour.blue, 0.30 + 0.70 * Math.min(1, height / 0.85));
+    }
+    return { bodyPosition: bodyPosition, peakPosition: peakPosition, stops: stops, rgb: rgb, tint: tint,
+             mix: mix, smoothstep: smoothstep };
+  })();
+
+  /* Dot/HUDEmergence.swift: the card poured out of the notch and back. */
+  var HUDEmergence = (function () {
+    function easeOut(x) { var c = Math.min(Math.max(x, 0), 1), i = 1 - c; return 1 - i * i * i; }
+    function easeInOut(x) {
+      var c = Math.min(Math.max(x, 0), 1);
+      if (c < 0.5) return 4 * c * c * c;
+      var i = 1 - c; return 1 - 4 * i * i * i;
+    }
+    function smoothstep(edge0, edge1, x) {
+      if (!(edge1 > edge0)) return x >= edge1 ? 1 : 0;
+      var t = Math.min(Math.max((x - edge0) / (edge1 - edge0), 0), 1);
+      return t * t * (3 - 2 * t);
+    }
+    function lerp(start, end, amount) {
+      var t = Math.min(Math.max(amount, 0), 1);
+      if (t === 0) return start;
+      if (t === 1) return end;
+      return start + (end - start) * t;
+    }
+    function progress(presence, reduceMotion) {
+      if (reduceMotion) return 1;
+      return isFinite(presence) ? presence : 1;
+    }
+    function steps(p) {
+      return { height: easeOut(p / 0.70), width: easeInOut((p - 0.12) / 0.78), drop: easeOut((p - 0.35) / 0.65) };
+    }
+    function controlPoint(start, waist, end) {
+      return { x: 2 * waist.x - (start.x + end.x) / 2, y: 2 * waist.y - (start.y + end.y) / 2 };
+    }
+    /* Rects are {x, y, w, h}; source and rest are {rect, cornerRadius}. */
+    function neck(source, rest, card, radius) {
+      var s = source.rect, sMaxY = s.y + s.h, sMidX = s.x + s.w / 2;
+      var gap = card.y - sMaxY, restGap = rest.rect.y - sMaxY;
+      if (!(gap > 0.5 && restGap > 0)) return null;
+      var waistWidth = 0.55 * s.w * (1 - smoothstep(0.45 * restGap, 0.85 * restGap, gap));
+      if (!(waistWidth >= 0.5)) return null;
+      var topLeftX = s.x + source.cornerRadius, topRightX = s.x + s.w - source.cornerRadius;
+      var bottomLeftX = Math.max(card.x + radius, s.x), bottomRightX = Math.min(card.x + card.w - radius, s.x + s.w);
+      if (!(topRightX - topLeftX > 0.5 && bottomRightX - bottomLeftX > 0.5)) return null;
+      var waistY = sMaxY + gap / 2;
+      var waistLeft = { x: sMidX - waistWidth / 2, y: waistY }, waistRight = { x: sMidX + waistWidth / 2, y: waistY };
+      var topLeft = { x: topLeftX, y: sMaxY }, topRight = { x: topRightX, y: sMaxY };
+      var bottomLeft = { x: bottomLeftX, y: card.y }, bottomRight = { x: bottomRightX, y: card.y };
+      return {
+        waistWidth: waistWidth, waistY: waistY,
+        topLeft: topLeft, topRight: topRight, bottomLeft: bottomLeft, bottomRight: bottomRight,
+        waistLeft: waistLeft, waistRight: waistRight,
+        leftControl: controlPoint(topLeft, waistLeft, bottomLeft),
+        rightControl: controlPoint(topRight, waistRight, bottomRight)
+      };
+    }
+    function mix(drop) { return smoothstep(0.70, 0.95, drop); }
+    function shape(p, source, rest) {
+      var step = steps(p), s = source.rect, r = rest.rect;
+      var height = lerp(s.h, r.h, step.height) + Math.min(3, 25 * Math.max(0, p - 1));
+      var width = lerp(s.w, r.w, step.width);
+      var centreX = lerp(s.x + s.w / 2, r.x + r.w / 2, step.width);
+      var top = lerp(s.y, r.y, step.drop);
+      var card = { x: centreX - width / 2, y: top, w: width, h: height };
+      var radius = Math.min(lerp(source.cornerRadius, rest.cornerRadius, step.width), Math.max(0, height) / 2, Math.max(0, width) / 2);
+      return { card: card, cornerRadius: radius, neck: neck(source, rest, card, radius), mix: mix(step.drop) };
+    }
+    function contentOpacity(content, p) {
+      if (!isFinite(content) || !isFinite(p)) return 0;
+      return Math.min(Math.max(content, 0), 1) * smoothstep(0.85, 1.0, p);
+    }
+    /* HUDEmergence.path: the rounded card plus the bridge, as SVG path data. */
+    function path(sh) {
+      var c = sh.card, r = sh.cornerRadius, x0 = c.x, y0 = c.y, x1 = c.x + c.w, y1 = c.y + c.h;
+      var d = 'M' + (x0 + r) + ' ' + y0 + 'H' + (x1 - r) + 'A' + r + ' ' + r + ' 0 0 1 ' + x1 + ' ' + (y0 + r) +
+        'V' + (y1 - r) + 'A' + r + ' ' + r + ' 0 0 1 ' + (x1 - r) + ' ' + y1 + 'H' + (x0 + r) +
+        'A' + r + ' ' + r + ' 0 0 1 ' + x0 + ' ' + (y1 - r) + 'V' + (y0 + r) + 'A' + r + ' ' + r + ' 0 0 1 ' + (x0 + r) + ' ' + y0 + 'Z';
+      var n = sh.neck;
+      if (!n) return d;
+      return d + 'M' + n.topRight.x + ' ' + n.topRight.y + 'Q' + n.rightControl.x + ' ' + n.rightControl.y + ' ' + n.bottomRight.x + ' ' + n.bottomRight.y +
+        'L' + n.bottomLeft.x + ' ' + n.bottomLeft.y + 'Q' + n.leftControl.x + ' ' + n.leftControl.y + ' ' + n.topLeft.x + ' ' + n.topLeft.y + 'Z';
+    }
+    return { progress: progress, steps: steps, shape: shape, mix: mix, contentOpacity: contentOpacity, path: path,
+             easeOut: easeOut, easeInOut: easeInOut, smoothstep: smoothstep, lerp: lerp };
+  })();
+
+  /* Dot/HUDWaveform.swift MatrixLattice and matrixDots. A ring entry is
+     {sample, bands: [5]}, oldest first, as AudioSpectrumFrame. */
+  var MatrixLattice = (function () {
+    var rows = 5, maximumPitch = 5, restRadiusShare = 0.26, radiusGain = 0.02;
+    var maximumRadiusShare = restRadiusShare + radiusGain, ticksPerPitch = 2;
+    var litOnset = 0.00, litRamp = 0.35, displayExponent = 1.60, specularOnset = 0.35;
+    var edgeReachShare = 0.5, edgeFadeShare = 1, sampleRate = 60;
+    function pitch(height) { return Math.min(maximumPitch, height / rows); }
+    function radius(p, energy) { return p * (restRadiusShare + radiusGain * Math.min(1, Math.max(0, energy))); }
+    function reveal(display) { return MeterRamp.smoothstep(litOnset, litOnset + litRamp, display); }
+    function top(height) { return (height - pitch(height) * rows) / 2; }
+    function centreY(row, height) { return top(height) + pitch(height) * (row + 0.5); }
+    function centre(column, row, height, width) {
+      var p = pitch(height);
+      return { x: width - p / 2 - column * p, y: centreY(row, height) };
+    }
+    function columnCount(size) {
+      var p = pitch(size.height), inset = p * maximumRadiusShare;
+      if (!(p > 0)) return 0;
+      var room = (size.width - p / 2 - inset) / p;
+      if (!(room >= 0)) return 0;
+      return Math.floor(room) + 1;
+    }
+    function columnLimit(size) { return columnCount(size) + 2; }
+    function offset(sample, ring) {
+      var low = 0, high = ring.length - 1, found = -1;
+      while (low <= high) {
+        var middle = Math.floor((low + high) / 2), stamp = ring[middle].sample;
+        if (stamp === null || stamp === undefined) return null;
+        if (stamp === sample) { found = middle; low = middle + 1; }
+        else if (stamp < sample) low = middle + 1;
+        else high = middle - 1;
+      }
+      if (found < 0) return null;
+      return ring.length - 1 - found;
+    }
+    function isWhole(c, r, size) {
+      return c.x - r >= 0 && c.x + r <= size.width && c.y - r >= 0 && c.y + r <= size.height;
+    }
+    function newestPairTick(clock, tick) {
+      var pairs = Math.floor(clock / ticksPerPitch) * ticksPerPitch;
+      return Math.min(pairs, tick - tick % ticksPerPitch);
+    }
+    function centreX(sampleTick, clock, p, width) {
+      var travelled = (clock - sampleTick) / ticksPerPitch;
+      return width - p / 2 - p * travelled;
+    }
+    function age(sampleTick, clock) { return Math.max(0, clock - sampleTick) / sampleRate; }
+    function edgeFade(cx, p, width) {
+      if (!(p > 0)) return 0;
+      var reach = p * edgeReachShare, distance = Math.min(cx - reach, width - reach - cx);
+      return MeterRamp.smoothstep(0, edgeFadeShare, distance / p);
+    }
+    return { rows: rows, ticksPerPitch: ticksPerPitch, maximumRadiusShare: maximumRadiusShare,
+             displayExponent: displayExponent, specularOnset: specularOnset,
+             pitch: pitch, radius: radius, reveal: reveal, top: top, centreY: centreY, centre: centre,
+             columnCount: columnCount, columnLimit: columnLimit, offset: offset, isWhole: isWhole,
+             newestPairTick: newestPairTick, centreX: centreX, age: age, edgeFade: edgeFade };
+  })();
+
+  function matrixBand(offset, row, ring) {
+    var back = Math.max(0, offset);
+    var index = ring.length - 1 - Math.min(ring.length - 1, back);
+    var now = ring[index].bands[row], before = ring[Math.max(0, index - 1)].bands[row];
+    return Math.max(now, (now + before) * 0.5);
+  }
+  function matrixDot(sampleTick, column, row, centre, p, energy, edgeFade, age) {
+    energy = Math.min(1, Math.max(0, energy));
+    var display = Math.pow(energy, MatrixLattice.displayExponent);
+    return { sampleTick: sampleTick, column: column, row: row, x: centre.x, y: centre.y,
+             radius: MatrixLattice.radius(p, energy), energy: energy, display: display,
+             reveal: MatrixLattice.reveal(display), edgeFade: edgeFade, age: age };
+  }
+  /* HUDWaveform.matrixDots(in:history:spectrumHistory:phase:time:reduceMotion:), spectrum path. */
+  function matrixDots(size, ring, phase, reduceMotion) {
+    var p = MatrixLattice.pitch(size.height), dots = [], column, row;
+    if (!(p > 0 && size.width > 0)) return dots;
+    if (reduceMotion) {
+      var count = MatrixLattice.columnCount(size);
+      for (column = 0; column < count; column++) {
+        for (row = 0; row < MatrixLattice.rows; row++) {
+          dots.push(matrixDot(-column * MatrixLattice.ticksPerPitch, column, row,
+            MatrixLattice.centre(column, row, size.height, size.width), p,
+            matrixBand(column * MatrixLattice.ticksPerPitch, row, ring), 1, 0));
+        }
+      }
+      return dots;
+    }
+    var tick = ring[ring.length - 1].sample;
+    var clock = tick + Math.min(Math.max(phase, 0), 1);
+    var newest = MatrixLattice.newestPairTick(clock, tick);
+    var reach = p * MatrixLattice.maximumRadiusShare;
+    var limit = MatrixLattice.columnLimit(size);
+    for (column = 0; column < limit; column++) {
+      var sample = newest - column * MatrixLattice.ticksPerPitch;
+      var x = MatrixLattice.centreX(sample, clock, p, size.width);
+      if (!(x - reach > 0)) continue;
+      var offset = MatrixLattice.offset(sample, ring);
+      if (offset === null) continue;
+      var fade = MatrixLattice.edgeFade(x, p, size.width);
+      for (row = 0; row < MatrixLattice.rows; row++) {
+        var c = { x: x, y: MatrixLattice.centreY(row, size.height) };
+        var energy = Math.min(1, Math.max(0, matrixBand(offset, row, ring)));
+        var radius = MatrixLattice.radius(p, energy);
+        if (!MatrixLattice.isWhole(c, radius, size)) continue;
+        dots.push(matrixDot(sample, column, row, c, p, energy, fade, MatrixLattice.age(sample, clock)));
+      }
+    }
+    return dots;
+  }
+
+  /* VisualizerCGRenderer.swift MatrixColorLUT (black, highlight): 33 display
+     buckets x 16 radial steps of premultiplied RGBA. */
+  var MatrixColorLUT = (function () {
+    var buckets = 32, radialSteps = 16, table = null;
+    function build() {
+      var floorTint = MeterRamp.rgb(0), stops = MeterRamp.stops(), flat = [];
+      for (var bucket = 0; bucket <= buckets; bucket++) {
+        var display = bucket / buckets;
+        var body = MeterRamp.rgb(display);
+        var rim = MeterRamp.mix(body, floorTint, 0.20);
+        var specularWeight = MeterRamp.smoothstep(MatrixLattice.specularOnset, 1, display);
+        var die = MeterRamp.mix(body, stops.specular, specularWeight);
+        var centerAlpha = 0.85 + 0.15 * display, midAlpha = 0.55 + 0.40 * display, rimAlpha = 0.92 + 0.08 * display;
+        for (var step = 0; step < radialSteps; step++) {
+          var t = step / (radialSteps - 1), red, green, blue, alpha, f;
+          if (t <= 0.22) {
+            red = die.red; green = die.green; blue = die.blue; alpha = centerAlpha;
+          } else if (t <= 0.45) {
+            f = (t - 0.22) / 0.23;
+            red = die.red + (body.red - die.red) * f;
+            green = die.green + (body.green - die.green) * f;
+            blue = die.blue + (body.blue - die.blue) * f;
+            alpha = centerAlpha + (midAlpha - centerAlpha) * f;
+          } else {
+            f = (t - 0.45) / 0.55;
+            red = body.red + (rim.red - body.red) * f;
+            green = body.green + (rim.green - body.green) * f;
+            blue = body.blue + (rim.blue - body.blue) * f;
+            alpha = midAlpha + (rimAlpha - midAlpha) * f;
+          }
+          var pR = red * alpha, pG = green * alpha, pB = blue * alpha, pA = alpha;
+          if (specularWeight > 0 && t <= 0.22) {
+            var oneMinusSpec = 1.0 - specularWeight;
+            pR = stops.specular.red * specularWeight + pR * oneMinusSpec;
+            pG = stops.specular.green * specularWeight + pG * oneMinusSpec;
+            pB = stops.specular.blue * specularWeight + pB * oneMinusSpec;
+            pA = specularWeight + pA * oneMinusSpec;
+          }
+          flat.push(pR, pG, pB, pA);
+        }
+      }
+      return flat;
+    }
+    return { buckets: buckets, radialSteps: radialSteps,
+             table: function () { return table || (table = build()); } };
+  })();
+
+  function byte(x) { var v = Math.trunc(x + 0.5); return v < 0 ? 0 : v > 255 ? 255 : v; }
+  /* VisualizerCGRenderer.drawMatrix into a premultiplied RGBA buffer whose row 0
+     is the top of the canvas. `out` is reused when its size matches. */
+  function drawMatrix(dots, size, scale, out) {
+    var p = MatrixLattice.pitch(size.height);
+    var width = Math.max(1, Math.ceil(size.width * scale)), height = Math.max(1, Math.ceil(size.height * scale));
+    if (!out || out.width !== width || out.height !== height) {
+      out = { width: width, height: height, data: new Uint8ClampedArray(width * height * 4) };
+    } else {
+      out.data.fill(0);
+    }
+    if (!(p > 0)) return out;
+    var ptr = out.data, stride = width * 4, lut = MatrixColorLUT.table();
+    var floorTint = MeterRamp.rgb(0), floorOpacity = MeterRamp.tint(0).opacity;
+    for (var i = 0; i < dots.length; i++) {
+      var dot = dots[i];
+      if (!(dot.edgeFade > 0)) continue;
+      var cx = dot.x * scale, cy = dot.y * scale, rPx = dot.radius * scale;
+      if (!(rPx > 0.05)) continue;
+      var outerR = rPx + 0.5, outerR2 = outerR * outerR, invR = 15.0 / Math.max(0.001, rPx);
+      var minX = Math.max(0, Math.floor(cx - outerR)), maxX = Math.min(width - 1, Math.ceil(cx + outerR));
+      var minY = Math.max(0, Math.floor(cy - outerR)), maxY = Math.min(height - 1, Math.ceil(cy + outerR));
+      if (!(minX <= maxX && minY <= maxY)) continue;
+      var fA = floorOpacity * dot.edgeFade, fR = floorTint.red * fA, fG = floorTint.green * fA, fB = floorTint.blue * fA;
+      var litAlpha = dot.reveal * dot.edgeFade, py, px, dx, dy, dy2, d2, rowOffset, offset, cov;
+      if (litAlpha > 0.002) {
+        var clampedDisplay = Math.min(1.0, Math.max(0.0, dot.display));
+        var bucket = Math.min(MatrixColorLUT.buckets, Math.max(0, Math.round(clampedDisplay * 32.0)));
+        var bucketBase = bucket * MatrixColorLUT.radialSteps;
+        for (py = minY; py <= maxY; py++) {
+          dy = py + 0.5 - cy; dy2 = dy * dy; rowOffset = py * stride;
+          for (px = minX; px <= maxX; px++) {
+            dx = px + 0.5 - cx; d2 = dx * dx + dy2;
+            if (!(d2 < outerR2)) continue;
+            var dist = Math.sqrt(d2);
+            cov = Math.min(1.0, Math.max(0.0, outerR - dist));
+            var s = (bucketBase + Math.min(15, Math.trunc(dist * invR))) * 4;
+            var sR = lut[s] * litAlpha, sG = lut[s + 1] * litAlpha, sB = lut[s + 2] * litAlpha, sA = lut[s + 3] * litAlpha;
+            var oneMinusSA = 1.0 - sA;
+            offset = rowOffset + px * 4;
+            ptr[offset] = byte((sR + fR * oneMinusSA) * cov * 255.0);
+            ptr[offset + 1] = byte((sG + fG * oneMinusSA) * cov * 255.0);
+            ptr[offset + 2] = byte((sB + fB * oneMinusSA) * cov * 255.0);
+            ptr[offset + 3] = byte((sA + fA * oneMinusSA) * cov * 255.0);
+          }
+        }
+      } else {
+        for (py = minY; py <= maxY; py++) {
+          dy = py + 0.5 - cy; dy2 = dy * dy; rowOffset = py * stride;
+          for (px = minX; px <= maxX; px++) {
+            dx = px + 0.5 - cx; d2 = dx * dx + dy2;
+            if (!(d2 < outerR2)) continue;
+            cov = Math.min(1.0, Math.max(0.0, outerR - Math.sqrt(d2)));
+            var scaleCov = cov * 255.0;
+            offset = rowOffset + px * 4;
+            ptr[offset] = byte(fR * scaleCov);
+            ptr[offset + 1] = byte(fG * scaleCov);
+            ptr[offset + 2] = byte(fB * scaleCov);
+            ptr[offset + 3] = byte(fA * scaleCov);
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  /* DotCore/RewriteDraftRamp.swift: arriving tokens come up from 0.62 to full ink. */
+  var RewriteDraftRamp = (function () {
+    var duration = 0.38, minimumOpacity = 0.62;
+    function progress(elapsed) {
+      if (!isFinite(elapsed)) return 1;
+      if (!(elapsed > 0)) return 0;
+      if (!(elapsed < duration)) return 1;
+      var t = 1 - elapsed / duration;
+      return 1 - t * t * t;
+    }
+    function opacity(elapsed) { return minimumOpacity + (1 - minimumOpacity) * progress(elapsed); }
+    function runs(chunks, length, time, reduceMotion) {
+      if (reduceMotion || !(length > 0) || !isFinite(time)) return [];
+      var out = [], previous = 0;
+      for (var i = 0; i < chunks.length; i++) {
+        var chunk = chunks[i], end = Math.min(chunk.count, length);
+        if (isFinite(chunk.time)) {
+          var elapsed = time - chunk.time;
+          if (elapsed < duration) {
+            var start = Math.min(previous, end);
+            if (end > start) out.push({ start: start, end: end, opacity: opacity(elapsed) });
+          }
+        }
+        previous = Math.max(previous, end);
+      }
+      return out;
+    }
+    return { duration: duration, minimumOpacity: minimumOpacity, progress: progress, opacity: opacity, runs: runs };
+  })();
+
+  /* DotCore/HUDRewriteActivity.swift: the arc that runs round a working chip. */
+  var HUDRewriteActivity = (function () {
+    var arcPeriod = 1.9, arcTrailDegrees = 120, reducedMotionTrailDegrees = 90, reducedMotionHeadDegrees = 45;
+    var endFadeDuration = 0.14;
+    function normalized(angle) { var turns = angle / 360; return (turns - Math.floor(turns)) * 360; }
+    function arcHeadAngle(time, reduceMotion) {
+      if (reduceMotion || !isFinite(time)) return reducedMotionHeadDegrees;
+      var turns = time / arcPeriod;
+      return (turns - Math.floor(turns)) * 360;
+    }
+    function arcTrail(reduceMotion) { return reduceMotion ? reducedMotionTrailDegrees : arcTrailDegrees; }
+    function capsuleRimPoint(angleDegrees, size) {
+      if (!(isFinite(size.width) && isFinite(size.height) && size.width > 0 && size.height > 0 && isFinite(angleDegrees))) return { x: 0, y: 0 };
+      var radius = Math.min(size.width, size.height) / 2, cx = size.width / 2, cy = size.height / 2;
+      var radians = angleDegrees * Math.PI / 180, dx = Math.sin(radians), dy = -Math.cos(radians);
+      var flatX = cx - radius, flatY = cy - radius, reach;
+      if (flatX > 0) {
+        if (Math.abs(dy) > 1e-9) {
+          reach = cy / Math.abs(dy);
+          var x = cx + reach * dx;
+          if (Math.abs(x - cx) <= flatX + 1e-9) return { x: x, y: dy < 0 ? 0 : size.height };
+        }
+        var capX = dx < 0 ? radius : size.width - radius;
+        return { x: capX + radius * dx, y: cy + radius * dy };
+      }
+      if (flatY > 0) {
+        if (Math.abs(dx) > 1e-9) {
+          reach = cx / Math.abs(dx);
+          var y = cy + reach * dy;
+          if (Math.abs(y - cy) <= flatY + 1e-9) return { x: dx < 0 ? 0 : size.width, y: y };
+        }
+        var capY = dy < 0 ? radius : size.height - radius;
+        return { x: cx + radius * dx, y: capY + radius * dy };
+      }
+      return { x: cx + radius * dx, y: cy + radius * dy };
+    }
+    function arcStops(head, trail) {
+      var reach = Math.min(Math.max(isFinite(trail) ? trail : 0, 0), 360);
+      if (!(reach > 0) || !isFinite(head)) return [{ location: 0, opacity: 0 }, { location: 1, opacity: 0 }];
+      var headAngle = normalized(head - 90), tailAngle = normalized(headAngle - reach);
+      function opacity(angle) {
+        var behind = normalized(headAngle - angle);
+        if (!(behind <= reach)) return 0;
+        return 1 - behind / reach;
+      }
+      var points = [[0, opacity(0)], [tailAngle, 0], [headAngle, 1], [Math.min(headAngle + 0.001, 360), 0], [360, opacity(360)]];
+      points.sort(function (a, b) { return a[0] - b[0]; });
+      var stops = [];
+      for (var i = 0; i < points.length; i++) {
+        var location = points[i][0] / 360, last = stops[stops.length - 1];
+        if (last && location - last.location < 1e-6) continue;
+        stops.push({ location: location, opacity: points[i][1] });
+      }
+      if (stops[0].location !== 0) stops.unshift({ location: 0, opacity: 0 });
+      if (stops[stops.length - 1].location !== 1) stops.push({ location: 1, opacity: 0 });
+      return stops;
+    }
+    function arcFade(isRunning, endedAt, time, reduceMotion) {
+      if (isRunning) return 1;
+      if (reduceMotion || endedAt === null || !isFinite(endedAt) || !isFinite(time)) return 0;
+      return Math.min(Math.max(1 - (time - endedAt) / endFadeDuration, 0), 1);
+    }
+    return { arcPeriod: arcPeriod, endFadeDuration: endFadeDuration, arcHeadAngle: arcHeadAngle, arcTrail: arcTrail,
+             capsuleRimPoint: capsuleRimPoint, arcStops: arcStops, arcFade: arcFade };
+  })();
+
+  /* DotCore/HUDRewriteLayout.swift and HUDState: the card's height. */
+  var HUDRewriteLayout = {
+    chipGap: 6, chipOverflowWidth: 26, chipOverflowSlotWidth: 20, versionArrowWidth: 24, chipHPadding: 10,
+    extraHeight: function (showsChips, showsActions, noteLines) {
+      var height = 0;
+      if (noteLines > 0) height += 6 + noteLines * 15;
+      if (showsActions || showsChips) {
+        height += noteLines > 0 ? 8 : 12;
+        height += 24;
+      }
+      return height > 0 ? height + 13 : 0;
+    }
+  };
+  /* HUDState transcript body: whole 22 pt lines of the measured text plus the vertical padding. */
+  function transcriptContentHeight(measuredTextHeight) {
+    var lines = Math.ceil(measuredTextHeight / 22);
+    return Math.min(Math.max(lines * 22 + 13 * 2, 20), 180);
+  }
+
+  /* LiveVisualizerView: the recording dot, from the meter's level and the 1.1 s pulse. */
+  var LiveDot = {
+    coreLevel: function (presence) { return 0.42 + 0.58 * presence; },
+    coreScale: function (presence) { return 1 + 0.26 * presence; },
+    glowDiameter: function (presence) { return 8 * (1 + 0.26 * presence) + (5 + 9 * presence); },
+    glowAlpha: function (presence) { return 0.30 + 0.55 * presence; },
+    pulseScale: function (pulse, presence) { return 1 + pulse * (1.15 + 0.45 * presence); },
+    pulseAlpha: function (pulse, presence) { return (0.42 + 0.30 * presence) * (1 - pulse); }
+  };
+  /* app-motion:end */
+
+  /* One clock drives the demonstration: render(t) is a pure function of t, so
+     playing, pausing, replaying and scrubbing are the same call. Every number
+     the HUD draws comes from the app's own code (the block above) and from a
+     real take exported by the app: the voice meter and spectrum at 60 Hz, the
+     live text's words, the transcript and the streamed rewrite with its timings.
+     The live text's timing and the stop are paced for the page (below). */
+  var VOICE = { rate: 60, duration: 12.418, ticks: 745,
+    envelope: '0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,23,36,289,504,627,698,738,760,773,769,765,743,705,671,640,624,622,694,736,760,775,781,786,790,788,787,784,780,776,772,767,759,740,723,681,627,577,530,488,449,413,380,350,322,296,272,251,315,420,505,553,580,587,664,720,751,767,779,782,781,780,773,759,756,764,769,769,752,721,693,675,664,691,743,772,786,792,788,784,766,733,712,692,675,675,727,757,775,786,796,801,806,808,811,814,818,819,819,818,816,814,813,810,808,808,808,808,804,796,795,794,794,793,791,784,777,767,754,755,756,769,775,775,775,774,777,777,782,782,782,788,799,798,798,797,798,795,788,781,774,768,762,757,751,745,769,779,785,785,786,786,787,787,786,785,783,781,771,753,721,690,662,638,624,689,726,755,770,779,783,785,784,784,784,783,777,760,761,776,785,785,787,791,793,801,806,806,805,803,801,799,797,795,793,791,787,785,784,779,776,769,760,752,736,714,673,636,585,538,495,456,419,386,355,327,300,276,254,234,215,198,320,413,571,668,723,753,767,783,792,799,799,797,797,797,801,800,804,806,806,809,815,815,815,814,812,810,809,807,806,801,788,777,770,787,796,799,801,798,787,763,741,725,724,750,769,779,783,783,782,781,780,772,745,717,691,673,659,705,731,761,776,784,790,793,790,779,764,767,769,779,784,788,790,796,797,792,776,761,762,775,774,773,762,739,706,680,656,640,694,738,764,773,782,784,784,784,783,779,771,764,758,751,725,667,614,605,661,716,744,761,770,772,776,779,782,788,798,796,794,785,787,787,786,789,788,787,774,762,731,674,620,618,616,626,681,730,758,775,792,802,801,801,800,800,799,798,796,795,793,791,790,788,786,783,782,779,777,774,772,770,762,743,719,678,642,590,543,500,460,423,389,358,329,303,279,257,236,217,200,184,169,156,143,132,121,111,103,94,87,80,73,68,62,57,53,48,45,41,38,35,32,29,27,25,23,21,19,18,16,15,14,13,12,11,10,9,8,8,7,7,6,6,5,5,4,4,4,3,3,3,3,2,2,2,2,2,2,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0',
+    bands: [
+      '0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,82,238,338,458,535,529,476,429,387,349,314,283,255,230,212,297,350,421,441,432,423,403,393,376,339,305,278,251,226,204,183,165,149,134,121,109,98,88,80,72,65,58,53,47,372,586,727,815,872,882,795,716,645,581,524,472,425,383,345,311,280,253,228,205,185,167,150,135,133,120,108,97,88,79,71,64,58,52,114,129,135,121,109,99,89,80,72,65,59,53,48,43,39,35,31,28,25,56,73,66,59,53,48,43,39,35,32,28,26,23,21,333,537,695,753,679,611,551,496,447,403,363,327,295,266,239,216,194,175,158,142,128,115,104,94,84,396,602,738,826,843,797,718,647,583,525,473,427,384,346,312,281,253,228,206,185,167,151,136,122,110,99,89,81,73,65,59,53,48,43,39,35,32,28,26,23,21,19,17,15,14,12,11,10,9,8,7,50,79,75,70,63,57,51,46,42,37,34,30,27,25,22,20,18,16,15,13,12,11,10,9,8,7,6,6,5,5,4,4,3,3,70,111,230,207,187,168,151,137,123,111,100,90,81,73,66,59,53,48,43,39,194,347,466,541,546,524,472,425,383,345,370,403,390,376,339,305,275,248,357,351,316,310,302,294,280,253,228,205,185,166,382,521,619,649,585,527,475,432,390,351,316,285,257,231,213,195,225,214,192,173,156,141,127,114,103,93,160,144,130,117,106,389,597,733,824,743,712,684,657,641,624,601,580,531,652,771,849,899,903,814,733,661,595,537,484,436,393,354,319,287,259,233,210,189,171,154,139,125,112,101,91,82,74,67,60,54,49,44,216,327,491,443,399,359,324,292,263,237,214,192,173,156,141,127,114,103,93,84,75,68,61,55,50,45,40,36,33,30,27,24,22,19,18,16,14,13,12,10,9,8,8,7,6,6,5,5,4,4,3,3,3,2,2,2,2,2,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0',
+      '0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,213,481,658,773,851,902,917,877,840,757,682,615,554,499,470,603,713,784,823,846,860,868,864,865,865,851,838,825,796,717,647,583,525,473,426,384,346,312,281,253,228,206,185,167,150,136,235,403,510,578,585,668,774,843,892,929,927,895,866,781,703,657,678,689,685,617,556,501,452,422,413,549,636,680,715,664,616,555,500,451,406,366,330,467,610,703,771,799,805,815,819,818,808,799,785,772,760,808,868,906,911,901,869,834,802,723,651,684,704,739,753,719,687,658,654,627,603,580,648,732,762,761,760,758,753,741,712,684,641,614,576,541,525,554,503,453,408,505,594,649,684,684,668,644,642,640,656,691,688,685,679,671,653,603,556,501,452,407,367,331,298,268,319,349,490,594,672,700,715,708,700,665,633,570,514,469,487,495,492,496,466,439,406,378,360,398,420,458,512,559,566,568,560,539,532,524,486,446,402,362,326,294,265,239,215,194,175,157,142,128,115,104,93,84,76,68,62,56,50,45,41,61,239,353,480,462,428,396,365,329,296,288,280,282,278,278,277,255,237,230,230,229,319,400,449,479,483,474,428,385,347,313,328,328,319,309,279,251,226,204,184,166,171,284,355,403,417,403,389,350,316,284,256,231,208,188,169,152,239,296,343,343,342,308,277,250,236,222,292,322,292,265,250,225,203,183,165,154,269,243,219,197,178,160,144,130,117,169,371,502,577,642,670,666,662,631,569,567,596,612,598,539,486,438,394,365,405,480,526,579,592,587,582,570,526,493,444,400,360,390,445,479,570,626,605,545,491,442,399,359,324,292,307,277,327,358,336,322,311,357,385,493,605,663,700,695,679,659,638,618,594,577,560,545,522,497,472,441,411,371,334,301,271,244,220,198,179,161,145,131,118,106,96,86,78,70,63,57,51,46,42,37,34,30,27,25,22,20,18,16,15,13,12,11,10,9,8,7,6,6,5,5,4,4,3,3,3,2,2,2,2,2,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0',
+      '0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,238,498,669,781,855,905,928,895,864,779,702,632,570,513,464,624,740,816,860,886,908,922,917,914,907,885,864,843,807,727,655,590,532,479,432,389,351,316,285,257,231,208,188,169,152,137,130,239,306,347,341,517,675,779,845,898,909,895,881,794,715,686,732,760,763,687,619,558,503,453,453,621,730,795,837,805,775,698,629,567,511,460,429,589,716,798,855,887,905,922,931,936,934,932,927,922,911,912,929,939,935,925,914,900,887,827,746,761,769,787,792,769,714,663,629,569,557,545,622,694,719,718,717,718,714,710,693,678,661,656,640,625,613,638,601,542,488,481,491,494,493,484,458,503,553,583,599,635,639,639,637,631,613,574,539,485,437,394,355,320,288,260,344,397,514,595,655,673,683,675,669,646,623,562,506,477,517,542,536,533,517,501,492,485,477,475,473,473,488,503,499,494,481,456,444,432,390,351,317,285,257,232,209,188,169,153,138,124,112,101,91,82,74,66,60,54,49,44,39,36,32,142,303,406,500,492,485,477,467,439,409,406,401,413,408,414,415,403,395,405,404,403,424,448,461,467,465,462,416,375,338,304,359,385,382,378,341,307,277,249,225,203,228,309,359,384,388,377,365,329,297,267,241,217,196,176,166,155,258,312,356,373,381,344,310,279,268,257,307,323,311,299,298,287,259,233,210,195,283,255,230,207,187,168,151,136,123,173,340,449,501,552,571,567,562,537,484,448,429,411,371,334,301,271,245,220,306,379,424,467,469,466,462,456,440,435,392,353,318,367,406,429,495,531,508,457,412,371,335,302,272,245,221,199,292,350,347,377,401,423,435,485,550,576,590,582,565,545,522,501,477,458,440,422,398,371,344,318,294,265,239,215,194,175,158,142,128,115,104,94,84,76,68,62,56,50,45,41,37,33,30,27,24,22,20,18,16,14,13,12,10,9,9,8,7,6,6,5,5,4,4,3,3,3,2,2,2,2,2,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0',
+      '0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,269,518,682,789,859,906,937,908,882,795,716,645,582,524,472,650,769,847,894,922,948,965,960,954,942,912,884,855,811,731,658,593,535,482,434,391,352,318,286,258,232,209,189,170,153,138,124,112,101,91,82,379,591,729,813,873,898,895,891,825,744,722,775,809,818,737,664,599,539,486,491,665,778,848,892,868,846,763,687,619,558,503,474,644,765,843,894,928,952,969,978,984,985,985,982,980,970,962,953,945,933,921,919,914,910,866,797,802,804,809,809,793,715,644,580,523,542,551,640,694,712,715,716,730,728,737,733,728,727,753,749,745,737,760,734,661,596,537,484,436,393,354,319,503,617,690,707,739,761,773,783,777,762,739,718,647,583,525,473,426,384,346,490,583,680,740,778,793,801,795,794,785,776,707,637,627,690,729,725,722,717,712,726,737,734,725,716,703,689,673,654,636,612,578,556,536,490,452,408,367,331,298,269,242,218,197,177,160,144,130,117,105,95,85,77,69,63,56,51,46,41,257,435,549,621,638,672,692,696,684,669,672,671,689,685,696,701,694,692,711,710,709,702,695,689,683,676,674,621,560,504,454,541,591,603,607,566,510,459,414,373,336,400,466,506,516,516,510,504,484,436,393,354,319,287,259,311,342,458,515,561,591,607,573,517,465,461,456,495,507,507,505,527,523,472,425,383,375,457,434,413,372,335,302,272,245,221,293,431,520,554,591,603,601,598,582,525,473,426,384,346,312,281,253,228,220,364,441,488,517,514,513,512,520,542,586,555,526,474,519,531,536,555,555,533,480,433,390,351,317,285,257,232,242,375,461,497,560,603,607,608,604,600,593,586,574,559,541,521,501,481,462,445,428,404,380,354,338,323,291,262,237,213,192,173,156,140,127,114,103,93,83,75,68,61,55,50,45,40,36,33,29,27,24,22,19,17,16,14,13,12,10,9,8,8,7,6,6,5,5,4,4,3,3,3,2,2,2,2,2,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0',
+      '0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,341,565,700,788,836,860,873,849,827,746,672,605,545,491,443,633,753,832,884,913,935,949,941,931,914,886,861,827,793,744,671,604,545,491,442,398,359,323,291,263,237,213,192,173,156,141,127,114,103,93,84,358,563,697,767,808,839,865,881,850,766,762,812,843,850,766,690,622,560,505,572,718,813,868,891,873,856,771,695,626,564,508,480,646,744,807,850,896,923,945,958,972,981,988,987,986,978,960,932,905,878,862,872,885,891,861,799,787,776,761,749,731,660,596,537,484,500,508,549,535,516,504,492,498,498,530,559,575,631,693,705,710,697,690,670,604,544,490,442,398,359,323,291,438,492,524,510,502,499,496,490,483,471,460,449,404,364,328,296,267,240,216,334,409,453,449,442,430,418,405,417,435,444,400,360,379,453,500,500,511,564,596,653,692,689,665,643,607,557,511,472,436,398,359,329,301,271,244,220,198,179,161,145,131,118,106,96,86,78,70,63,57,51,46,42,37,34,30,27,25,22,212,339,419,414,454,544,601,647,657,648,641,633,632,626,635,639,641,663,695,691,687,657,616,574,534,496,471,425,383,345,311,404,460,490,508,481,433,391,352,317,286,351,360,362,357,348,337,327,323,291,262,236,213,192,173,246,292,393,429,456,459,459,434,391,352,356,355,390,415,456,480,518,535,485,437,394,377,378,363,349,314,283,255,230,207,187,231,295,334,327,326,318,309,301,290,261,236,212,191,172,155,140,126,114,108,242,274,292,288,281,305,317,343,411,500,490,479,432,427,404,382,359,326,298,268,242,218,196,177,159,144,129,155,285,368,446,536,588,582,575,545,500,456,415,378,354,330,303,277,249,225,202,182,164,148,133,120,108,98,88,79,71,64,58,52,47,42,38,34,31,28,25,23,20,18,17,15,13,12,11,10,9,8,7,7,6,5,5,4,4,3,3,3,3,2,2,2,2,2,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0'
+    ] };
+  function thousandths(text) { return text.split(',').map(function (v) { return Number(v) / 1000; }); }
+  var ENVELOPE = thousandths(VOICE.envelope), BANDS = VOICE.bands.map(thousandths), LAST_TICK = VOICE.ticks - 1;
+
+  /* The take is cut 0.9 s after the last word; what follows in the recording is silence. */
+  var T_PRESS = 1.6, TAKE = 8.4, T_STOP = T_PRESS + TAKE;
+  /* Scripted on the recorded stop: the full live text is on screen, so the stop reuses it
+     with that run's calibration scan and reuse decision, then Paste's 15 ms between
+     Command-V down and up. In the recorded run the full partial arrived at 9.9 s, after
+     this shortened take ends. */
+  var T_PASTE = T_STOP + 0.061495065689086914 + 0.0002789497375488281 + 0.015;
+  var T_CLICK = T_PASTE + 3.96;
+  /* The live partials of the take, each replacing the last, keyed by the end of the audio
+     each one covers. The recorded run received them 2.5 to 3.1 s after that; the page shows
+     each one live poll (0.35 s) after its last word so the text keeps pace with the voice. */
+  var LIVE_LAG = 0.35;
+  var LIVE = [[1.632 + LIVE_LAG, 'Hey Priya, so the.'],
+    [4.16 + LIVE_LAG, 'Hey Priya, so the Q3 numbers are in the shared folder now.'],
+    [7.365375 + LIVE_LAG, 'Hey Priya, so the Q3 numbers are in the shared folder now. Can we maybe go through them before stand up tomorrow?']];
+  var T_LIVE = T_PRESS + LIVE[0][0];
+  var TRANSCRIPT = 'Hey Priya, so the Q3 numbers are in the shared folder now. Can we maybe go through them before stand up tomorrow?';
+  var DELTAS = [[2.5232789516448975, 'Priya,'],
+    [2.5500999689102173, ' the Q3 numbers are in'],
+    [2.7228089570999146, ' the shared folder. Can we'],
+    [2.722872018814087, ' review them before standup tomorrow'],
+    [2.722890019416809, '?']];
+  var REWRITE = DELTAS.map(function (d) { return d[1]; }).join('');
+  var CHUNKS = [], count = 0;
+  DELTAS.forEach(function (d) { count += d[1].length; CHUNKS.push({ count: count, time: T_CLICK + d[0] }); });
+  var T_FIRST = CHUNKS[0].time, T_DONE = CHUNKS[CHUNKS.length - 1].time;
+  /* The pointer leaves the chip once the new version has landed; the rest follows from there. */
+  var T_SETTLED = T_DONE + 0.07, T_APPLY = T_SETTLED + 1.2, T_CLOSE = T_SETTLED + 3.0;
+  var STYLES = ['Agent prompt', 'Concise', 'Professional', 'Casual', 'Gen Z'], PRO = 2;
+  /* Placement on the 1200 x 720 stage: the card hangs 71 pt below the screen
+     top under a 179 x 32 notch, centred, as HUDPlacement puts it. */
+  var CX = 600, TOP = 71, NOTCH = { x: 510.5, y: 0, w: 179, h: 32, r: 8 };
+  var CONFIRM_FOR = 1.35, PULSE_FOR = 0.38;
+  /* The tooltip's 9.5 pt symbol and the width its image takes in the pill. */
+  var TIP_ICON = { 'Paste the version at the cursor': { href: '#g-paste', w: 12.16 },
+                   'Pasted': { href: '#g-check', w: 10.97 }, 'Dismiss': { href: '#g-x', w: 9.93 } };
+  var expo = timingCurve(0.23, 1, 0.32, 1), easeOutC = timingCurve(0, 0, 0.58, 1);
+
+  var frame = $('frame'), stage = $('stage');
+  if (!frame || !stage) return;
+  var keys = $('keys'), capEls = keys.querySelectorAll('.key'), win = $('win');
+  var el = {};
+  ['shade', 'pour', 'pour-black', 'pour-surf', 'pour-edge', 'surf', 'edge', 'card', 'm-rec', 'm-work', 'm-done', 'rec-row',
+   'glow', 'pring', 'core', 'rec-lbl', 'rclock', 'slot', 'matrix', 'live', 'live-text', 'wdot', 'spin-arc', 'badge', 'hring',
+   'hring-arc', 'title', 'b-stopr', 'b-copy', 'b-paste', 'paste-pulse', 'paste-ico', 'paste-ok', 'b-close',
+   'body-a', 'body-b', 'prev', 'chip-orig', 'view', 'lane', 'more', 'next', 'rerun', 'tip', 'tip-ico', 'tip-text',
+   'ptr', 'ptr-arrow', 'ptr-beam', 'typed', 'caret'].forEach(function (id) { el[id] = $(id); });
+  var surfStops = el.surf.querySelectorAll('stop'), mctx = el.matrix.getContext('2d');
+  el.lane.innerHTML = STYLES.map(function (s) {
+    return '<span class="chip"><i class="atrack" style="display:none"></i><i class="arc" style="display:none"></i><i class="glow" style="display:none"></i><span>' + s + '</span></span>';
+  }).join('');
+  var chipEls = el.lane.querySelectorAll('.chip'), pro = chipEls[PRO];
+  var proTrack = pro.querySelector('.atrack'), proArc = pro.querySelector('.arc'), proGlow = pro.querySelector('.glow');
+  el['live-text'].textContent = LIVE[0][1];
+  $('dclock').textContent = '0:' + String(Math.floor(TAKE)).padStart(2, '0');
 
   function clamp(x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
   function seg(t, a, b) { return clamp((t - a) / (b - a)); }
   function out(x) { return 1 - Math.pow(1 - x, 4); }
+  function inOut(x) { return x * x * (3 - 2 * x); }
   function mix(a, b, x) { return a + (b - a) * x; }
-  /* SwiftUI's spring(response:dampingFraction:) as a step response. */
-  function spring(tau, response, damping) {
-    if (tau <= 0) return 0;
-    var w = 2 * Math.PI / response, wd = w * Math.sqrt(1 - damping * damping);
-    return 1 - Math.exp(-damping * w * tau) * (Math.cos(wd * tau) + (damping * w / wd) * Math.sin(wd * tau));
+  function easeInOut(x) { return HUDEmergence.easeInOut(x); }
+  /* A boolean that eases in from `a` and back out from `b`, as a SwiftUI
+     animation on a state change does; under reduced motion it switches. */
+  function held(t, a, b, d, curve) {
+    if (t < a) return 0;
+    if (reduce) return t < b ? 1 : 0;
+    var up = curve(clamp((t - a) / d));
+    return t < b ? up : curve(clamp((b - a) / d)) * (1 - curve(clamp((t - b) / d)));
   }
+  var css = new WeakMap();
+  function set(node, prop, value) {
+    var cache = css.get(node);
+    if (!cache) { cache = {}; css.set(node, cache); }
+    if (cache[prop] === value) return;
+    cache[prop] = value;
+    if (prop === 'text') node.textContent = value;
+    else if (prop === 'html') node.innerHTML = value;
+    else if (prop.charAt(0) === '@') node.setAttribute(prop.slice(1), value);
+    else node.style[prop] = value;
+  }
+  function rgba(c, alpha) {
+    return 'rgba(' + Math.round(c.red * 255) + ',' + Math.round(c.green * 255) + ',' + Math.round(c.blue * 255) + ',' + (+alpha.toFixed(4)) + ')';
+  }
+  function px(v) { return (+v.toFixed(3)) + 'px'; }
 
-  var liveWords = [];
-  live.innerHTML = CHUNKS.map(function (c, ci) {
-    return c[1].split(' ').map(function (w, wi) { liveWords.push([c[0] + wi * 0.06]); return '<span class="w">' + w + '</span>'; }).join(' ');
-  }).join(' ');
-  var liveEls = live.querySelectorAll('.w');
-  tbody.textContent = SENTENCE;
-  typed.textContent = SENTENCE;
-
-  /* A speech-like envelope: syllables inside words inside phrases, with the
-     pauses where the chunks commit. The bars span the whole range. */
-  var BARS = 16, WW = 120, WH = 26;
-  function envelope(t) {
-    var on = seg(t, ON + 0.15, ON + 0.45) * (1 - seg(t, STOP - 0.15, STOP));
-    var pause = 1 - 0.85 * (Math.exp(-Math.pow((t - 2.9) / 0.16, 2)) + Math.exp(-Math.pow((t - 4.8) / 0.16, 2)) + Math.exp(-Math.pow((t - 6.2) / 0.14, 2)));
-    var syll = Math.abs(Math.sin(t * 7.9) * (0.6 + 0.4 * Math.sin(t * 3.3 + 0.7)));
-    var phrase = 0.55 + 0.45 * Math.sin(t * 1.3 + 0.4);
-    return on * pause * clamp(0.22 + 0.78 * syll * phrase);
+  /* The springs that move the card, simulated from t = 0 with every event
+     applied at its time. Snapshots every 50 ms make any t cheap to reach;
+     the same t always takes the same steps, so render(t) stays pure. */
+  function initial() {
+    return { emerge: new Spring(0, 0, 0.65, 0.12), content: new Spring(0, 0, 0.34, 0.10),
+             fade: new HUDCrossfade(0, 0.15), w: new Spring(316, 316, 0.34, 0.14), h: new Spring(54, 54, 0.34, 0.14),
+             confirm: new Spring(0, 0, 0.24, 0.28) };
   }
-  /* The app's MeterRamp: deep amber at the floor, #F5B944 at speech, warm at a peak. */
-  var STOPS = [[0, [201, 139, 42]], [0.6, [245, 185, 68]], [1, [255, 218, 139]]];
-  function ramp(x) {
-    var i = x < STOPS[1][0] ? 0 : 1, a = STOPS[i], b = STOPS[i + 1], k = clamp((x - a[0]) / (b[0] - a[0]));
-    return 'rgb(' + a[1].map(function (c, j) { return Math.round(mix(c, b[1][j], k)); }).join(',') + ')';
+  function copyState(s) {
+    return { emerge: s.emerge.copy(), content: s.content.copy(), fade: s.fade.copy(), w: s.w.copy(), h: s.h.copy(), confirm: s.confirm.copy() };
   }
-  function drawWave(t) {
-    ctx.clearRect(0, 0, WW, WH);
-    var pitch = WW / BARS, bw = 3;
-    for (var i = 0; i < BARS; i++) {
-      var age = (BARS - 1 - i) * 0.033;
-      var lv = envelope(t - age) * (0.74 + 0.26 * Math.abs(Math.sin(i * 1.7 + t * 2.3)));
-      var bh = Math.max(3, lv * WH);
-      ctx.fillStyle = ramp(lv);
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(i * pitch + (pitch - bw) / 2, (WH - bh) / 2, bw, bh, 1.5);
-      else ctx.rect(i * pitch + (pitch - bw) / 2, (WH - bh) / 2, bw, bh);
-      ctx.fill();
+  function advance(s, dt) { s.emerge.advance(dt); s.content.advance(dt); s.fade.advance(dt); s.w.advance(dt); s.h.advance(dt); s.confirm.advance(dt); }
+  function resize(s, w, h) { s.w.to(w); s.h.to(h); }
+  function remount(s) { s.content.snap(0); s.content.to(1, 0.34, 0.10); }
+  var EVENTS = [
+    [T_PRESS, function (s) { s.emerge.to(1, 0.65, 0.12); s.content.to(1, 0.34, 0.10); s.fade.to(1); }],
+    [T_LIVE, function (s) { resize(s, 520, 91); }],
+    [T_STOP, function (s) { remount(s); resize(s, 316, 54); }],
+    [T_PASTE, function (s) { remount(s); resize(s, 560, 44 + 1 + transcriptContentHeight(46.03018493652344) + HUDRewriteLayout.extraHeight(true, false, 0)); }],
+    [T_APPLY, function (s) { s.confirm.to(1); }],
+    [T_APPLY + CONFIRM_FOR, function (s) { s.confirm.to(0); }],
+    [T_CLOSE, function (s) { if (reduce) s.content.snap(0); else s.content.to(0, 0.12, 0); s.fade.to(0); }]
+  ];
+  function simulate(s, from, to) {
+    var now = from;
+    for (var i = 0; i < EVENTS.length; i++) {
+      var at = EVENTS[i][0];
+      if (at > from && at <= to) { advance(s, at - now); EVENTS[i][1](s); now = at; }
     }
-    return envelope(t);
+    advance(s, to - now);
+    return s;
+  }
+  /* Departure, frame by frame as the app's display link sees it: the shape
+     returns once the content is under 0.05 or 0.12 s have passed, and the
+     panel closes when the shape is under 0.001 or a second has passed. */
+  var probe = simulate(initial(), 0, T_CLOSE), T_SHAPE = T_CLOSE, T_GONE = T_CLOSE;
+  if (reduce) {
+    T_SHAPE = Infinity;
+    while (probe.fade.value > 0.001 && T_GONE < T_CLOSE + 1) { probe.fade.advance(1 / 60); T_GONE += 1 / 60; }
+  } else {
+    while (!(probe.content.value < 0.05 || T_SHAPE - T_CLOSE >= 0.12)) { probe.content.advance(1 / 60); T_SHAPE += 1 / 60; }
+    probe = simulate(initial(), 0, T_SHAPE);
+    probe.emerge.to(0, 0.45, 0);
+    T_GONE = T_SHAPE;
+    while (!(probe.emerge.value <= 0.001 || T_GONE - T_CLOSE >= 1)) { probe.emerge.advance(1 / 60); T_GONE += 1 / 60; }
+    EVENTS.push([T_SHAPE, function (s) { s.emerge.to(0, 0.45, 0); }]);
+  }
+  EVENTS.sort(function (a, b) { return a[0] - b[0]; });
+  var LENGTH = T_GONE + 1.44;
+  var BEATS = [['Press', 0], ['Speak', T_PRESS], ['Stop', T_STOP - T_PRESS], ['Pasted', T_PASTE, T_PASTE + 0.72], ['Rewrite', T_PASTE + 1.56], ['Paste', T_SETTLED + 0.6], ['Done', T_SETTLED + 2.52]];
+  var SNAP = 0.05, snaps = [initial()];
+  for (var k = 1; k * SNAP <= LENGTH + SNAP; k++) snaps.push(simulate(copyState(snaps[k - 1]), (k - 1) * SNAP, k * SNAP));
+  function stateAt(t) {
+    var k = Math.max(0, Math.min(snaps.length - 1, Math.floor(t / SNAP)));
+    return simulate(copyState(snaps[k]), k * SNAP, t);
   }
 
+  /* Text widths, read from the page once Satoshi has loaded. */
+  var M = { chips: [93, 63, 84, 56, 52], orig: 62, tips: {}, mail: null };
+  /* The app's text frames for REC and the clock (whole points, from AppKit's metrics). */
+  var REC_W = 27, CLOCK_W = 26;
+  var stageScale = 1, matrixScale = 2;
+  function textWidth(className, text, style) {
+    var span = document.createElement('span');
+    span.className = className; span.textContent = text;
+    span.style.cssText = 'position:absolute;left:0;top:0;visibility:hidden;white-space:nowrap;' + (style || '');
+    el.card.parentNode.appendChild(span);
+    var w = span.getBoundingClientRect().width / stageScale;
+    span.parentNode.removeChild(span);
+    return w;
+  }
+  function measureMail() {
+    var node = el.typed, saved = node.innerHTML;
+    node.textContent = TRANSCRIPT;
+    var text = node.firstChild, range = document.createRange(), base = win.getBoundingClientRect();
+    var chars = [];
+    for (var i = 0; i < TRANSCRIPT.length; i++) {
+      range.setStart(text, i); range.setEnd(text, i + 1);
+      var r = range.getClientRects()[0];
+      if (!r) { chars.push(chars[i - 1]); continue; }
+      chars.push({ x: (r.left - base.left) / stageScale + win.offsetLeft, y: (r.top - base.top) / stageScale + win.offsetTop,
+                   w: r.width / stageScale, h: r.height / stageScale });
+    }
+    node.innerHTML = saved;
+    var lines = [];
+    chars.forEach(function (c, i) {
+      var line = lines[lines.length - 1];
+      if (!line || Math.abs(line.y - c.y) > 2) lines.push(line = { y: c.y, h: c.h, first: i, last: i });
+      line.last = i;
+    });
+    M.mail = { chars: chars, lines: lines };
+  }
+  function measure() {
+    /* Client rects are read through the frame's scroll tilt, so measure it flat. */
+    var tilted = frame.style.transform;
+    frame.style.transform = 'none';
+    try { measureFlat(); } finally { frame.style.transform = tilted; }
+  }
+  function measureFlat() {
+    /* SwiftUI rounds a label up to the device pixel, half a point on the app's 2x screens. */
+    M.orig = Math.ceil(2 * textWidth('chip', 'Original', 'padding:0')) / 2 + 2 * HUDRewriteLayout.chipHPadding;
+    M.chips = STYLES.map(function (s) { return Math.ceil(2 * textWidth('chip', s, 'padding:0')) / 2 + 2 * HUDRewriteLayout.chipHPadding; });
+    M.tips = {};
+    ['Paste the version at the cursor', 'Pasted', 'Dismiss'].forEach(function (s) {
+      M.tips[s] = Math.ceil(textWidth('tip', s, 'padding:0;box-shadow:none;background:none')) + 18 + 5 + TIP_ICON[s].w;
+    });
+    set(el['chip-orig'], 'width', M.orig + 'px');
+    for (var i = 0; i < chipEls.length; i++) set(chipEls[i], 'width', M.chips[i] + 'px');
+    measureMail();
+  }
+
+  /* The chip row's slots, as RewriteChipRow.slots lays them out. */
+  function chipRow(rerun) {
+    var rowWidth = 560 - 2 * 16, gap = HUDRewriteLayout.chipGap, arrow = HUDRewriteLayout.versionArrowWidth;
+    var leading = arrow + gap * 2 + M.orig, trailing = gap + arrow + (rerun ? gap + arrow : 0);
+    var styles = M.chips.reduce(function (a, b) { return a + b; }, 0) + gap * (M.chips.length - 1);
+    var overflows = styles > rowWidth - leading - trailing + 0.5;
+    var slot = overflows ? gap + HUDRewriteLayout.chipOverflowSlotWidth : 0;
+    return { origin: leading, width: Math.max(0, rowWidth - leading - trailing - slot), overflows: overflows };
+  }
+  function chipCentre() {
+    var x = CX - 280 + 16 + chipRow(false).origin;
+    for (var i = 0; i < PRO; i++) x += M.chips[i] + HUDRewriteLayout.chipGap;
+    return { x: x + M.chips[PRO] / 2, y: TOP + 44 + 1 + 92 + 12 + 12 };
+  }
+  /* Header controls from the trailing edge: Close, Settings, History, Paste. */
+  function controlCentre(fromTrailing) { return { x: CX + 280 - 16 - 12 - fromTrailing * 28, y: TOP + 22 }; }
+
+  /* The pointer: into the Mail body, a drag across the pasted text, to the
+     Professional chip, to Paste, to Close. */
+  var P_IN = T_PASTE + 0.72, P_AT = T_PASTE + 1.56, P_DOWN = T_PASTE + 1.68, P_UP = T_PASTE + 2.76, P_CHIP = T_PASTE + 3.72;
+  var P_LEAVE_CHIP = T_SETTLED, P_AT_PASTE = T_SETTLED + 0.6, P_LEAVE_PASTE = T_APPLY + 0.36, P_AT_CLOSE = T_SETTLED + 2.52;
+  function mailEnds() {
+    var m = M.mail, a = m.chars[0], b = m.chars[m.chars.length - 1];
+    return { a: { x: a.x, y: a.y + a.h / 2 }, b: { x: b.x + b.w, y: b.y + b.h / 2 } };
+  }
+  function glide(t, a, b, from, to) {
+    var k = easeInOut(seg(t, a, b));
+    return { x: mix(from.x, to.x, k), y: mix(from.y, to.y, k) };
+  }
+  function pointerAt(t) {
+    var ends = mailEnds(), chip = chipCentre(), paste = controlCentre(3), close = controlCentre(0);
+    var start = { x: 1040, y: 660 };
+    if (t < P_AT) return glide(t, P_IN, P_AT, start, ends.a);
+    if (t < P_DOWN) return ends.a;
+    if (t < P_UP) return glide(t, P_DOWN, P_UP, ends.a, ends.b);
+    if (t < P_UP + 0.12) return ends.b;
+    if (t < P_LEAVE_CHIP) return glide(t, P_UP + 0.12, P_CHIP, ends.b, chip);
+    if (t < P_LEAVE_PASTE) return glide(t, P_LEAVE_CHIP, P_AT_PASTE, chip, paste);
+    /* Dips under the header buttons: in the app, crossing History or
+       Settings would replace the Pasted confirmation with their tooltips. */
+    var k = easeInOut(seg(t, P_LEAVE_PASTE, P_AT_CLOSE)), dip = 40 * 2 * k * (1 - k);
+    return { x: mix(paste.x, close.x, k), y: mix(paste.y, close.y, k) + dip };
+  }
+  /* Hover starts when the hotspot enters Close's 24 pt frame, as in the app. */
+  var closeEnterAt = null;
+  function closeEnter() {
+    if (closeEnterAt === null) {
+      var c = controlCentre(0);
+      closeEnterAt = P_AT_CLOSE;
+      for (var t = P_LEAVE_PASTE; t < P_AT_CLOSE; t += 0.002) {
+        var q = pointerAt(t);
+        if (Math.abs(q.x - c.x) <= 12 && Math.abs(q.y - c.y) <= 12) { closeEnterAt = t; break; }
+      }
+    }
+    return closeEnterAt;
+  }
+  /* Selected characters for a drag that has reached point p. */
+  function selection(p) {
+    var m = M.mail, line = m.lines[0];
+    for (var i = 0; i < m.lines.length; i++) if (p.y >= m.lines[i].y - 4) line = m.lines[i];
+    var n = line.first;
+    for (var j = line.first; j <= line.last; j++) if (m.chars[j].x + m.chars[j].w / 2 <= p.x) n = j + 1;
+    return n;
+  }
+
+  /* The caps come up, rest long enough to read, go down onto the press at
+     `a` (the shortcut fires on key down), hold, release and linger. */
   function pressKeys(t, a) {
-    return { shown: out(seg(t, a - 0.45, a - 0.15)) * (1 - seg(t, a + 0.5, a + 0.8)),
-             down: seg(t, a, a + 0.04) * (1 - seg(t, a + 0.12, a + 0.2)) };
+    return { shown: out(seg(t, a - 1.0, a - 0.65)) * (1 - inOut(seg(t, a + 1.1, a + 1.45))),
+             down: inOut(seg(t, a - 0.1, a)) * (1 - inOut(seg(t, a + 0.32, a + 0.44))) };
   }
 
-  function sizeAt(t) {
-    var w = SIZES[0][1], h = SIZES[0][2];
-    for (var i = 1; i < SIZES.length; i++) {
-      var s = spring(t - SIZES[i][0], 0.34, 0.86);
-      w = mix(w, SIZES[i][1], s); h = mix(h, SIZES[i][2], s);
+  var ring = [], matrixBuffer = null, matrixImage = null;
+  for (var slotIndex = 0; slotIndex < 300; slotIndex++) ring.push({ sample: 0, bands: [0, 0, 0, 0, 0] });
+  /* HUDWaveform's spectrum ring at a tick: 300 samples, oldest first, silent before the take. */
+  function fillRing(tick) {
+    for (var i = 0; i < 300; i++) {
+      var sample = tick - (299 - i), entry = ring[i], ok = sample >= 0 && sample <= LAST_TICK;
+      entry.sample = sample;
+      for (var b = 0; b < 5; b++) entry.bands[b] = ok ? BANDS[b][sample] : 0;
     }
-    return [w, h];
+    return ring;
   }
-  function layer(t, a, b) { return seg(t, a + 0.04, a + 0.2) * (b ? 1 - seg(t, b, b + 0.1) : 1); }
+  function drawRecording(t, size) {
+    var tau = Math.max(0, t - T_PRESS), scaled = tau * 60, floored = Math.floor(scaled);
+    var tick = Math.min(LAST_TICK, floored), phase = reduce ? 0 : scaled - floored;
+    var dots = matrixDots(size, fillRing(tick), phase, reduce);
+    var w = Math.max(1, Math.ceil(size.width * matrixScale)), h = Math.max(1, Math.ceil(size.height * matrixScale));
+    if (el.matrix.width !== w || el.matrix.height !== h) {
+      el.matrix.width = w; el.matrix.height = h; matrixImage = mctx.createImageData(w, h);
+    }
+    if (!matrixImage) matrixImage = mctx.createImageData(w, h);
+    /* One backing pixel per device pixel: a 649 px buffer shown at 324 css px would resample every dot. */
+    set(el.matrix, 'width', px(w / matrixScale)); set(el.matrix, 'height', px(h / matrixScale));
+    matrixBuffer = drawMatrix(dots, size, matrixScale, matrixBuffer);
+    /* The renderer's buffer is premultiplied; ImageData is not. */
+    var src = matrixBuffer.data, dst = matrixImage.data;
+    for (var i = 0; i < src.length; i += 4) {
+      var a = src[i + 3];
+      if (a === 0) { dst[i] = dst[i + 1] = dst[i + 2] = dst[i + 3] = 0; continue; }
+      dst[i] = src[i] * 255 / a; dst[i + 1] = src[i + 1] * 255 / a; dst[i + 2] = src[i + 2] * 255 / a; dst[i + 3] = a;
+    }
+    mctx.putImageData(matrixImage, 0, 0);
+
+    var level = ENVELOPE[Math.min(LAST_TICK, tick)], pulse = reduce ? 0 : (tau % 1.1) / 1.1;
+    var core = MeterRamp.tint(LiveDot.coreLevel(level)), glowD = LiveDot.glowDiameter(level), glowA = LiveDot.glowAlpha(level);
+    set(el.core, 'width', '8px'); set(el.core, 'height', '8px'); set(el.core, 'margin', '-4px 0 0 -4px');
+    set(el.core, 'background', rgba(core, core.opacity));
+    set(el.core, 'transform', 'scale(' + LiveDot.coreScale(level).toFixed(4) + ')');
+    set(el.glow, 'width', px(glowD)); set(el.glow, 'height', px(glowD)); set(el.glow, 'margin', px(-glowD / 2) + ' 0 0 ' + px(-glowD / 2));
+    set(el.glow, 'background', 'radial-gradient(closest-side,' + rgba(core, glowA) + ' 25%,' + rgba(core, glowA * 0.35) + ' 62%,' + rgba(core, 0) + ')');
+    set(el.pring, 'width', '8px'); set(el.pring, 'height', '8px'); set(el.pring, 'margin', '-4px 0 0 -4px');
+    set(el.pring, 'boxShadow', 'inset 0 0 0 1.5px ' + rgba(core, 1));
+    set(el.pring, 'opacity', reduce ? '0' : LiveDot.pulseAlpha(pulse, level).toFixed(4));
+    set(el.pring, 'transform', 'scale(' + LiveDot.pulseScale(pulse, level).toFixed(4) + ')');
+    var seconds = Math.floor(Math.min(tau, TAKE));
+    set(el.rclock, 'text', Math.floor(seconds / 60) + ':' + (seconds % 60 < 10 ? '0' : '') + (seconds % 60));
+  }
+  /* An arc ring's conic gradient, HUDRewriteActivity.arcStops measured from three o'clock. */
+  function arcGradient(head, colour, fade) {
+    var stops = HUDRewriteActivity.arcStops(head, HUDRewriteActivity.arcTrail(reduce));
+    return 'conic-gradient(from 90deg,' + stops.map(function (s) {
+      return 'rgba(' + colour + ',' + (s.opacity * fade).toFixed(4) + ') ' + (s.location * 360).toFixed(3) + 'deg';
+    }).join(',') + ')';
+  }
+  function draftHTML(text, runs) {
+    if (!runs.length) return escapeHTML(text);
+    var html = '', at = 0;
+    runs.forEach(function (r) {
+      html += escapeHTML(text.slice(at, r.start)) + '<span style="color:rgba(255,244,230,' + (0.95 * r.opacity).toFixed(4) + ')">' + escapeHTML(text.slice(r.start, r.end)) + '</span>';
+      at = r.end;
+    });
+    return html + escapeHTML(text.slice(at));
+  }
+  function escapeHTML(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+  function button(node, hover, press, iconColour) {
+    set(node, 'background', 'rgba(255,255,255,' + mix(0.055, 0.13, hover).toFixed(4) + ')');
+    set(node, 'boxShadow', 'inset 0 0 0 .75px rgba(255,255,255,' + mix(0.045, 0.14, hover).toFixed(4) + ')');
+    set(node, 'transform', 'scale(' + (1 - 0.02 * press).toFixed(4) + ')');
+    set(node, 'opacity', (1 - 0.18 * press).toFixed(4));
+    if (iconColour) set(node, 'color', iconColour);
+  }
+  function pressAt(t, at) { return held(t, at, at + 0.1, 0.12, expo); }
+  function inkMix(from, to, k) {
+    return 'rgba(' + [0, 1, 2].map(function (i) { return Math.round(mix(from[i], to[i], k)); }).join(',') + ',' + mix(from[3], to[3], k).toFixed(4) + ')';
+  }
+  var INK3 = [255, 244, 230, 0.38], ACCENT = [242, 237, 229, 0.72], INK = [255, 244, 230, 0.95];
 
   function render(t) {
-    var k1 = pressKeys(t, ON - 0.02), k2 = pressKeys(t, STOP);
-    var k = k1.shown >= k2.shown ? k1 : k2;
-    keys.style.opacity = k.shown;
-    keys.style.transform = 'translateX(-50%) translateY(' + ((1 - k.shown) * 14) + 'px)';
+    var k1 = pressKeys(t, T_PRESS), k2 = pressKeys(t, T_STOP);
+    var kk = k1.shown >= k2.shown ? k1 : k2;
+    keys.style.opacity = kk.shown;
+    keys.style.transform = 'translateX(-50%) translateY(' + ((1 - kk.shown) * 14) + 'px)';
     for (var c = 0; c < capEls.length; c++) {
-      capEls[c].style.transform = 'translateY(' + (k.down * 4) + 'px)';
-      capEls[c].style.boxShadow = '0 0 0 1px rgba(0,0,0,.25),0 ' + (4 - 4 * k.down) + 'px 0 #BDB4A6,0 10px 24px -8px rgba(0,0,0,.6)';
+      capEls[c].style.transform = 'translateY(' + (kk.down * 4) + 'px)';
+      capEls[c].style.boxShadow = '0 0 0 1px rgba(0,0,0,.25),0 ' + (4 - 4 * kk.down) + 'px 0 #BDB4A6,0 10px 24px -8px rgba(0,0,0,.6)';
     }
 
-    /* Presence: in over 0.32 s, out over 0.18 s, as HUDState declares. */
-    var pin = spring(t - ON, 0.32, 0.9), pout = out(seg(t, LEAVE, LEAVE + 0.18));
-    var p = clamp(pin) * (1 - pout);
-    var size = sizeAt(t);
-    island.style.width = size[0] + 'px';
-    island.style.height = size[1] + 'px';
-    island.style.opacity = p;
-    island.style.transform = 'translateX(-50%) translateY(' + ((1 - p) * -10) + 'px) scale(' + (0.94 + 0.06 * p) + ')';
-    island.style.filter = p < 0.995 ? 'blur(' + ((1 - p) * 7) + 'px)' : 'none';
-
-    lRec.style.opacity = layer(t, ON, STOP);
-    lWork.style.opacity = layer(t, STOP, PASTE);
-    lDone.style.opacity = layer(t, PASTE, 0);
-    recRow.style.height = mix(54, 44, spring(t - CHUNKS[0][0], 0.34, 0.86)) + 'px';
-
-    var level = drawWave(t);
-    var pulse = (t % 1.6) / 1.6;
-    ring.style.transform = 'scale(' + (1 + pulse * 1.3) + ')';
-    ring.style.opacity = 0.55 * (1 - pulse);
-    ldot.style.transform = 'scale(' + (1 + level * 0.25) + ')';
-    wdot.style.transform = 'scale(' + (0.85 + 0.3 * Math.abs(Math.sin(t * 2 * Math.PI))) + ')';
-    spin.style.transform = 'rotate(' + (t * 400) + 'deg)';
-    clock.textContent = '0:0' + Math.max(0, Math.min(9, Math.floor(t - ON)));
-
-    for (var i = 0; i < liveEls.length; i++) {
-      var x = out(seg(t, liveWords[i][0], liveWords[i][0] + 0.24)), el = liveEls[i];
-      el.style.opacity = x;
-      el.style.transform = 'translateY(' + ((1 - x) * 3) + 'px)';
-      el.style.filter = x < 1 ? 'blur(' + ((1 - x) * 1.5) + 'px)' : 'none';
+    var s = stateAt(t), shown = t >= T_PRESS && t < T_GONE;
+    var W = s.w.value, H = s.h.value, ox = CX - W / 2, oy = TOP;
+    var progress = HUDEmergence.progress(s.emerge.value, reduce);
+    var sh = HUDEmergence.shape(progress, { rect: { x: NOTCH.x - ox, y: NOTCH.y - oy, w: NOTCH.w, h: NOTCH.h }, cornerRadius: NOTCH.r },
+      { rect: { x: 0, y: 0, w: W, h: H }, cornerRadius: 17 });
+    var mixK = reduce ? 1 : sh.mix, presence = reduce ? s.fade.value : 1;
+    var content = HUDEmergence.contentOpacity(clamp(s.content.value), progress) * presence;
+    set(el.pour, 'display', shown ? '' : 'none'); set(el.shade, 'display', shown ? '' : 'none'); set(el.card, 'display', shown ? '' : 'none');
+    if (shown) {
+      var d = HUDEmergence.path(sh), card = sh.card, r = sh.cornerRadius;
+      set(el.pour, '@transform', 'translate(' + ox + ' ' + oy + ')');
+      set(el.pour, '@opacity', presence.toFixed(4));
+      set(el['pour-black'], '@d', mixK < 0.999 ? d : '');
+      set(el['pour-black'], '@opacity', (1 - mixK).toFixed(4));
+      set(el['pour-surf'], '@d', d);
+      set(el['pour-surf'], '@opacity', mixK.toFixed(4));
+      set(el['pour-edge'], '@d', card.w > 1 && card.h > 1 ? HUDEmergence.path({ card: { x: card.x + 0.5, y: card.y + 0.5, w: card.w - 1, h: card.h - 1 }, cornerRadius: Math.max(0, r - 0.5), neck: null }) : '');
+      set(el['pour-edge'], '@opacity', mixK.toFixed(4));
+      [el.surf, el.edge].forEach(function (g) { set(g, '@y1', card.y.toFixed(3)); set(g, '@y2', (card.y + card.h).toFixed(3)); });
+      set(el.shade, 'width', px(card.w)); set(el.shade, 'height', px(card.h)); set(el.shade, 'borderRadius', px(r));
+      set(el.shade, 'transform', 'translate(' + px(ox + card.x) + ',' + px(oy + card.y) + ')');
+      set(el.shade, 'boxShadow', '0 10px 22px rgba(0,0,0,' + (0.55 * mixK * presence).toFixed(4) + ')');
+      set(el.card, 'width', px(W)); set(el.card, 'height', px(H));
+      set(el.card, 'transform', 'translate(' + px(ox) + ',' + px(oy) + ')');
+      set(el.card, 'opacity', content.toFixed(4));
     }
 
-    /* The paste lands in one piece, as a Command-V does. */
-    var landed = seg(t, PASTE, PASTE + 0.12) * (1 - seg(t, LENGTH - 0.6, LENGTH - 0.1));
-    typed.style.opacity = landed;
-    typed.style.display = t >= PASTE ? 'inline' : 'none';
-    caret.style.opacity = Math.floor(t / 0.53) % 2 ? 0 : 1;
+    var mode = t < T_STOP ? 'rec' : t < T_PASTE ? 'work' : 'done';
+    set(el['m-rec'], 'display', mode === 'rec' ? '' : 'none');
+    set(el['m-work'], 'display', mode === 'work' ? '' : 'none');
+    set(el['m-done'], 'display', mode === 'done' ? '' : 'none');
+
+    if (shown && mode === 'rec') {
+      var livePart = clamp((H - 54) / (91 - 54)), rowH = mix(54, 44, livePart);
+      set(el['rec-row'], 'height', px(rowH));
+      set(el.live, 'display', t >= T_LIVE ? '' : 'none');
+      /* HUDModel.showLiveText swaps the text with no animation; the card keeps its live size. */
+      var liveText = LIVE[0][1];
+      LIVE.forEach(function (l) { if (t >= T_PRESS + l[0]) liveText = l[1]; });
+      set(el['live-text'], 'text', liveText);
+      /* Dot, REC and clock on the left; the divider padded 8 each side and the two buttons on the right. */
+      var slotW = W - (16 + 8 + 10 + REC_W + 10 + CLOCK_W + 14) - (8 + 1 + 8 + 24 + 4 + 24 + 16);
+      set(el.slot, 'flex', '0 0 ' + px(Math.max(0, slotW)));
+      drawRecording(t, { width: Math.max(0, slotW), height: 26 });
+    }
+    if (shown && mode === 'work') {
+      var shimmer = reduce ? 0 : (t % 1.4) / 1.4;
+      set(el.wdot, 'transform', 'scale(' + (0.85 + 0.3 * Math.abs(Math.sin(shimmer * Math.PI))).toFixed(4) + ')');
+      set(el['spin-arc'], '@transform', 'rotate(' + (shimmer * 360 - 90).toFixed(2) + ' 7.5 7.5)');
+    }
+    if (shown && mode === 'done') renderCard(t, s, content);
+    else set(el.tip, 'display', 'none');
+    renderMail(t);
+    renderPointer(t);
+  }
+
+  function renderCard(t, state, content) {
+    var streaming = t >= T_CLICK && t < T_DONE, versioned = t >= T_DONE, applied = t >= T_APPLY;
+    var rwTime = t - T_CLICK;
+    var fade = t < T_CLICK ? 0 : streaming ? 1 : HUDRewriteActivity.arcFade(false, T_DONE - T_CLICK, rwTime, reduce);
+    var announcing = streaming || fade > 0;
+    var head = HUDRewriteActivity.arcHeadAngle(rwTime, reduce);
+    set(el.badge, 'display', announcing ? 'none' : '');
+    set(el.hring, 'display', announcing ? '' : 'none');
+    if (announcing) set(el['hring-arc'], 'background', arcGradient(head, '255,196,20', fade));
+    set(el.title, 'display', announcing ? 'none' : '');
+    set(el.title, 'text', applied ? 'REWRITTEN IN MAIL' : versioned ? 'PREVIEW' : 'PASTED INTO MAIL');
+    set(el['b-stopr'], 'display', streaming ? '' : 'none');
+    set(el['b-copy'], 'opacity', streaming ? '0.45' : '1');
+
+    /* Paste: hover, the press, then the confirmation: a checkmark on a
+       springing scale, the accent fill and border, and one pulse ring. */
+    var pasteHover = held(t, P_AT_PASTE, P_LEAVE_PASTE, 0.14, easeOutC);
+    var confirm = clamp(held(t, T_APPLY, T_APPLY + CONFIRM_FOR, 0.18, expo));
+    var spring = state.confirm.value;
+    button(el['b-paste'], pasteHover, pressAt(t, T_APPLY), inkMix(INK3, ACCENT, pasteHover));
+    set(el['b-paste'], 'opacity', ((streaming ? 0.45 : 1) * (1 - 0.18 * pressAt(t, T_APPLY))).toFixed(4));
+    if (confirm > 0) {
+      set(el['b-paste'], 'background', 'rgba(242,237,229,' + (0.72 * 0.18 * confirm).toFixed(4) + ')');
+      set(el['b-paste'], 'boxShadow', 'inset 0 0 0 ' + mix(0.75, 1.25, confirm).toFixed(3) + 'px rgba(242,237,229,' + (0.72 * 0.9 * confirm).toFixed(4) + ')');
+    }
+    set(el['paste-ico'], 'opacity', (1 - clamp(spring)).toFixed(4));
+    set(el['paste-ico'], 'transform', 'scale(' + (1 - 0.4 * clamp(spring)).toFixed(4) + ')');
+    set(el['paste-ok'], 'opacity', clamp(spring).toFixed(4));
+    set(el['paste-ok'], 'transform', 'scale(' + Math.max(0, 0.6 + 0.4 * spring).toFixed(4) + ')');
+    set(el['paste-ok'], 'color', 'rgba(242,237,229,.72)');
+    var pulse = t >= T_APPLY && !reduce ? expo(seg(t, T_APPLY, T_APPLY + PULSE_FOR)) : 1;
+    set(el['paste-pulse'], 'opacity', t >= T_APPLY && t < T_APPLY + PULSE_FOR ? (0.65 * (1 - pulse)).toFixed(4) : '0');
+    set(el['paste-pulse'], 'transform', 'scale(' + mix(1, 1.48, pulse).toFixed(4) + ')');
+    var closeHover = held(t, closeEnter(), Infinity, 0.14, easeOutC);
+    button(el['b-close'], closeHover, pressAt(t, T_CLOSE), inkMix(INK3, INK, closeHover));
+
+    /* Body: the transcript, then the draft as it streams, then the finished
+       version sliding in from +10 pt over 0.18 s. */
+    var a = el['body-a'], b = el['body-b'];
+    if (t < T_CLICK) {
+      set(a, 'html', escapeHTML(TRANSCRIPT)); set(a, 'color', 'rgb(245,245,247)'); set(a, 'opacity', '1'); set(a, 'transform', 'none'); set(a, 'display', '');
+      set(b, 'display', 'none');
+    } else if (!versioned) {
+      var draft = '', n = 0;
+      CHUNKS.forEach(function (ch) { if (t >= ch.time) n = ch.count; });
+      draft = REWRITE.slice(0, n);
+      set(a, 'html', n ? draftHTML(draft, RewriteDraftRamp.runs(CHUNKS.filter(function (ch) { return t >= ch.time; }), n, t, reduce)) : escapeHTML(TRANSCRIPT));
+      set(a, 'color', 'rgba(255,244,230,.95)'); set(a, 'opacity', '1'); set(a, 'transform', 'none'); set(a, 'display', '');
+      set(b, 'display', 'none');
+    } else {
+      var k = reduce ? 1 : easeOutC(seg(t, T_DONE, T_DONE + 0.18));
+      set(a, 'html', draftHTML(REWRITE, RewriteDraftRamp.runs(CHUNKS, REWRITE.length, t, reduce)));
+      set(a, 'color', 'rgba(255,244,230,.95)'); set(a, 'transform', 'none');
+      set(a, 'opacity', (1 - k).toFixed(4)); set(a, 'display', k < 1 ? '' : 'none');
+      set(b, 'display', ''); set(b, 'html', escapeHTML(REWRITE)); set(b, 'color', 'rgba(255,244,230,.95)');
+      set(b, 'opacity', k.toFixed(4)); set(b, 'transform', 'translateX(' + px(10 * (1 - k)) + ')');
+    }
+
+    /* Chip row. */
+    var rerun = versioned, row = chipRow(rerun);
+    set(el.view, 'width', px(row.width));
+    set(el.more, 'display', row.overflows ? '' : 'none');
+    set(el.rerun, 'display', rerun ? '' : 'none');
+    var fadeMask = row.overflows ? 'linear-gradient(90deg,#000 calc(100% - 26px),rgba(0,0,0,.25) calc(100% - 19.5px),transparent calc(100% - 13px))' : 'none';
+    set(el.view, 'webkitMaskImage', fadeMask); set(el.view, 'maskImage', fadeMask);
+    set(el.prev, 'color', versioned ? 'rgba(255,244,230,.70)' : 'rgba(255,244,230,.38)');
+    /* A disabled arrow dims its icon only; the capsule keeps the control fill. */
+    set(el.prev.firstElementChild, 'opacity', versioned ? '1' : '0.55');
+    set(el.next, 'color', 'rgba(255,244,230,.38)'); set(el.next.firstElementChild, 'opacity', '0.55');
+    set(el['chip-orig'], '@class', versioned ? 'chip' : 'chip on');
+    set(pro, '@class', versioned ? 'chip on' : 'chip');
+    var hover = versioned ? 0 : held(t, P_CHIP, P_LEAVE_CHIP, 0.14, easeOutC);
+    set(pro, 'background', versioned ? '' : 'rgba(255,255,255,' + mix(0.055, 0.13, hover).toFixed(4) + ')');
+    var running = streaming || (versioned && fade > 0);
+    set(pro, 'color', streaming ? '#FFC414' : '');
+    set(proTrack, 'display', running ? '' : 'none'); set(proArc, 'display', running ? '' : 'none'); set(proGlow, 'display', running ? '' : 'none');
+    if (running) {
+      var onPill = versioned, colour = onPill ? '138,90,15' : '255,196,20';
+      set(proArc, 'background', arcGradient(head, colour, fade));
+      var rim = HUDRewriteActivity.capsuleRimPoint(head, { width: M.chips[PRO], height: 24 });
+      set(proGlow, 'transform', 'translate(' + px(rim.x) + ',' + px(rim.y) + ')');
+      set(proGlow, 'background', 'radial-gradient(closest-side,rgba(' + colour + ',' + ((onPill ? 0.14 : 0.22) * fade).toFixed(4) + '),rgba(' + colour + ',0))');
+    }
+    var chipPress = pressAt(t, T_CLICK);
+    set(pro, 'transform', 'scale(' + (1 - 0.02 * chipPress).toFixed(4) + ')');
+
+    /* Tooltip above the hovered control, 0.16 s in and out. */
+    var tipName = null, tipK = 0;
+    /* The Pasted confirmation holds 1.35 s without hover unless another hover takes over. */
+    var atClose = closeEnter(), pastedEnd = Math.min(T_APPLY + 1.35, atClose), pastedFade = pastedEnd < atClose ? 0.16 : 0;
+    if (t >= P_AT_PASTE && t < T_APPLY) { tipName = 'Paste the version at the cursor'; tipK = held(t, P_AT_PASTE, Infinity, 0.16, expo); }
+    else if (t >= T_APPLY && t < pastedEnd + pastedFade) { tipName = 'Pasted'; tipK = held(t, P_AT_PASTE, pastedFade ? pastedEnd : Infinity, 0.16, expo); }
+    else if (t >= atClose) { tipName = 'Dismiss'; tipK = held(t, atClose, Infinity, 0.16, expo); }
+    set(el.tip, 'display', tipName && tipK > 0 ? '' : 'none');
+    if (tipName && tipK > 0) {
+      var idx = tipName === 'Dismiss' ? 0 : 3, pill = M.tips[tipName] || 120;
+      var x = Math.min(-8, -(16 + 12 + idx * 28 - pill / 2));
+      set(el['tip-text'], 'text', tipName);
+      set(el['tip-ico'], '@href', TIP_ICON[tipName].href);
+      set(el['tip-ico'].parentNode, 'margin', '0 ' + px(-(22.8 - TIP_ICON[tipName].w) / 2));
+      set(el.tip, 'width', px(pill));
+      set(el.tip, 'opacity', (tipK * content).toFixed(4));
+      set(el.tip, 'transform', 'translate(' + px(CX + 280 + x - pill) + ',' + px(TOP - 24) + ') scale(' + mix(0.94, 1, tipK).toFixed(4) + ')');
+    }
+  }
+
+  var mailKey = '';
+  function renderMail(t) {
+    var html = '', caret = !reduce ? Math.floor(t / 0.53) % 2 === 0 : true;
+    if (t >= T_APPLY) html = escapeHTML(REWRITE);
+    else if (t >= T_PASTE) {
+      var n = 0;
+      if (M.mail && t >= P_DOWN) n = selection(pointerAt(Math.min(t, P_UP)));
+      html = n ? '<span class="sel">' + escapeHTML(TRANSCRIPT.slice(0, n)) + '</span>' + escapeHTML(TRANSCRIPT.slice(n)) : escapeHTML(TRANSCRIPT);
+      if (n) caret = false;
+    }
+    if (html !== mailKey) { mailKey = html; el.typed.innerHTML = html; }
+    set(el.caret, 'opacity', caret ? '1' : '0');
+  }
+  function renderPointer(t) {
+    var visible = M.mail && t >= P_IN;
+    set(el.ptr, 'display', visible ? '' : 'none');
+    if (!visible) return;
+    var p = pointerAt(t), beam = t >= P_AT - 0.3 && t < P_UP + 0.24;
+    set(el['ptr-beam'], 'display', beam ? '' : 'none');
+    set(el['ptr-arrow'], 'display', beam ? 'none' : '');
+    set(el.ptr, 'opacity', seg(t, P_IN, P_IN + 0.2).toFixed(4));
+    /* The arrow's hot spot is its tip (5, 2.5); the I-beam's is its centre. */
+    set(el.ptr, 'transform', 'translate(' + px(p.x - (beam ? 12 : 5)) + ',' + px(p.y - (beam ? 12 : 2.5)) + ')');
   }
 
   /* Player: autoplays once scrolled flat into view, stops off screen, and scrubs. */
@@ -535,7 +1687,7 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
     s.innerHTML = '<i></i>'; track.appendChild(s); fills.push([s.firstChild, b[1], end]);
     var btn = document.createElement('button'); btn.style.flex = grow + ' 1 0';
     btn.innerHTML = '<span>' + (i + 1) + '</span><em>' + b[0] + '</em>';
-    btn.addEventListener('click', function () { seek(b[1] + 0.001); });
+    btn.addEventListener('click', function () { seek(b.length > 2 ? b[2] : b[1] + 0.001); });
     beats.appendChild(btn); beatBtns.push(btn);
     s.addEventListener('click', function (e) {
       var r = s.getBoundingClientRect();
@@ -543,7 +1695,7 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
     });
   });
 
-  var time = reduce ? 11 : 0, playing = !reduce, wanted = !reduce, visible = false, last = 0, raf = 0;
+  var time = reduce ? T_SETTLED + 0.1 : 0, playing = !reduce, wanted = !reduce, visible = false, last = 0, raf = 0;
   var settled = false, chosen = false;
   function paint() {
     render(time);
@@ -573,20 +1725,28 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
   });
 
   function fit() {
-    /* Narrow frames see the middle of the screen, close enough to read the island. */
+    /* Narrow frames see the middle of the screen, close enough to read the HUD. */
     var crop = frame.clientWidth < 700 ? 660 : frame.clientWidth < 1000 ? 880 : 1200;
-    var scale = frame.clientWidth / crop, dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var dpr = window.devicePixelRatio || 1;
+    stageScale = frame.clientWidth / crop;
+    matrixScale = Math.min(2, Math.max(1, stageScale * dpr));
     frame.style.aspectRatio = crop + ' / 720';
     win.style.left = (crop < 1200 ? (1200 - crop) / 2 + 24 : 200) + 'px';
     win.style.width = (crop < 1200 ? crop - 48 : 800) + 'px';
-    stage.style.transform = 'translateX(' + (-(1200 - crop) / 2 * scale) + 'px) scale(' + scale + ')';
-    wave.width = Math.round(WW * scale * dpr); wave.height = Math.round(WH * scale * dpr);
-    ctx.setTransform(wave.width / WW, 0, 0, wave.height / WH, 0, 0);
+    stage.style.transform = 'translateX(' + (-(1200 - crop) / 2 * stageScale) + 'px) scale(' + stageScale + ')';
+    if (fontsReady) measure();
     paint();
   }
+  var fontsReady = false;
   if (window.ResizeObserver) new ResizeObserver(fit).observe(frame);
   else window.addEventListener('resize', fit);
   fit();
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(function () {
+      fontsReady = true; measure(); paint();
+      requestAnimationFrame(function () { measure(); paint(); });
+    });
+  } else { fontsReady = true; measure(); paint(); }
 
   new IntersectionObserver(function (entries) {
     visible = entries[0].isIntersecting;
@@ -600,9 +1760,10 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
     var tilt = function () {
       ticking = false;
       var vh = window.innerHeight, top = frame.getBoundingClientRect().top;
-      var x = clamp((vh - top) / (vh * 0.85)), p = x * x * (3 - 2 * x);
-      frame.style.transform = 'rotateX(' + ((1 - p) * 16) + 'deg) scale(' + mix(0.9, 1, p) + ')';
-      frame.style.opacity = mix(0.55, 1, p);
+      var x = clamp((vh - top) / (vh / 3)), p = x * x * (3 - 2 * x);
+      /* Flat must be exactly flat: any residual tilt or scale resamples the HUD. */
+      frame.style.transform = p >= 1 ? 'none' : 'rotateX(' + ((1 - p) * 16) + 'deg) scale(' + mix(0.9, 1, p) + ')';
+      frame.style.opacity = p >= 1 ? '1' : mix(0.55, 1, p);
       if (p > 0.92 && !settled) { settled = true; setPlaying(wanted); }
     };
     window.addEventListener('scroll', function () { if (!ticking) { ticking = true; requestAnimationFrame(tilt); } }, { passive: true });
@@ -659,10 +1820,12 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
 
   /* Copy buttons: the command is in data-copy, so what is copied is exactly what is shown. */
   Array.prototype.forEach.call(document.querySelectorAll('.copy'), function (btn) {
+    var label = btn.getAttribute('aria-label'), reset = 0;
     btn.addEventListener('click', function () {
       var text = btn.getAttribute('data-copy'), mark = function () {
         btn.classList.add('done'); btn.setAttribute('aria-label', 'Copied');
-        setTimeout(function () { btn.classList.remove('done'); btn.setAttribute('aria-label', 'Copy'); }, 1600);
+        clearTimeout(reset);
+        reset = setTimeout(function () { btn.classList.remove('done'); btn.setAttribute('aria-label', label); }, 1600);
       };
       if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text).then(mark, function () {}); return; }
       var ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
@@ -672,6 +1835,64 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
     });
   });
   followStory();
+
+  /* Install commands: one tab per way in, arrow keys move between them. A
+     command wider than the bar scrolls, faded at the edge while more follows. */
+  var tabs = Array.prototype.slice.call(document.querySelectorAll('.get__tabs [role=tab]'));
+  var codes = Array.prototype.slice.call(document.querySelectorAll('.get__cmd code'));
+  function edge() {
+    codes.forEach(function (c) { c.classList.toggle('more', c.scrollLeft + c.clientWidth < c.scrollWidth - 1); });
+  }
+  function choose(tab, focus) {
+    tabs.forEach(function (t) {
+      var on = t === tab;
+      t.setAttribute('aria-selected', on ? 'true' : 'false'); t.tabIndex = on ? 0 : -1;
+      document.getElementById(t.getAttribute('aria-controls')).hidden = !on;
+    });
+    if (focus) tab.focus();
+    edge();
+  }
+  tabs.forEach(function (t, i) {
+    t.addEventListener('click', function () { choose(t, false); });
+    t.addEventListener('keydown', function (e) {
+      var to = e.key === 'ArrowRight' ? (i + 1) % tabs.length : e.key === 'ArrowLeft' ? (i + tabs.length - 1) % tabs.length
+        : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : -1;
+      if (to >= 0) { e.preventDefault(); choose(tabs[to], true); }
+    });
+  });
+  codes.forEach(function (c) { c.addEventListener('scroll', edge, { passive: true }); });
+  if (window.ResizeObserver) new ResizeObserver(edge).observe(document.querySelector('.get__bar'));
+  edge();
+
+  /* Download: the newest release's disk image. GitHub's /releases/latest skips
+     prereleases, so the ten newest are asked and the first with a disk image wins; the static link stays if
+     that fails. Release builds are Apple silicon only. */
+  var getLinks = [document.getElementById('get'), document.getElementById('nav-get')];
+  var getNote = document.getElementById('get-note'), uaData = navigator.userAgentData;
+  var onMac = uaData ? uaData.platform === 'macOS' : /Mac/.test(navigator.platform) && navigator.maxTouchPoints < 2;
+  if (!onMac) {
+    getNote.textContent = 'Dot is a Mac app. Open this page on your Mac to download it.';
+  } else if (uaData && uaData.getHighEntropyValues) {
+    uaData.getHighEntropyValues(['architecture']).then(function (v) {
+      if (v.architecture === 'x86') getNote.innerHTML = 'The download needs Apple silicon, and this Mac has an Intel chip. You can <a href="https://github.com/anandlo/dot#building-from-source">build Dot from source</a> instead.';
+    }, function () {});
+  }
+  if (window.fetch) {
+    fetch('https://api.github.com/repos/anandlo/dot/releases?per_page=10', { headers: { Accept: 'application/vnd.github+json' } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (list) {
+        for (var j = 0; list && j < list.length; j++) {
+          var assets = list[j].assets || [];
+          for (var i = 0; i < assets.length; i++) {
+            if (/-arm64\.dmg$/.test(assets[i].name)) {
+              var url = assets[i].browser_download_url;
+              getLinks.forEach(function (a) { a.href = url; });
+              return;
+            }
+          }
+        }
+      }, function () {});
+  }
 })();
 </script>
 </body>

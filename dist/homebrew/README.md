@@ -123,6 +123,19 @@ Each release repeats steps 1, 2, and 4. `version` and `sha256` change and the
 rendered `Casks/dot.rb` is pushed to the tap. Nothing else in the file should
 ever need editing — `url` is built from the version, so it follows on its own.
 
+Once the release is public, point the site's Download links at its disk image
+and commit the result:
+
+```sh
+./scripts/site-download-link.sh
+git commit -m "site: download Dot $(cat VERSION)" index.html
+```
+
+The page asks GitHub for the newest disk image when it loads, so the link in
+`index.html` only reaches visitors when that request fails. The script refuses
+until the release's DMG can be downloaded, so the site never names a release
+that does not exist yet.
+
 A `-beta` version is still installable from the tap. Homebrew follows the URL, so
 a release GitHub marks as a prerelease installs exactly like a stable one; the
 prerelease flag only changes what `releases/latest` returns.
