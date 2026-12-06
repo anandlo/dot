@@ -270,8 +270,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// measured it yet.
     ///
     /// The key is the one the recorder starts on and the one ``learn(from:)``
-    /// writes: the CoreAudio UID of the device, resolved through the catalog at
-    /// the key press. It is read from the configuration at the moment it is
+    /// writes: the microphone the engine opened, looked up through the system's
+    /// default-route aggregate (``RecordingInputIdentity``). It is read from the configuration at the moment it is
     /// used, so a take trimmed after a stop uses the floor that take just
     /// taught the book. A device with no entry has no floor, and a clip with no
     /// floor is sent exactly as it was recorded rather than trimmed on a guess.
@@ -2252,7 +2252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let atPress = frontmostAtPress
         let frontmostName = frontmostNameAtPress
         let configSnapshot = config
-        let elapsedText = HUDClock.string(for: recordingElapsed)
+        let elapsedText = HUDClock.takeLength(recordingElapsed)
         let shouldCapture = rewrite.offersRewrite(
             for: transcript,
             delivery: .pasted,
@@ -2607,8 +2607,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// regenerated; if it kept none and a rewrite could run right now, the card
     /// offers the same styles a fresh take would. Offering a chip is not asking
     /// the service: nothing is generated until one is clicked.
-    private func showRememberedTranscript(_ text: String, delivery: HUDDelivery) {
-        hud.showTranscript(text: text, delivery: delivery, elapsed: "0:00")
+    func showRememberedTranscript(_ text: String, delivery: HUDDelivery) {
+        // The history keeps the words, not how long they took to say.
+        hud.showTranscript(text: text, delivery: delivery, elapsed: nil)
         // Words taken from the history were delivered on the day the entry
         // records, so a rewrite of them is filed there rather than today.
         let takenAt = history.first { $0.text == text }?.addedAt

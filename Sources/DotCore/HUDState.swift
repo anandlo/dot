@@ -12,14 +12,16 @@ public enum HUDMode: Equatable, Sendable {
     /// - Parameters:
     ///   - text: the words that were transcribed.
     ///   - delivery: how the words were delivered.
-    ///   - elapsed: the clock of the recording they came from.
+    ///   - elapsed: the length of the recording they came from, or `nil` when
+    ///     no length worth showing is known: a transcript shown again from the
+    ///     history, which keeps no length, or a take under a second.
     ///   - destination: the localized name of the application the words were
     ///     aimed at, when it is known. The header names it only when the words
     ///     were pasted.
     case transcript(
         text: String,
         delivery: HUDDelivery,
-        elapsed: String,
+        elapsed: String?,
         destination: String? = nil
     )
     /// Something went wrong, or something was said.

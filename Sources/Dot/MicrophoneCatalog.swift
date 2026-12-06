@@ -318,6 +318,83 @@ final class CatalogCache: @unchecked Sendable {
     }
 }
 
+/// The microphone a take is filed under, from what the engine opened.
+///
+/// When the default input and the default output are different devices, the
+/// engine runs its input on an aggregate the system builds for this process,
+/// `CADefaultDeviceAggregate-<pid>-<n>`. Its UID changes with every launch and
+/// every rebuild of the engine, so a calibration filed under it is never found
+/// again and a rebuild looks like a move to another device. The microphone
+/// behind it is the one member that records.
+///
+/// Only that wrapper is looked through. Any other device, including an
+/// aggregate a person made in Audio MIDI Setup, is its own identity.
+enum RecordingInputIdentity {
+    /// The start of the UID the system gives its default-route aggregate.
+    static let defaultWrapperPrefix = "CADefaultDeviceAggregate-"
+
+    /// The HAL's answer for one opened device.
+    struct Readback: Equatable, Sendable {
+        /// The UID of the device the input unit is running on.
+        var uid: String
+        /// Whether that device is an aggregate.
+        var isAggregate: Bool
+        /// The UIDs of its active members that have input streams. Read only
+        /// for the default-route wrapper.
+        var inputMemberUIDs: [String] = []
+    }
+
+    /// What the HAL answered for one active member of the wrapper. `nil` is a
+    /// read that failed.
+    struct MemberRead: Equatable, Sendable {
+        var hasInputStreams: Bool?
+        var uid: String?
+    }
+
+    /// The UIDs of the wrapper's members that record.
+    ///
+    /// A member the HAL could not read might be the second microphone, so one
+    /// failed read leaves the wrapper with no members rather than letting the
+    /// other one pass as the only microphone.
+    ///
+    /// - Parameter reads: one answer per active member.
+    /// - Returns: the recording members' UIDs, or none when any read failed.
+    static func inputMemberUIDs(from reads: [MemberRead]) -> [String] {
+        var uids: [String] = []
+        for read in reads {
+            guard let hasInput = read.hasInputStreams else { return [] }
+            guard hasInput else { continue }
+            guard let uid = read.uid else { return [] }
+            uids.append(uid)
+        }
+        return uids
+    }
+
+    /// Whether a device is the system's default-route wrapper.
+    static func isDefaultWrapper(uid: String, isAggregate: Bool) -> Bool {
+        isAggregate && uid.hasPrefix(defaultWrapperPrefix)
+    }
+
+    /// The microphone a readback names.
+    ///
+    /// A wrapper with one recording member is that member. With several, the
+    /// tap can carry channels from all of them, mixed into one, so no single
+    /// microphone is the take's source and it has no identity. Filing it under
+    /// the wrapper's per-process UID would teach a calibration nothing can read
+    /// again; filing it under one member would teach that member a mix.
+    ///
+    /// - Parameter readback: what the HAL reported after the start.
+    /// - Returns: the UID the take is filed under, or `nil`.
+    static func microphoneUID(for readback: Readback) -> String? {
+        guard isDefaultWrapper(uid: readback.uid, isAggregate: readback.isAggregate) else {
+            return readback.uid
+        }
+        var seen = Set<String>()
+        let members = readback.inputMemberUIDs.filter { seen.insert($0).inserted }
+        return members.count == 1 ? members[0] : nil
+    }
+}
+
 /// What the HAL says about an input that `AVCaptureDevice` reports.
 ///
 /// A discovery session cannot tell a microphone from an aggregate that
@@ -365,6 +442,57 @@ enum CoreAudioInput {
             &device
         ) == noErr, device != 0 else { return nil }
         return string(device, kAudioDevicePropertyDeviceUID)
+    }
+
+    /// What the HAL says about the device an input audio unit is running on.
+    ///
+    /// The members are read only for the system's own default-route aggregate,
+    /// the one wrapper ``RecordingInputIdentity`` looks through.
+    ///
+    /// - Parameter unit: the audio unit of the engine's input node.
+    /// - Returns: the readback, or `nil` when the unit names no readable device.
+    static func readback(of unit: AudioUnit) -> RecordingInputIdentity.Readback? {
+        guard let device = currentDeviceID(of: unit),
+              let uid = string(device, kAudioDevicePropertyDeviceUID)
+        else { return nil }
+        let aggregate = isAggregate(device)
+        guard RecordingInputIdentity.isDefaultWrapper(uid: uid, isAggregate: aggregate) else {
+            return RecordingInputIdentity.Readback(uid: uid, isAggregate: aggregate)
+        }
+        let members = RecordingInputIdentity.inputMemberUIDs(
+            from: activeSubDevices(of: device).map { member in
+                RecordingInputIdentity.MemberRead(
+                    hasInputStreams: inputStreamsPresent(member),
+                    uid: string(member, kAudioDevicePropertyDeviceUID)
+                )
+            }
+        )
+        return RecordingInputIdentity.Readback(
+            uid: uid,
+            isAggregate: true,
+            inputMemberUIDs: members
+        )
+    }
+
+    /// The active members of an aggregate device, or none when the HAL cannot say.
+    private static func activeSubDevices(of device: AudioDeviceID) -> [AudioObjectID] {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioAggregateDevicePropertyActiveSubDeviceList,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr,
+              size > 0
+        else { return [] }
+        var members = [AudioObjectID](
+            repeating: 0,
+            count: Int(size) / MemoryLayout<AudioObjectID>.size
+        )
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &members) == noErr else {
+            return []
+        }
+        return members
     }
 
     /// The UID of the device an input audio unit is running on, or `nil`.
@@ -435,22 +563,23 @@ enum CoreAudioInput {
         return device
     }
 
-    /// Whether a HAL device exposes input streams.
-    private static func hasInputStreams(_ device: AudioDeviceID) -> Bool {
+    /// Whether a device has input streams, or `nil` when the HAL cannot say.
+    private static func inputStreamsPresent(_ device: AudioDeviceID) -> Bool? {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyStreams,
             mScope: kAudioDevicePropertyScopeInput,
             mElement: kAudioObjectPropertyElementMain
         )
         var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(
-            device,
-            &address,
-            0,
-            nil,
-            &size
-        ) == noErr else { return false }
+        guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr else {
+            return nil
+        }
         return size > 0
+    }
+
+    /// Whether a HAL device exposes input streams. A failed read counts as none.
+    private static func hasInputStreams(_ device: AudioDeviceID) -> Bool {
+        inputStreamsPresent(device) ?? false
     }
 
     /// The devices the HAL lists right now.

@@ -428,7 +428,7 @@ struct HUDView: View {
     private func transcript(
         text: String,
         delivery: HUDDelivery,
-        elapsed: String,
+        elapsed: String?,
         destination: String?
     ) -> some View {
         let card = model.rewrite
@@ -467,12 +467,15 @@ struct HUDView: View {
                 Spacer(minLength: 8)
 
                 // The clock is read at a glance against the card's dark
-                // material.
-                Text(elapsed)
-                    .font(HUDTheme.clockFont)
-                    .tracking(HUDTheme.clockTracking)
-                    .foregroundStyle(HUDTheme.clockInk(model.material, useSystemInk: usesSystemInk))
-                    .fixedSize()
+                // material. A card with no measured length has no clock: a
+                // "0:00" would claim a recording of nothing.
+                if let elapsed {
+                    Text(elapsed)
+                        .font(HUDTheme.clockFont)
+                        .tracking(HUDTheme.clockTracking)
+                        .foregroundStyle(HUDTheme.clockInk(model.material, useSystemInk: usesSystemInk))
+                        .fixedSize()
+                }
 
                 if card?.canUndo == true {
                     RewriteCapsuleButton(title: "Undo") {
