@@ -74,4 +74,31 @@ final class RecordingInputIdentityTests: XCTestCase {
             "a wrapper whose tap can mix two microphones was filed under one"
         )
     }
+
+    /// A member the HAL could not read may be a second microphone, so the
+    /// other member is not taken for the only one.
+    func testAnUnreadableMemberLeavesTheWrapperUnresolved() {
+        typealias Read = RecordingInputIdentity.MemberRead
+        let speaker = Read(hasInputStreams: false, uid: "AirPodsOutput")
+        let microphone = Read(hasInputStreams: true, uid: "AirPodsInput")
+        XCTAssertEqual(
+            RecordingInputIdentity.inputMemberUIDs(from: [microphone, speaker]),
+            ["AirPodsInput"]
+        )
+        XCTAssertEqual(
+            RecordingInputIdentity.inputMemberUIDs(from: [microphone, Read(hasInputStreams: nil, uid: "X")]),
+            [],
+            "a member whose streams could not be read was taken for a speaker"
+        )
+        XCTAssertEqual(
+            RecordingInputIdentity.inputMemberUIDs(from: [microphone, Read(hasInputStreams: true, uid: nil)]),
+            [],
+            "a recording member whose UID could not be read was dropped"
+        )
+        XCTAssertEqual(
+            RecordingInputIdentity.inputMemberUIDs(from: [microphone, Read(hasInputStreams: false, uid: nil)]),
+            ["AirPodsInput"],
+            "a member with no input needs no UID"
+        )
+    }
 }

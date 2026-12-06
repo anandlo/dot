@@ -344,6 +344,32 @@ enum RecordingInputIdentity {
         var inputMemberUIDs: [String] = []
     }
 
+    /// What the HAL answered for one active member of the wrapper. `nil` is a
+    /// read that failed.
+    struct MemberRead: Equatable, Sendable {
+        var hasInputStreams: Bool?
+        var uid: String?
+    }
+
+    /// The UIDs of the wrapper's members that record.
+    ///
+    /// A member the HAL could not read might be the second microphone, so one
+    /// failed read leaves the wrapper with no members rather than letting the
+    /// other one pass as the only microphone.
+    ///
+    /// - Parameter reads: one answer per active member.
+    /// - Returns: the recording members' UIDs, or none when any read failed.
+    static func inputMemberUIDs(from reads: [MemberRead]) -> [String] {
+        var uids: [String] = []
+        for read in reads {
+            guard let hasInput = read.hasInputStreams else { return [] }
+            guard hasInput else { continue }
+            guard let uid = read.uid else { return [] }
+            uids.append(uid)
+        }
+        return uids
+    }
+
     /// Whether a device is the system's default-route wrapper.
     static func isDefaultWrapper(uid: String, isAggregate: Bool) -> Bool {
         isAggregate && uid.hasPrefix(defaultWrapperPrefix)
@@ -433,9 +459,14 @@ enum CoreAudioInput {
         guard RecordingInputIdentity.isDefaultWrapper(uid: uid, isAggregate: aggregate) else {
             return RecordingInputIdentity.Readback(uid: uid, isAggregate: aggregate)
         }
-        let members = activeSubDevices(of: device)
-            .filter(hasInputStreams)
-            .compactMap { string($0, kAudioDevicePropertyDeviceUID) }
+        let members = RecordingInputIdentity.inputMemberUIDs(
+            from: activeSubDevices(of: device).map { member in
+                RecordingInputIdentity.MemberRead(
+                    hasInputStreams: inputStreamsPresent(member),
+                    uid: string(member, kAudioDevicePropertyDeviceUID)
+                )
+            }
+        )
         return RecordingInputIdentity.Readback(
             uid: uid,
             isAggregate: true,
@@ -532,22 +563,23 @@ enum CoreAudioInput {
         return device
     }
 
-    /// Whether a HAL device exposes input streams.
-    private static func hasInputStreams(_ device: AudioDeviceID) -> Bool {
+    /// Whether a device has input streams, or `nil` when the HAL cannot say.
+    private static func inputStreamsPresent(_ device: AudioDeviceID) -> Bool? {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyStreams,
             mScope: kAudioDevicePropertyScopeInput,
             mElement: kAudioObjectPropertyElementMain
         )
         var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(
-            device,
-            &address,
-            0,
-            nil,
-            &size
-        ) == noErr else { return false }
+        guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr else {
+            return nil
+        }
         return size > 0
+    }
+
+    /// Whether a HAL device exposes input streams. A failed read counts as none.
+    private static func hasInputStreams(_ device: AudioDeviceID) -> Bool {
+        inputStreamsPresent(device) ?? false
     }
 
     /// The devices the HAL lists right now.
