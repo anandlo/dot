@@ -624,7 +624,8 @@ final class HUD {
     /// - Parameters:
     ///   - text: the words that were transcribed.
     ///   - delivery: how the words were delivered.
-    ///   - elapsed: the clock of the recording they came from.
+    ///   - elapsed: the length of the recording they came from, or `nil` when
+    ///     none is worth showing.
     ///   - destination: the localized name of the application the words were
     ///     pasted into, when it is known. The header names it; a missing name
     ///     leaves the plain delivery word.
@@ -633,7 +634,7 @@ final class HUD {
     func showTranscript(
         text: String,
         delivery: HUDDelivery,
-        elapsed: String,
+        elapsed: String?,
         destination: String? = nil,
         grammar: DictationTarget? = nil,
         grammarWasLong: Bool = false
