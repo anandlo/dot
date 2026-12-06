@@ -44,6 +44,7 @@ final class RecorderStartTests: XCTestCase {
         private var writes = 0
         private var readbackOverride: String?
         private var hasReadbackOverride = false
+        private var wrappedMicrophones: [String: String] = [:]
         private var startFails = false
         private var feedOnStartFailure = false
         private var deviceOnStartFailure: String?
@@ -223,6 +224,26 @@ final class RecorderStartTests: XCTestCase {
             lock.lock()
             defer { lock.unlock() }
             return hasReadbackOverride ? readbackOverride : deviceUID
+        }
+
+        /// Makes a reported UID the system's default-route aggregate around
+        /// one microphone, the HAL answer the live engine resolves.
+        func wrap(_ wrapperUID: String, around microphone: String) {
+            lock.lock()
+            wrappedMicrophones[wrapperUID] = microphone
+            lock.unlock()
+        }
+
+        func recordingDeviceUID() -> String? {
+            guard let reported = currentDeviceUID() else { return nil }
+            lock.lock()
+            let microphone = wrappedMicrophones[reported]
+            lock.unlock()
+            return RecordingInputIdentity.microphoneUID(for: RecordingInputIdentity.Readback(
+                uid: reported,
+                isAggregate: microphone != nil,
+                inputMemberUIDs: microphone.map { [$0] } ?? []
+            ))
         }
 
         /// Switches the device the engine reports, inside the next start.
@@ -1315,6 +1336,39 @@ final class RecorderStartTests: XCTestCase {
         recorder.checkForFormatChange()
         await fulfillment(of: [changed], timeout: 5)
         XCTAssertEqual(recorder.state, .recording)
+    }
+
+    /// On the default route the engine runs on an aggregate the system names
+    /// for this process, and a rebuild gets a new one. The microphone inside
+    /// both is the take's identity, so the take is still on one device and
+    /// teaches that microphone, not a UID no later launch will report.
+    @MainActor
+    func testARebuildOntoANewDefaultAggregateStaysOnTheSameMicrophone() async throws {
+        let engine = try StubEngine(startDelay: 0)
+        engine.wrap("CADefaultDeviceAggregate-4100-0", around: "BuiltInMicrophoneDevice")
+        engine.wrap("CADefaultDeviceAggregate-4100-1", around: "BuiltInMicrophoneDevice")
+        engine.setDevice("CADefaultDeviceAggregate-4100-0")
+        let recorder = self.recorder(engine)
+        let answered = expectation(description: "the start was answered")
+        recorder.start(deviceUID: nil) { _ in answered.fulfill() }
+        await fulfillment(of: [answered], timeout: 10)
+        XCTAssertEqual(recorder.state, .recording)
+        try feed(engine)
+
+        let startsBefore = engine.startCount
+        engine.stop()
+        engine.setDevice("CADefaultDeviceAggregate-4100-1")
+        recorder.checkForFormatChange()
+        let deadline = Date().addingTimeInterval(5)
+        while engine.startCount == startsBefore, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThan(engine.startCount, startsBefore, "the engine was not started again")
+        try feed(engine)
+
+        let recording = recorder.stop()
+        XCTAssertFalse(recording.spannedDevices, "a rebuild onto a new aggregate was taken for a second device")
+        XCTAssertEqual(AppDelegate.calibrationTarget(for: recording), "BuiltInMicrophoneDevice")
     }
 
     /// A take that recorded on one device teaches that device.

@@ -270,8 +270,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// measured it yet.
     ///
     /// The key is the one the recorder starts on and the one ``learn(from:)``
-    /// writes: the CoreAudio UID of the device, resolved through the catalog at
-    /// the key press. It is read from the configuration at the moment it is
+    /// writes: the microphone the engine opened, looked up through the system's
+    /// default-route aggregate (``RecordingInputIdentity``). It is read from the configuration at the moment it is
     /// used, so a take trimmed after a stop uses the floor that take just
     /// taught the book. A device with no entry has no floor, and a clip with no
     /// floor is sent exactly as it was recorded rather than trimmed on a guess.

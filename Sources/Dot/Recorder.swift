@@ -440,9 +440,20 @@ protocol CaptureEngine: AnyObject {
     var isRunning: Bool { get }
     /// The UID of the device the input is running on, read from the audio unit.
     ///
-    /// The engine is the only witness of what it opened, so this is the take's
-    /// identity rather than the device the configuration or the cache expected.
+    /// The engine is the only witness of what it opened. This is the raw answer
+    /// an explicit route is verified against.
     func currentDeviceUID() -> String?
+    /// The microphone a take on the default route is filed under.
+    ///
+    /// It is ``currentDeviceUID()`` unless the engine runs on the system's
+    /// default-route aggregate, whose UID changes with every launch and every
+    /// rebuild; then it is the microphone inside it, or `nil` when the
+    /// aggregate names no single one. See ``RecordingInputIdentity``.
+    func recordingDeviceUID() -> String?
+}
+
+extension CaptureEngine {
+    func recordingDeviceUID() -> String? { currentDeviceUID() }
 }
 
 /// The microphone, through `AVAudioEngine`.
@@ -526,6 +537,21 @@ final class LiveCaptureEngine: CaptureEngine, @unchecked Sendable {
     func currentDeviceUID() -> String? {
         guard let unit = engine.inputNode.audioUnit else { return nil }
         return CoreAudioInput.deviceUID(of: unit)
+    }
+
+    func recordingDeviceUID() -> String? {
+        guard let unit = engine.inputNode.audioUnit,
+              let readback = CoreAudioInput.readback(of: unit)
+        else { return nil }
+        let microphone = RecordingInputIdentity.microphoneUID(for: readback)
+        if RecordingInputIdentity.isDefaultWrapper(uid: readback.uid, isAggregate: readback.isAggregate) {
+            Log.shared.info("microphone.identity", [
+                "opened": .string(readback.uid),
+                "microphone": microphone.map { .string($0) } ?? .null,
+                "input_members": .int(readback.inputMemberUIDs.count),
+            ])
+        }
+        return microphone
     }
 }
 
@@ -879,7 +905,7 @@ final class CaptureSession: @unchecked Sendable {
             // an explicit route may be admitted. An unreadable unit fails closed.
             let actual = engine.currentDeviceUID()
             guard let actual, actual == requestedDeviceUID else {
-                deviceMismatch = (requestedDeviceUID, reported ?? "unknown")
+                deviceMismatch = (requestedDeviceUID, actual ?? "unknown")
                 rejectCandidate(engine: engine)
                 throw RecorderError.noInputDevice
             }
@@ -1446,7 +1472,7 @@ final class Recorder {
         /// The engine is the only witness of what it opened. A test supplies a
         /// reader whose answer is not the device the default lookup would name,
         /// which is what proves the take is labelled by the engine.
-        var openedDeviceUID: @Sendable (CaptureEngine) -> String? = { $0.currentDeviceUID() }
+        var openedDeviceUID: @Sendable (CaptureEngine) -> String? = { $0.recordingDeviceUID() }
         /// Writes a warning line. The app's own is ``Log``.
         var logWarning: @Sendable (String, [String: LogValue]) -> Void = {
             Log.shared.warn($0, $1)
