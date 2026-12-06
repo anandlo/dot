@@ -31,8 +31,8 @@ final class RewriteVersionTests: XCTestCase {
 
     func testAppendingKeepsRequestOrderAndSelectsTheNewVersion() {
         var card = card()
-        card.append(id: 1, style: .concise, text: concise, warning: nil)
-        card.append(id: 2, style: .prompt, text: formal, warning: nil)
+        card.append(id: 1, style: .concise, text: concise)
+        card.append(id: 2, style: .prompt, text: formal)
         XCTAssertEqual(card.versions.map(\.id), [0, 1, 2])
         XCTAssertEqual(card.versions.map(\.title), ["Original", "Concise", "Agent prompt"])
         XCTAssertEqual(card.versions.map(\.text), [original, concise, formal])
@@ -42,8 +42,8 @@ final class RewriteVersionTests: XCTestCase {
 
     func testARepeatedStyleGetsADistinctIdAndOrdinal() {
         var card = card()
-        card.append(id: 1, style: .concise, text: concise, warning: nil)
-        card.append(id: 2, style: .concise, text: "Priya gets the report by 5 pm.", warning: nil)
+        card.append(id: 1, style: .concise, text: concise)
+        card.append(id: 2, style: .concise, text: "Priya gets the report by 5 pm.")
         let repeats = card.versions.filter { $0.styleID == "concise" }
         XCTAssertEqual(repeats.map(\.id), [1, 2])
         XCTAssertEqual(repeats.map(\.ordinal), [1, 2])
@@ -54,8 +54,8 @@ final class RewriteVersionTests: XCTestCase {
 
     func testNavigationStopsAtBothEndsAndNeverWraps() {
         var card = card()
-        card.append(id: 1, style: .concise, text: concise, warning: nil)
-        card.append(id: 2, style: .prompt, text: formal, warning: nil)
+        card.append(id: 1, style: .concise, text: concise)
+        card.append(id: 2, style: .prompt, text: formal)
         XCTAssertEqual(card.selectedVersionID, 2)
         XCTAssertFalse(card.canGoNext)
         XCTAssertFalse(card.goNext())
@@ -72,7 +72,7 @@ final class RewriteVersionTests: XCTestCase {
 
     func testSelectingAVersionClearsADeliveryOutcomeButNotTheVersions() {
         var card = card()
-        card.append(id: 1, style: .concise, text: concise, warning: nil)
+        card.append(id: 1, style: .concise, text: concise)
         card.phase = .copied(versionID: 1)
         card.note = RewriteCard.clipboardNote
         XCTAssertTrue(card.select(versionID: 0))
@@ -86,7 +86,7 @@ final class RewriteVersionTests: XCTestCase {
         var card = card()
         XCTAssertFalse(card.showsRewrite)
         XCTAssertEqual(card.bodyText, original)
-        card.append(id: 1, style: .concise, text: concise, warning: nil)
+        card.append(id: 1, style: .concise, text: concise)
         XCTAssertTrue(card.showsRewrite)
         XCTAssertEqual(card.bodyText, concise)
         card.select(versionID: 0)
@@ -97,7 +97,7 @@ final class RewriteVersionTests: XCTestCase {
 
     func testADraftIsShownInsteadOfTheSelectionWhileItStreams() {
         var card = card()
-        card.append(id: 1, style: .concise, text: concise, warning: nil)
+        card.append(id: 1, style: .concise, text: concise)
         card.phase = .rewriting(styleID: "formal", title: "Formal")
         card.draft = "Please send"
         XCTAssertTrue(card.showsRewrite)
@@ -106,22 +106,9 @@ final class RewriteVersionTests: XCTestCase {
         XCTAssertFalse(card.canDeliverSelected, "an arriving draft can be delivered")
     }
 
-    func testABlockedDraftIsShownAndHidesTheChips() {
-        var card = card()
-        card.phase = .blocked(styleID: "concise", error: FaithfulnessCheck.numberChanged)
-        card.draft = concise
-        card.draftWarning = FaithfulnessCheck.nameChanged
-        XCTAssertTrue(card.showsRewrite)
-        XCTAssertTrue(card.isBlocked)
-        XCTAssertFalse(card.showsChips)
-        XCTAssertEqual(card.bodyText, concise)
-        XCTAssertEqual(card.warning, FaithfulnessCheck.nameChanged)
-        XCTAssertFalse(card.canDeliverSelected)
-    }
-
     func testRebaseClearsOlderVersionsAndKeepsTheNewOriginal() {
         var card = card()
-        card.append(id: 1, style: .concise, text: concise, warning: nil)
+        card.append(id: 1, style: .concise, text: concise)
         let changed = "Send the report to Priya tomorrow."
         XCTAssertTrue(card.rebase(original: changed))
         XCTAssertEqual(card.original, changed)
@@ -369,7 +356,7 @@ final class RewriteVersionTests: XCTestCase {
     func testAReadableVersionWithAnImpossibleIDIsKeptUnderASafeOne() {
         let snapshot = RewriteSnapshot(
             versions: [
-                RewriteVersion(id: 3, origin: .style("gone"), title: "Removed", text: "kept", ordinal: 2, warning: "w"),
+                RewriteVersion(id: 3, origin: .style("gone"), title: "Removed", text: "kept", ordinal: 2),
                 RewriteVersion(id: 3, origin: .style("concise"), title: "Concise", text: "duplicate", ordinal: 1),
                 RewriteVersion(id: Int.max, origin: .style("concise"), title: "Concise", text: "huge", ordinal: 1),
             ],
@@ -380,7 +367,6 @@ final class RewriteVersionTests: XCTestCase {
         XCTAssertEqual(normalized?.versions.map(\.id), [3, 4, 5])
         XCTAssertEqual(normalized?.versions.first?.title, "Removed")
         XCTAssertEqual(normalized?.versions.first?.ordinal, 2)
-        XCTAssertEqual(normalized?.versions.first?.warning, "w")
         XCTAssertEqual(normalized?.selectedVersionID, 3)
         XCTAssertEqual(normalized?.nextVersionID, 6)
     }

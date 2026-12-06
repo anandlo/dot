@@ -2,6 +2,16 @@ import AppKit
 import DotCore
 import SwiftUI
 
+/// Which editor sent a callback.
+///
+/// The Original and a finished rewrite use the same native text view. A
+/// callback carries the target the view was created with so a late one from
+/// the outgoing editor can never land on the other surface.
+enum InlineEditTarget: Equatable {
+    case original(transcript: Int)
+    case version(take: Int, id: Int)
+}
+
 /// The actions the island can perform.
 ///
 /// The HUD does not know what Stop, Copy or History do: it only knows where
@@ -17,9 +27,9 @@ struct HUDActions {
     /// Pastes the transcript again.
     var paste: (() -> Void)? = nil
     /// Copies one reviewed version, named at the moment of the click.
-    var copyVersion: ((String) -> Void)? = nil
+    var copyVersion: ((Int, Int, String) -> Void)? = nil
     /// Writes one reviewed version where the transcript was, or copies it.
-    var pasteVersion: ((String) -> Void)? = nil
+    var pasteVersion: ((Int, Int, String) -> Void)? = nil
     /// Selects the original version.
     var selectOriginal: (() -> Void)? = nil
     /// Selects the version before the current one.
@@ -33,11 +43,15 @@ struct HUDActions {
     /// Opens the settings window.
     var settings: (() -> Void)? = nil
     /// Begins inline editing of the transcript right inside the HUD island.
-    var beginInlineEdit: (() -> Void)? = nil
+    var beginInlineEdit: ((InlineEditTarget) -> Bool)? = nil
+    /// Whether a native text change is allowed for this editor right now.
+    var canEditInline: ((InlineEditTarget) -> Bool)? = nil
     /// Concludes inline editing of the transcript inside the HUD island.
-    var endInlineEdit: (() -> Void)? = nil
-    /// Updates the transcript text as the user edits inline inside the HUD island.
-    var updateTranscript: ((String) -> Void)? = nil
+    var endInlineEdit: ((InlineEditTarget) -> Void)? = nil
+    /// Updates the text as the user edits inline inside the HUD island.
+    var updateTranscript: ((InlineEditTarget, String) -> Void)? = nil
+    /// The take token the version editor is created against.
+    var rewriteTake: (() -> Int)? = nil
     /// Dismisses the card.
     var close: (() -> Void)? = nil
     /// Runs one rewrite style from the chip row.
@@ -47,10 +61,6 @@ struct HUDActions {
     /// Legacy anchored undo. Kept for the dead internal path; a cursor paste
     /// never sets `canUndo`, so the button is not drawn.
     var undoRewrite: (() -> Void)? = nil
-    /// Applies a rewrite the check refused.
-    var applyRewriteAnyway: (() -> Void)? = nil
-    /// Returns to the chips without writing the refused rewrite.
-    var keepOriginal: (() -> Void)? = nil
 }
 
 /// The card.
@@ -465,7 +475,7 @@ struct HUDView: View {
                     .fixedSize()
 
                 if card?.canUndo == true {
-                    RewriteCapsuleButton(title: "Undo", isPrimary: false) {
+                    RewriteCapsuleButton(title: "Undo") {
                         actions.undoRewrite?()
                     }
                     .accessibilityLabel("Undo the rewrite")
@@ -553,45 +563,11 @@ struct HUDView: View {
         return HUDHeader.accessibilityLabel(for: card, delivery: delivery, destination: destination)
     }
 
-    /// Whether the mechanical check badge is drawn.
-    ///
-    /// It appears for a completed model version, not while the draft is still
-    /// arriving and not for the original. The word is "Checked" or "Review",
-    /// never "Faithful": the check is a short list of mechanical rules, not a
-    /// proof that the meaning survived.
-    ///
-    /// It is not drawn while the header is acknowledging that same version's
-    /// delivery. "COPIED" beside "Review" reads as a contradiction — one says
-    /// the version left the card, the other asks whether it was safe to use —
-    /// and the acknowledgement is the newer and more specific fact. The warning
-    /// is not discarded: it stays on the version, the badge returns as soon as
-    /// the selection moves, and a delivery recorded for another version changes
-    /// nothing here.
-    static func showsCheckBadge(_ card: RewriteCard) -> Bool {
-        guard !card.isStreaming, !card.isBlocked, !card.selectedVersion.isOriginal else {
-            return false
-        }
-        switch card.phase {
-        case .applied(let versionID), .copied(let versionID):
-            return card.selectedVersionID != versionID
-        case .failed:
-            // The header names the failure itself; a check badge beside it
-            // would be a second verdict on a version the failure never
-            // produced.
-            return false
-        case .offered, .rewriting, .blocked:
-            return true
-        }
-    }
-
-    /// The room the title has once the badge is drawn, and once the legacy
-    /// Undo capsule is drawn when a card still carries one.
+    /// The room the title has once the legacy Undo capsule is drawn, when a
+    /// card still carries one.
     private func headerTitleCap(for card: RewriteCard?) -> CGFloat {
         var cap = HUDHeader.maximumTitleWidth
         guard let card else { return cap }
-        if Self.showsCheckBadge(card) {
-            cap -= 72
-        }
         if card.canUndo {
             cap -= 54
         }
@@ -603,18 +579,15 @@ struct HUDView: View {
     @ViewBuilder
     private func transcriptBody(_ text: String, height: CGFloat? = nil) -> some View {
         HUDInlineTranscriptView(
+            target: .original(transcript: model.transcriptIdentity),
             text: text,
             isEditing: model.isEditingTranscript,
             usesSystemInk: usesSystemInk,
-            onBeginEditing: {
-                actions.beginInlineEdit?()
-            },
-            onEndEditing: {
-                actions.endInlineEdit?()
-            },
-            onUpdateText: { updated in
-                model.updateTranscriptText(updated)
-                actions.updateTranscript?(updated)
+            onBeginEditing: { actions.beginInlineEdit?($0) ?? false },
+            canEdit: { actions.canEditInline?($0) ?? false },
+            onEndEditing: { actions.endInlineEdit?($0) },
+            onUpdateText: { target, updated in
+                actions.updateTranscript?(target, updated)
             }
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -632,7 +605,7 @@ struct HUDView: View {
     /// A request that has not sent its first token has no words of its own: the
     /// body is still the version the person was reading. Drawing it with the
     /// view that drew it before the click keeps the words exactly where they
-    /// were — the transcript view and the draft view are two different layouts,
+    /// were: a streaming draft and the finished version use different bodies,
     /// so switching at the click would move the paragraph for the second before
     /// the service answers. A selected rewrite keeps the draft's view even
     /// before the first token, because the words on the card are then the
@@ -646,7 +619,7 @@ struct HUDView: View {
     }
 
     /// The height of the body once the rewrite layer has taken its rows.
-    private func transcriptBodyHeight(_ card: RewriteCard) -> CGFloat {
+    func transcriptBodyHeight(_ card: RewriteCard) -> CGFloat {
         max(
             0,
             model.cardSize.height - HUDTheme.headerHeight - 1 - HUD.rewriteExtraHeight(card)
@@ -866,16 +839,24 @@ struct HUDView: View {
         case .stopRewrite: actions.cancelRewrite?()
         case .cancel: actions.cancel?()
         case .copy:
-            if versioned, let text = model.rewrite?.selectedVersion.text,
-               model.rewrite?.canDeliverSelected == true {
-                actions.copyVersion?(text)
+            if versioned, let card = model.rewrite,
+               card.canDeliverSelected {
+                actions.copyVersion?(
+                    card.selectedVersion.id,
+                    actions.rewriteTake?() ?? 0,
+                    card.selectedVersion.text
+                )
             } else {
                 actions.copy?()
             }
         case .paste:
-            if versioned, let text = model.rewrite?.selectedVersion.text,
-               model.rewrite?.canDeliverSelected == true {
-                actions.pasteVersion?(text)
+            if versioned, let card = model.rewrite,
+               card.canDeliverSelected {
+                actions.pasteVersion?(
+                    card.selectedVersion.id,
+                    actions.rewriteTake?() ?? 0,
+                    card.selectedVersion.text
+                )
             } else {
                 actions.paste?()
             }
@@ -1758,10 +1739,6 @@ private struct FrameRewriteIdentity: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .accessibilityLabel(Text(accessibilityTitle))
         }
-
-        if let card, !announcing, HUDView.showsCheckBadge(card) {
-            RewriteCheckBadge(warning: card.warning)
-        }
     }
 }
 
@@ -1925,12 +1902,14 @@ private final class HUDTranscriptScrollView: NSScrollView {
 }
 
 struct HUDInlineTranscriptView: NSViewRepresentable {
+    let target: InlineEditTarget
     let text: String
     let isEditing: Bool
     let usesSystemInk: Bool
-    var onBeginEditing: () -> Void
-    var onEndEditing: () -> Void
-    var onUpdateText: (String) -> Void
+    var onBeginEditing: (InlineEditTarget) -> Bool
+    var canEdit: (InlineEditTarget) -> Bool
+    var onEndEditing: (InlineEditTarget) -> Void
+    var onUpdateText: (InlineEditTarget, String) -> Void
 
     /// The fixed cream on Black, or AppKit's adaptive label colour on Glass.
     private var inkColor: NSColor {
@@ -2007,10 +1986,12 @@ struct HUDInlineTranscriptView: NSViewRepresentable {
         ]
 
         textView.onMouseDownStartEditing = { [weak coordinator = context.coordinator] in
-            coordinator?.parent.onBeginEditing()
+            guard let coordinator else { return false }
+            return coordinator.parent.onBeginEditing(coordinator.parent.target)
         }
         textView.onFinishEditing = { [weak coordinator = context.coordinator] in
-            coordinator?.parent.onEndEditing()
+            guard let coordinator else { return }
+            coordinator.parent.onEndEditing(coordinator.parent.target)
         }
 
         context.coordinator.applyAttributedText(text, to: textView)
@@ -2127,15 +2108,32 @@ struct HUDInlineTranscriptView: NSViewRepresentable {
             }
         }
 
+        func textView(
+            _ textView: NSTextView,
+            shouldChangeTextIn affectedCharRange: NSRange,
+            replacementString: String?
+        ) -> Bool {
+            parent.canEdit(parent.target)
+        }
+
         func textDidChange(_ notification: Notification) {
             guard !isUpdatingProgrammatically,
                   let textView = notification.object as? NSTextView else { return }
-            parent.onUpdateText(textView.string)
+            guard parent.canEdit(parent.target) else {
+                // If AppKit or an input method still changed the field, put the
+                // bound words back before the next frame can show them.
+                guard textView.string != parent.text else { return }
+                isUpdatingProgrammatically = true
+                applyAttributedText(parent.text, to: textView)
+                isUpdatingProgrammatically = false
+                return
+            }
+            parent.onUpdateText(parent.target, textView.string)
         }
 
         func textDidEndEditing(_ notification: Notification) {
             guard !isUpdatingProgrammatically else { return }
-            parent.onEndEditing()
+            parent.onEndEditing(parent.target)
         }
     }
 }
@@ -2144,20 +2142,30 @@ struct HUDInlineTranscriptView: NSViewRepresentable {
 /// or double-click right at the clicked character position, concludes editing
 /// on `Enter` (`Return`), and inserts a newline on `Shift + Enter`.
 final class HUDTranscriptNSTextView: NSTextView {
-    var onMouseDownStartEditing: (() -> Void)?
+    var onMouseDownStartEditing: (() -> Bool)?
     var onFinishEditing: (() -> Void)?
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         true
     }
 
-    override func mouseDown(with event: NSEvent) {
-        onMouseDownStartEditing?()
+    /// Asks the owning view whether this editor may start, and only then
+    /// gives it the key and the focus. A refusal leaves the field unwritable.
+    @discardableResult
+    func beginEditingIfAllowed() -> Bool {
+        let accepted = onMouseDownStartEditing?() ?? true
+        isEditable = accepted
+        guard accepted else { return false }
         if let panel = window as? HUDPanel {
             panel.allowsKey = true
             panel.makeKey()
         }
         window?.makeFirstResponder(self)
+        return true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard beginEditingIfAllowed() else { return }
         super.mouseDown(with: event)
     }
 

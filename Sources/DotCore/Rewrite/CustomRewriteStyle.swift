@@ -95,10 +95,9 @@ public struct RewriteStyle: Sendable, Equatable, Identifiable {
     public var title: String
     /// The instruction the model is given, without the data sentence.
     public var instruction: String
-    /// The range a rewrite of this style may fall into.
+    /// The longest a rewrite of this style is expected to run, relative to its
+    /// input; the upper bound sizes the output cap.
     public var lengthRatio: ClosedRange<Double>
-    /// Whether a disappeared capitalised word is a warning.
-    public var checksNames: Bool
 
     public init(_ id: RewriteStyleID) {
         kind = .builtIn(id)
@@ -106,7 +105,6 @@ public struct RewriteStyle: Sendable, Equatable, Identifiable {
         title = id.title
         instruction = id.template
         lengthRatio = id.lengthRatio
-        checksNames = id.checksNames
     }
 
     public init(_ custom: CustomRewriteStyle) {
@@ -115,7 +113,6 @@ public struct RewriteStyle: Sendable, Equatable, Identifiable {
         title = custom.title
         instruction = custom.wrappedInstruction
         lengthRatio = CustomRewriteStyle.lengthRatio
-        checksNames = true
     }
 
     public static let prompt = RewriteStyle(.prompt)
