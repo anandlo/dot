@@ -605,9 +605,9 @@ struct RewriteChipReveal {
 /// scroll off.
 /// Every chip stays an accessible button; the row itself can take focus and
 /// scroll with the arrow keys, and VoiceOver gets the same two actions by name.
-/// The HUD panel never becomes key, so in the island the chips are a pointer and
-/// an accessibility destination; where the row is hosted in a key window the
-/// arrow keys reach every style.
+/// Only keyboard navigation focuses the row. The island's panel becomes key
+/// while its text is being edited, and a row that took focus from a click
+/// would then draw the system focus ring around the styles.
 struct RewriteChipRow: View {
     let choices: [RewriteStyle]
     let activeStyleID: String?
@@ -864,7 +864,7 @@ struct RewriteChipRow: View {
                 }
                 .frame(height: HUDRewriteLayout.chipHeight)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .focusable()
+                .focusable(interactions: .activate)
                 .onMoveCommand { direction in scroll(direction, proxy: proxy) }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(Text("Transcript versions"))
