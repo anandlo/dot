@@ -4,11 +4,11 @@ import Foundation
 
 /// Runs one rewrite at a time for the transcript card.
 ///
-/// It owns the state machine the card draws: offered, rewriting, blocked,
-/// failed, and the explicit delivery outcomes. A successful request appends a
-/// version; it never writes to another application and it never touches the
-/// clipboard. The stream, the check and the explicit Copy or Paste are separate
-/// steps on purpose, because each can fail in a way the person has to see.
+/// It owns the state machine the card draws: offered, rewriting, failed, and
+/// the explicit delivery outcomes. A successful request appends a version; it
+/// never writes to another application and it never touches the clipboard. The
+/// stream and the explicit Copy or Paste are separate steps on purpose, because
+/// each can fail in a way the person has to see.
 @MainActor
 final class RewriteRunner {
     /// The deadlines of one request.
@@ -40,6 +40,21 @@ final class RewriteRunner {
     /// belongs to a take that is gone.
     var onChange: ((RewriteCard?) -> Void)?
 
+    /// Called once for each batch of edits to a finished version, after the
+    /// coalescing delay or when editing ends. The caller writes the history;
+    /// the runner never logs the edited words.
+    var onVersionEditFlush: ((RewriteCard, RewriteVersion) -> Void)?
+
+    /// How long a version edit waits for another keystroke before it is saved.
+    static let versionEditFlushDelay: TimeInterval = 1.0
+
+    /// One session of editing one finished version.
+    private struct VersionEditSession {
+        let take: Int
+        let versionID: Int
+        var lastNonBlankText: String?
+    }
+
     /// The layer the card draws, or `nil` when the take has no rewrite offer.
     private(set) var card: RewriteCard? {
         didSet { onChange?(card) }
@@ -47,6 +62,8 @@ final class RewriteRunner {
 
     /// The selected version, when the card is showing one.
     var selectedVersion: RewriteVersion? { card?.selectedVersion }
+    /// The token of the take the current card belongs to.
+    var currentTake: Int { take }
 
     private let factory: any RewriteProviderFactory
     private let textFields: any TextFieldAccess
@@ -105,10 +122,17 @@ final class RewriteRunner {
     /// Agent prompt.
     ///
     /// The block is captured when the request starts rather than read when the
-    /// version is appended: the answer, the check and the block are one act,
-    /// and a settings change in between must not rewrite a version that was
-    /// generated under other rules.
+    /// version is appended, so a settings change in between cannot rewrite a
+    /// version that was generated under other rules.
     private var pendingStandingRules: String?
+
+    /// The version being edited, tied to the take that offered it.
+    private var versionEdit: VersionEditSession?
+    /// Whether the current batch has an unsaved edit.
+    private var versionEditIsDirty = false
+    /// The timer that saves a quiet batch.
+    private var versionEditFlushTask: Task<Void, Never>?
+    private let versionEditFlushDelay: TimeInterval
 
     init(
         factory: any RewriteProviderFactory,
@@ -119,6 +143,7 @@ final class RewriteRunner {
         },
         now: @escaping () -> Date = Date.init,
         timing: Timing = .default,
+        versionEditFlushDelay: TimeInterval = 1.0,
         ownProcessIdentifier: Int32 = ProcessInfo.processInfo.processIdentifier,
         ownBundleIdentifier: String = Bundle.main.bundleIdentifier ?? "",
         applicationName: @escaping (Int32) -> String? = {
@@ -131,6 +156,7 @@ final class RewriteRunner {
         self.frontmost = frontmost
         self.now = now
         self.timing = timing
+        self.versionEditFlushDelay = versionEditFlushDelay
         self.ownProcessIdentifier = ownProcessIdentifier
         self.ownBundleIdentifier = ownBundleIdentifier
         self.applicationName = applicationName
@@ -225,6 +251,7 @@ final class RewriteRunner {
         saved: RewriteSnapshot? = nil,
         at takenAt: Date? = nil
     ) -> Bool {
+        endVersionEdit()
         cancelWork()
         take += 1
         self.destination = destination
@@ -280,6 +307,7 @@ final class RewriteRunner {
         guard !text.isEmpty else { return false }
         let seeded = Self.seeded(saved, original: text)
         guard seeded.versions.count > 1 else { return false }
+        endVersionEdit()
         cancelWork()
         take += 1
         destination = nil
@@ -338,6 +366,7 @@ final class RewriteRunner {
 
     /// Forgets the layer, with no note and no attempt left running.
     func reset() {
+        endVersionEdit()
         cancelWork()
         take += 1
         anchor = nil
@@ -403,6 +432,7 @@ final class RewriteRunner {
     /// changes nothing outside the card.
     func select(versionID: Int) {
         guard card?.versions.contains(where: { $0.id == versionID }) == true else { return }
+        endVersionEdit()
         cancelWork()
         settleDraft()
         card?.select(versionID: versionID)
@@ -411,6 +441,7 @@ final class RewriteRunner {
     /// Selects the version before the current one.
     func selectPrevious() {
         guard card?.canGoPrevious == true else { return }
+        endVersionEdit()
         cancelWork()
         settleDraft()
         card?.goPrevious()
@@ -419,6 +450,7 @@ final class RewriteRunner {
     /// Selects the version after the current one.
     func selectNext() {
         guard card?.canGoNext == true else { return }
+        endVersionEdit()
         cancelWork()
         settleDraft()
         card?.goNext()
@@ -430,31 +462,182 @@ final class RewriteRunner {
         cancelWork()
         card?.phase = .offered
         card?.draft = ""
-        card?.draftWarning = nil
         card?.note = nil
     }
 
-    /// Accepts a draft the check refused, as a version, without delivering it.
-    func useAnyway() {
-        guard let current = card,
-              case .blocked(let styleID, _) = current.phase,
-              let style = current.choices.first(where: { $0.id == styleID })
-        else { return }
-        let text = current.draft
-        let warning = current.draftWarning
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            fail(note: RewriteCard.failureNote)
-            return
-        }
-        cancelWork()
-        appendVersion(style: style, text: deliveredWords(text, style: style), warning: warning)
+    // MARK: - Editing a finished version
+
+    /// Starts editing one finished version of the current take.
+    ///
+    /// The take and the version id are captured here. An edit that arrives
+    /// after the take has been replaced or the card has gone is ignored, so a
+    /// late keystroke from a dismissed card cannot land on a new one.
+    @discardableResult
+    func beginVersionEdit(versionID: Int) -> Bool {
+        beginVersionEdit(take: take, versionID: versionID)
     }
 
-    /// Returns to the original without writing anything.
-    func keepOriginal() {
-        guard card != nil else { return }
-        cancelWork()
-        card?.keepOriginal()
+    /// Starts editing a version of one named take, rejecting a token from a
+    /// take that has since been replaced.
+    @discardableResult
+    func beginVersionEdit(take: Int, versionID: Int) -> Bool {
+        guard take == self.take,
+              let current = card,
+              !current.isStreaming,
+              versionID != 0,
+              current.selectedVersionID == versionID
+        else { return false }
+        // A second click in the same field must not seed the session from a
+        // blank that an earlier session had not yet restored.
+        if let session = versionEdit,
+           session.take == take,
+           session.versionID == versionID { return true }
+        endVersionEdit()
+        guard let version = card?.versions.first(where: { $0.id == versionID }) else { return false }
+        versionEdit = VersionEditSession(
+            take: take,
+            versionID: versionID,
+            lastNonBlankText: version.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? nil
+                : version.text
+        )
+        return true
+    }
+
+    /// Applies one keystroke to the session's version.
+    @discardableResult
+    func editVersion(_ text: String) -> Bool {
+        guard let session = versionEdit else { return false }
+        return editVersion(take: session.take, versionID: session.versionID, text: text)
+    }
+
+    /// Applies a keystroke only when its take and id match the active session
+    /// and the card still shows that version. A late callback is a no-op.
+    @discardableResult
+    func editVersion(take: Int, versionID: Int, text: String) -> Bool {
+        guard let session = versionEdit,
+              session.take == take,
+              session.versionID == versionID,
+              self.take == take,
+              var current = card,
+              current.selectedVersionID == versionID,
+              !current.isStreaming,
+              current.editVersion(id: versionID, text: text)
+        else { return false }
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            versionEdit?.lastNonBlankText = text
+        }
+        versionEditIsDirty = true
+        card = current
+        scheduleVersionEditFlush()
+        return true
+    }
+
+    /// Ends editing, restores the last non-blank words when the field was
+    /// emptied, and writes the batch immediately.
+    func endVersionEdit() {
+        guard let session = versionEdit else { return }
+        if session.take == take,
+           var current = card,
+           let version = current.versions.first(where: { $0.id == session.versionID }),
+           version.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let fallback = session.lastNonBlankText,
+           current.editVersion(id: session.versionID, text: fallback) {
+            versionEditIsDirty = true
+            card = current
+        }
+        flushVersionEdit()
+        versionEdit = nil
+    }
+
+    /// Whether this batch has an edit the history has not written yet.
+    var isVersionEditPending: Bool { versionEditIsDirty }
+
+    private func scheduleVersionEditFlush() {
+        versionEditFlushTask?.cancel()
+        let capturedTake = take
+        let delay = versionEditFlushDelay
+        versionEditFlushTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, !Task.isCancelled, self.take == capturedTake else { return }
+            self.flushVersionEdit()
+        }
+    }
+
+    private func flushVersionEdit() {
+        versionEditFlushTask?.cancel()
+        versionEditFlushTask = nil
+        guard versionEditIsDirty,
+              let session = versionEdit,
+              session.take == take,
+              var current = card,
+              let version = current.versions.first(where: { $0.id == session.versionID })
+        else {
+            versionEditIsDirty = false
+            return
+        }
+        versionEditIsDirty = false
+        // A quiet flush must not hand a blank field to history: the snapshot
+        // would drop the version and its selection. Save the last non-blank
+        // words in a copy and leave the live field blank until editing ends.
+        if version.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let fallback = session.lastNonBlankText,
+           current.editVersion(id: version.id, text: fallback) {
+            current.versions.first { $0.id == version.id }.map { saved in
+                Log.shared.info("rewrite.version.edited", [
+                    "version": .int(saved.id),
+                    "style": .string(saved.styleID ?? "original"),
+                    "characters": .int(saved.text.count),
+                ])
+                onVersionEditFlush?(current, saved)
+            }
+            return
+        }
+        Log.shared.info("rewrite.version.edited", [
+            "version": .int(version.id),
+            "style": .string(version.styleID ?? "original"),
+            "characters": .int(version.text.count),
+        ])
+        onVersionEditFlush?(current, version)
+    }
+
+    /// The words a Copy or Paste delivers, even while the field is blank.
+    ///
+    /// A blank edit is temporary: the last non-blank words are what the person
+    /// meant to keep, and they are restored when editing ends. A delivery in
+    /// between must use the same words.
+    private func deliveryText(for version: RewriteVersion) -> String {
+        let fallback = versionEdit?.take == take && versionEdit?.versionID == version.id
+            ? versionEdit?.lastNonBlankText
+            : nil
+        if version.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let fallback { return fallback }
+        return version.text
+    }
+
+    /// The version a click named, checked against the current card and take.
+    ///
+    /// The words are resolved here, inside the runner; the button's text is
+    /// only a check on the older text-based callers.
+    private func deliveryContext(
+        versionID: Int,
+        take: Int,
+        matching text: String? = nil
+    ) -> (card: RewriteCard, version: RewriteVersion, words: String)? {
+        guard take == self.take,
+              let current = card,
+              current.canDeliverSelected,
+              current.selectedVersionID == versionID,
+              let version = current.versions.first(where: { $0.id == versionID })
+        else { return nil }
+        let words = deliveryText(for: version)
+        if let text,
+           text != words,
+           !(version.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+             && text == version.text) {
+            return nil
+        }
+        return (current, version, words)
     }
 
     // MARK: - Explicit delivery
@@ -465,18 +648,28 @@ final class RewriteRunner {
     ///   never copy a different version than the one it named.
     /// - Returns: whether the clipboard was written.
     @discardableResult
-    func copySelected(_ text: String) -> Bool {
-        guard let current = card,
-              current.canDeliverSelected,
-              current.selectedVersion.text == text
+    func copySelected(_ requestedText: String) -> Bool {
+        guard let current = card else { return false }
+        return copySelected(versionID: current.selectedVersion.id, take: take, matching: requestedText)
+    }
+
+    /// Copies the version and take the button named, resolving the words here.
+    @discardableResult
+    func copySelected(versionID: Int, take: Int) -> Bool {
+        copySelected(versionID: versionID, take: take, matching: nil)
+    }
+
+    private func copySelected(versionID: Int, take: Int, matching: String?) -> Bool {
+        guard let context = deliveryContext(versionID: versionID, take: take, matching: matching)
         else { return false }
-        copyToClipboard(text)
-        card?.phase = .copied(versionID: current.selectedVersion.id)
+        endVersionEdit()
+        copyToClipboard(context.words)
+        card?.phase = .copied(versionID: context.version.id)
         card?.note = nil
         Log.shared.info("rewrite.version.copied", [
-            "version": .int(current.selectedVersion.id),
-            "style": .string(current.selectedVersion.styleID ?? "original"),
-            "characters": .int(text.count),
+            "version": .int(context.version.id),
+            "style": .string(context.version.styleID ?? "original"),
+            "characters": .int(context.words.count),
         ])
         return true
     }
@@ -505,19 +698,38 @@ final class RewriteRunner {
     }
 
     @discardableResult
-    func pasteSelected(_ text: String) -> Bool {
-        pasteSelectedOutcome(text) == .pasted
+    func pasteSelected(_ requestedText: String) -> Bool {
+        pasteSelectedOutcome(requestedText) == .pasted
+    }
+
+    /// Writes the version and take the button named, resolving the words here.
+    @discardableResult
+    func pasteSelectedOutcome(versionID: Int, take: Int) -> RewriteDeliveryOutcome {
+        pasteSelectedOutcome(versionID: versionID, take: take, matching: nil)
     }
 
     /// Writes the selected version at the current cursor or selection and
     /// distinguishes a true cursor paste from a clipboard fallback or no-op.
     @discardableResult
-    func pasteSelectedOutcome(_ text: String) -> RewriteDeliveryOutcome {
-        guard let current = card,
-              current.canDeliverSelected,
-              current.selectedVersion.text == text,
-              let selected = current.versions.first(where: { $0.id == current.selectedVersion.id })
+    func pasteSelectedOutcome(_ requestedText: String) -> RewriteDeliveryOutcome {
+        guard let current = card else { return .ignored }
+        return pasteSelectedOutcome(
+            versionID: current.selectedVersion.id,
+            take: take,
+            matching: requestedText
+        )
+    }
+
+    private func pasteSelectedOutcome(
+        versionID: Int,
+        take: Int,
+        matching: String?
+    ) -> RewriteDeliveryOutcome {
+        guard let context = deliveryContext(versionID: versionID, take: take, matching: matching)
         else { return .ignored }
+        let text = context.words
+        let selected = context.version
+        endVersionEdit()
 
         // The field is captured at the click. The selection comes from this
         // read, never from an old insertion anchor.
@@ -611,7 +823,6 @@ final class RewriteRunner {
         case .replace:
             card?.phase = .offered
             card?.draft = ""
-            card?.draftWarning = nil
             card?.note = nil
             card?.canUndo = false
             card?.select(versionID: 0)
@@ -620,7 +831,6 @@ final class RewriteRunner {
             copyToClipboard(current.original)
             card?.phase = .offered
             card?.draft = ""
-            card?.draftWarning = nil
             card?.note = nil
             card?.canUndo = false
             card?.select(versionID: 0)
@@ -634,6 +844,7 @@ final class RewriteRunner {
     /// one line. An edit is an explicit act, unlike copying or navigating.
     func rebaseOriginal(_ text: String) {
         guard var current = card else { return }
+        endVersionEdit()
         cancelWork()
         anchor = nil
         nextVersionID = 1
@@ -650,6 +861,7 @@ final class RewriteRunner {
     /// must not start for a style that is switched off, has no key, or is
     /// longer than the service accepts.
     private func request(_ style: RewriteStyle, configuration: RewriteConfiguration) {
+        endVersionEdit()
         guard let current = card,
               configuration.style(for: style.id) != nil,
               generationChoices(for: current.original, configuration: configuration)
@@ -673,7 +885,6 @@ final class RewriteRunner {
         var running = current
         running.phase = .rewriting(styleID: style.id, title: style.title)
         running.draft = ""
-        running.draftWarning = nil
         running.note = nil
         running.lastNavigation = nil
         card = running
@@ -962,13 +1173,7 @@ final class RewriteRunner {
         return AttemptOutput(text: accumulated, stop: stop, hitCap: hitCap)
     }
 
-    /// Checks the finished rewrite and keeps it, or asks first.
-    ///
-    /// The check reads the model's answer as the model wrote it, trimmed: the
-    /// standing rules an Agent prompt carries are Dot's own block and are added
-    /// after the check, so neither the numbers, the negations, the names nor
-    /// the length band are measured against words the person never asked the
-    /// model for.
+    /// Keeps a finished rewrite as a version.
     private func finish(
         style: RewriteStyle,
         text: String,
@@ -976,32 +1181,15 @@ final class RewriteRunner {
         take takeToken: Int
     ) {
         guard generation == token,
-              take == takeToken,
-              let current = card
+              take == takeToken
         else { return }
         let output = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !output.isEmpty else {
             fail(note: RewriteCard.failureNote)
             return
         }
-        let report = FaithfulnessCheck.check(
-            original: current.original,
-            rewrite: output,
-            style: style
-        )
-        guard let error = report.firstError else {
-            cancelWork()
-            appendVersion(
-                style: style,
-                text: deliveredWords(output, style: style),
-                warning: report.firstWarning
-            )
-            return
-        }
-        card?.phase = .blocked(styleID: style.id, error: error)
-        card?.draft = output
-        card?.draftWarning = report.firstWarning
-        card?.note = nil
+        cancelWork()
+        appendVersion(style: style, text: deliveredWords(output, style: style))
     }
 
     /// The words a version carries: the model's answer, then Dot's block.
@@ -1019,20 +1207,19 @@ final class RewriteRunner {
         return RewritePrompt.delivered(output, standingRules: pendingStandingRules)
     }
 
-    private func appendVersion(style: RewriteStyle, text: String, warning: String?) {
+    private func appendVersion(style: RewriteStyle, text: String) {
         guard var current = card else { return }
         let id = nextVersionID
         nextVersionID += 1
-        current.append(id: id, style: style, text: text, warning: warning)
+        current.append(id: id, style: style, text: text)
         card = current
     }
 
-    /// Clears a refused or running draft after a selection change.
+    /// Clears a running draft after a selection change.
     private func settleDraft() {
-        guard var current = card, current.isStreaming || current.isBlocked else { return }
+        guard var current = card, current.isStreaming else { return }
         current.phase = .offered
         current.draft = ""
-        current.draftWarning = nil
         current.note = nil
         card = current
     }
@@ -1081,7 +1268,6 @@ final class RewriteRunner {
         cancelWork()
         card?.phase = .offered
         card?.draft = ""
-        card?.draftWarning = nil
         showNote(note)
     }
 

@@ -100,6 +100,51 @@ enum LiveFailureOutcome: Equatable {
     }
 }
 
+/// How long the live loop waits before it looks at the recording again.
+///
+/// The loop sends one request at a time, so the round trip already spaces the
+/// requests; no wait is added on top of a reply that moved the transcript
+/// forward. The ledger's thresholds decide whether enough new audio has
+/// arrived to send again, and until they do the loop rechecks every ``poll``.
+/// A recheck with samples copies the open audio and runs the VAD over it off
+/// the main actor; in an optimised benchmark the copy and VAD pass took a
+/// median of about 0.2 ms for 10 s of audio and 1.5 to 2 ms for 59 s.
+///
+/// A reply that did not move the ledger, an empty partial, a no-speech answer
+/// or a failure, leaves the same audio due, so an immediate recheck would send
+/// it again at once. Those wait ``backoff`` first, which also keeps a
+/// rate-limited provider from being retried back to back. An empty answer to a
+/// commit still moves the ledger past the committed audio.
+enum LivePacing {
+    /// What the loop did on its last pass.
+    enum Step: Equatable {
+        /// No request was due yet, or the recording has no samples.
+        case nothingDue
+        /// A commit was answered, or a partial came back with text: the ledger
+        /// now covers the audio the request carried.
+        case advanced
+        /// A partial came back empty, the provider reported no speech, or the
+        /// request failed.
+        case stalled
+
+        /// The step after a provider answered a request with `text`, trimmed.
+        init(isCommit: Bool, text: String) {
+            self = isCommit || !text.isEmpty ? .advanced : .stalled
+        }
+    }
+
+    static let poll: Duration = .milliseconds(100)
+    static let backoff: Duration = .milliseconds(350)
+
+    static func delay(after step: Step) -> Duration {
+        switch step {
+        case .nothingDue: poll
+        case .advanced: .zero
+        case .stalled: backoff
+        }
+    }
+}
+
 /// The executor that does one live attempt's CPU work.
 ///
 /// One actor serialises the attempts, so a slow analysis cannot overlap another

@@ -10,7 +10,7 @@ import Foundation
 public enum HUDRewriteLayout {
     /// The height of a chip, in points.
     ///
-    /// The chip row is one line, and ``extraHeight(showsChips:showsActions:noteLines:)``
+    /// The chip row is one line, and ``extraHeight(showsChips:noteLines:)``
     /// budgets it once. Styles that outgrow the card scroll sideways rather
     /// than wrapping, so a new built-in or a long custom label costs width, not
     /// height.
@@ -49,10 +49,6 @@ public enum HUDRewriteLayout {
     /// against the card's 528. The type needs no longer give way, so the point
     /// and a quarter stayed.
     public static let chipFontSize: CGFloat = 11.5
-    /// The size of the dot in the faithfulness badge, in points.
-    public static let badgeDotSize: CGFloat = 6
-    /// The height of the faithfulness badge, in points.
-    public static let badgeHeight: CGFloat = 18
     /// The distance between the body and the first row under it, in points.
     public static let rowTopGap: CGFloat = 12
     /// The gap between a note line and the row under it, in points.
@@ -63,12 +59,10 @@ public enum HUDRewriteLayout {
     public static let noteGap: CGFloat = 6
     /// The size of the note and the error line, in points.
     public static let noteFontSize: CGFloat = 11.5
-    /// The height of a confirmation capsule. The legacy Undo control used the
-    /// same shape; no current cursor paste sets `canUndo`.
+    /// The height of the legacy Undo capsule; no current cursor paste sets
+    /// `canUndo`.
     public static let actionHeight: CGFloat = 24
-    /// The gap between the two confirmation capsules, in points.
-    public static let actionGap: CGFloat = 8
-    /// The padding of a confirmation capsule, on the left and the right.
+    /// The padding of the Undo capsule, on the left and the right.
     public static let actionHPadding: CGFloat = 14
     /// The least height the streaming draft keeps for itself, in points.
     public static let streamingDraftMinHeight: CGFloat = 44
@@ -122,21 +116,15 @@ public enum HUDRewriteLayout {
     ///
     /// - Parameters:
     ///   - showsChips: whether the chip row is drawn.
-    ///   - showsActions: whether the two confirmation capsules are drawn.
     ///   - noteLines: how many note lines sit under the body.
     /// - Returns: the height of everything under the body, or zero.
-    public static func extraHeight(
-        showsChips: Bool,
-        showsActions: Bool,
-        noteLines: Int
-    ) -> CGFloat {
+    public static func extraHeight(showsChips: Bool, noteLines: Int) -> CGFloat {
         var height: CGFloat = 0
         if noteLines > 0 {
             height += noteGap + CGFloat(noteLines) * noteHeight
         }
-        if showsActions || showsChips {
-            height += (noteLines > 0 ? rowGap : rowTopGap)
-            height += showsActions ? actionHeight : chipHeight
+        if showsChips {
+            height += (noteLines > 0 ? rowGap : rowTopGap) + chipHeight
         }
         guard height > 0 else { return 0 }
         return height + HUDState.verticalPadding

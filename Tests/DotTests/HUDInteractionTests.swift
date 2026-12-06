@@ -162,8 +162,8 @@ final class HUDInteractionTests: XCTestCase {
             original: "A transcript with three versions to review.",
             choices: RewriteStyle.builtIns
         )
-        card.append(id: 1, style: .concise, text: "A transcript with three versions.", warning: nil)
-        card.append(id: 2, style: .prompt, text: "## Goal\nReview three versions.", warning: nil)
+        card.append(id: 1, style: .concise, text: "A transcript with three versions.")
+        card.append(id: 2, style: .prompt, text: "## Goal\nReview three versions.")
         card.select(versionID: 0)
 
         let size = HUD.transcriptSize(text: card.original, rewrite: card)
@@ -180,8 +180,8 @@ final class HUDInteractionTests: XCTestCase {
         model.rewrite = card
 
         var actions = HUDActions()
-        actions.copyVersion = { _ in }
-        actions.pasteVersion = { _ in }
+        actions.copyVersion = { _, _, _ in }
+        actions.pasteVersion = { _, _, _ in }
         actions.selectOriginal = {}
         actions.previousVersion = {}
         actions.nextVersion = { next.fulfill() }
@@ -249,7 +249,7 @@ final class HUDInteractionTests: XCTestCase {
             original: "The original words of the transcript.",
             choices: RewriteStyle.builtIns
         )
-        card.append(id: 1, style: .concise, text: "The original words.", warning: nil)
+        card.append(id: 1, style: .concise, text: "The original words.")
 
         let size = CGSize(width: HUDState.transcriptWidth, height: 120)
         let model = HUDModel()
@@ -267,11 +267,11 @@ final class HUDInteractionTests: XCTestCase {
         var actions = HUDActions()
         actions.copy = { XCTFail("the plain transcript copy ran") }
         actions.paste = {}
-        actions.copyVersion = { text in
+        actions.copyVersion = { _, _, text in
             delivered = text
             copied.fulfill()
         }
-        actions.pasteVersion = { _ in }
+        actions.pasteVersion = { _, _, _ in }
         actions.settings = {}
         actions.close = {}
 
@@ -333,7 +333,7 @@ final class HUDInteractionTests: XCTestCase {
             original: "The original words of the transcript.",
             choices: RewriteStyle.builtIns
         )
-        card.append(id: 1, style: .concise, text: "The original words.", warning: nil)
+        card.append(id: 1, style: .concise, text: "The original words.")
 
         let size = HUD.transcriptSize(text: card.original, rewrite: card)
         let model = HUDModel()
@@ -345,8 +345,8 @@ final class HUDInteractionTests: XCTestCase {
         model.rewrite = card
 
         var actions = HUDActions()
-        actions.copyVersion = { _ in }
-        actions.pasteVersion = { _ in }
+        actions.copyVersion = { _, _, _ in }
+        actions.pasteVersion = { _, _, _ in }
         actions.selectOriginal = { selectedOriginal.fulfill() }
         actions.previousVersion = {}
         actions.nextVersion = {}
@@ -464,7 +464,7 @@ final class HUDInteractionTests: XCTestCase {
 
         // Switching the selected rewrite version clears confirmation feedback for the old version.
         var card = RewriteCard(original: "Second transcript.", choices: RewriteStyle.builtIns)
-        card.append(id: 1, style: .concise, text: "Second.", warning: nil)
+        card.append(id: 1, style: .concise, text: "Second.")
         card.select(versionID: 0)
         hud.setRewrite(card)
         hud.showActionFeedback(for: .paste, outcome: .pasted)

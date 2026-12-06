@@ -121,6 +121,19 @@ final class HUDModel: ObservableObject {
     /// Whether the user is editing the transcript directly inside the HUD island.
     @Published var isEditingTranscript: Bool = false
 
+    /// Whether the user is editing a finished rewrite rather than the transcript.
+    ///
+    /// Both use the same native text view and the same key release; only the
+    /// destination of the edits differs.
+    @Published var isEditingVersion: Bool = false
+
+    /// The editor that owns the current inline session.
+    @Published var inlineEditTarget: InlineEditTarget? = nil
+
+    /// The lifetime of the transcript on screen. It changes only when a new
+    /// transcript replaces this one, never when a take's runner is reset.
+    @Published var transcriptIdentity: Int = 0
+
     /// The rewrite layer of the transcript card, when the take offers one.
     ///
     /// It belongs to the transcript that carried it: every other card clears

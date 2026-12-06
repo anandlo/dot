@@ -122,12 +122,14 @@ final class PageScrollEdgeTests: XCTestCase {
         defer { window.close() }
         let long = (0..<80).map { "Line \($0) of a long take." }.joined(separator: " ")
         let host = NSHostingView(rootView: HUDInlineTranscriptView(
+            target: .original(transcript: 0),
             text: long,
             isEditing: false,
             usesSystemInk: false,
-            onBeginEditing: {},
-            onEndEditing: {},
-            onUpdateText: { _ in }
+            onBeginEditing: { _ in true },
+            canEdit: { _ in true },
+            onEndEditing: { _ in },
+            onUpdateText: { _, _ in }
         ).frame(width: 400, height: 120))
         host.frame = NSRect(origin: .zero, size: size)
         window.contentView = host
@@ -146,12 +148,14 @@ final class PageScrollEdgeTests: XCTestCase {
         defer { window.close() }
         func body(_ text: String) -> some View {
             HUDInlineTranscriptView(
+                target: .original(transcript: 0),
                 text: text,
                 isEditing: false,
                 usesSystemInk: false,
-                onBeginEditing: {},
-                onEndEditing: {},
-                onUpdateText: { _ in }
+                onBeginEditing: { _ in true },
+            canEdit: { _ in true },
+                onEndEditing: { _ in },
+                onUpdateText: { _, _ in }
             ).frame(width: 400, height: 120)
         }
         // The card opens on the first word and grows as the take is read.
@@ -192,12 +196,14 @@ final class PageScrollEdgeTests: XCTestCase {
         defer { window.close() }
         func body(_ text: String) -> some View {
             HUDInlineTranscriptView(
+                target: .original(transcript: 0),
                 text: text,
                 isEditing: false,
                 usesSystemInk: false,
-                onBeginEditing: {},
-                onEndEditing: {},
-                onUpdateText: { _ in }
+                onBeginEditing: { _ in true },
+            canEdit: { _ in true },
+                onEndEditing: { _ in },
+                onUpdateText: { _, _ in }
             ).frame(width: 400, height: 120)
         }
         var text = (0..<80).map { "Line \($0) of a long take." }.joined(separator: " ")
@@ -368,12 +374,14 @@ private final class IslandHarness {
 
     private static func body(text: String, width: CGFloat, systemInk: Bool) -> AnyView {
         AnyView(HUDInlineTranscriptView(
+            target: .original(transcript: 0),
             text: text,
             isEditing: false,
             usesSystemInk: systemInk,
-            onBeginEditing: {},
-            onEndEditing: {},
-            onUpdateText: { _ in }
+            onBeginEditing: { _ in true },
+            canEdit: { _ in true },
+            onEndEditing: { _ in },
+            onUpdateText: { _, _ in }
         ).frame(width: width, height: 120))
     }
 

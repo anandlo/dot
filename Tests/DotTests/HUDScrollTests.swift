@@ -730,7 +730,7 @@ final class HUDScrollTests: XCTestCase {
         try WindowCapture.requireFullMotion()
         var moves = 0
         var card = overflowingCard()
-        card.append(id: 1, style: card.choices[4], text: "A shorter version of the words.", warning: nil)
+        card.append(id: 1, style: card.choices[4], text: "A shorter version of the words.")
         card.select(versionID: 0)
         let hud = HUD(offscreen: true)
         hud.dwell = 60
@@ -862,7 +862,7 @@ final class HUDScrollTests: XCTestCase {
     func testAStyledVersionOpensTheRailOnItsStyleAndKeepsIt() throws {
         try WindowCapture.requireFullMotion()
         var card = overflowingCard()
-        card.append(id: 1, style: card.choices[4], text: "A shorter version of the words.", warning: nil)
+        card.append(id: 1, style: card.choices[4], text: "A shorter version of the words.")
         card.select(versionID: 1)
         let hud = HUD(offscreen: true)
         hud.dwell = 60
@@ -980,7 +980,7 @@ final class HUDScrollTests: XCTestCase {
         try WindowCapture.requireFullMotion()
         var moves = 0
         var card = overflowingCard()
-        card.append(id: 1, style: card.choices[4], text: "A shorter version of the words.", warning: nil)
+        card.append(id: 1, style: card.choices[4], text: "A shorter version of the words.")
         // The card opens on the original: the trailing control is then the
         // next-version arrow, not the rerun button.
         card.select(versionID: 0)
@@ -1102,7 +1102,7 @@ final class HUDScrollTests: XCTestCase {
     func testAVersionArrowClickSurvivesTheOpeningCorrection() throws {
         var moves = 0
         var card = overflowingCard()
-        card.append(id: 1, style: card.choices[4], text: "A shorter version of the words.", warning: nil)
+        card.append(id: 1, style: card.choices[4], text: "A shorter version of the words.")
         // The card opens on the original: the trailing control is then the
         // next-version arrow, not the rerun button.
         card.select(versionID: 0)
