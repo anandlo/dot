@@ -484,6 +484,9 @@ public final class CredentialBundleStore: @unchecked Sendable {
         }
     }
 
+    /// The provider ids the one item's attributes list, without decrypting it.
+    public func storedProviderIDs() -> Set<String> { bundleProviderIDs() }
+
     private func bundleProviderIDs() -> Set<String> {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -789,6 +792,11 @@ public enum CredentialStore {
     /// Which of `providerIDs` have a key, answered in one batch without decrypting.
     public static func hasKeys(for providerIDs: [String]) -> Set<String> {
         bundle.hasKeys(for: providerIDs)
+    }
+
+    /// The provider ids listed in the one item's attributes, without decrypting it.
+    public static func storedProviderIDs() -> Set<String> {
+        bundle.storedProviderIDs()
     }
 
     /// Reads a legacy item's data. Used only by the legacy migration.

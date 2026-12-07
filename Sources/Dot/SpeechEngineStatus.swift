@@ -3,14 +3,16 @@ import SwiftUI
 
 /// What the Speech to text page says about the chosen service's key.
 ///
-/// The seven results a check can produce, the state before it has answered, and
-/// the state a key that is not in the Keychain produces, whatever the check said
-/// about it. The word and the full sentence both live here, so the label, its
-/// inline detail line and its accessibility value cannot describe the same check
-/// differently.
+/// The seven results a check can produce, the state before it has answered, the
+/// state a gated check left untouched, and the state a key that is not in the
+/// Keychain produces, whatever the check said about it. The word and the full
+/// sentence both live here, so the label, its inline detail line and its
+/// accessibility value cannot describe the same check differently.
 enum SpeechCredentialStatus: Equatable {
     /// The request is on its way, or has not been made yet.
     case checking
+    /// A check was left for the person to start after the access explanation.
+    case notChecked
     /// The service was asked and answered, at a moment the row remembers.
     case settled(CredentialCheck, checkedAt: Date)
     /// The key in the field is not stored: the Keychain refused it, or it is
@@ -21,6 +23,7 @@ enum SpeechCredentialStatus: Equatable {
     var title: String {
         switch self {
         case .checking: "Checking"
+        case .notChecked: "Not checked"
         case .settled(let check, _): check.title
         case .notSaved: "Key not saved"
         }
@@ -30,6 +33,7 @@ enum SpeechCredentialStatus: Equatable {
     var message: String {
         switch self {
         case .checking: "Asking the service whether it accepts the key."
+        case .notChecked: "Check the key to confirm it works."
         case .settled(let check, let at):
             switch check {
             case .verified, .verifiedWithRestriction, .rejected, .serviceError:
@@ -56,6 +60,8 @@ enum SpeechCredentialStatus: Equatable {
         switch self {
         case .checking, .settled(.verified, _):
             nil
+        case .notChecked:
+            message
         default:
             message
         }
@@ -80,7 +86,7 @@ enum SpeechCredentialStatus: Equatable {
     /// finished, and the quiet ink of a state that is not a fault.
     var tone: Color {
         switch self {
-        case .checking:
+        case .checking, .notChecked:
             DotTheme.ink3
         case .notSaved:
             DotTheme.coral
@@ -181,6 +187,8 @@ final class SpeechCredentialChecks: ObservableObject {
     ///     case a missing one is answered here instead of with a request.
     ///   - immediate: whether the check is the answer to an action rather than
     ///     the end of an edit, in which case it does not wait.
+    ///   - onFinish: called once when this check, including a cancelled one,
+    ///     leaves the page with no read in flight.
     func check(
         providerID: String,
         config: DotConfig,
@@ -188,7 +196,8 @@ final class SpeechCredentialChecks: ObservableObject {
         serviceName: String,
         requiresKey: Bool,
         allowsKey: Bool = true,
-        immediate: Bool
+        immediate: Bool,
+        onFinish: (@MainActor () -> Void)? = nil
     ) {
         task?.cancel()
         generation += 1
@@ -202,6 +211,9 @@ final class SpeechCredentialChecks: ObservableObject {
         let language = settings.language
         task = Task { [weak self] in
             guard let self else { return }
+            defer {
+                if self.isCurrent(generation) { onFinish?() }
+            }
             if !immediate {
                 try? await Task.sleep(for: Self.editDelay)
                 guard self.isCurrent(generation) else { return }
@@ -345,6 +357,18 @@ final class SpeechCredentialChecks: ObservableObject {
         task?.cancel()
         generation += 1
         status = .notSaved(message)
+    }
+
+    /// Leaves the row unchecked when a gated automatic check asked no question.
+    func markAccessDeferred() {
+        markNotChecked()
+    }
+
+    /// Leaves the row unchecked after an access explanation stopped a check.
+    func markNotChecked() {
+        task?.cancel()
+        generation += 1
+        status = .notChecked
     }
 
     /// Drops a refusal the page was showing, because a key was saved or a new

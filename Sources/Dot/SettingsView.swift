@@ -73,6 +73,12 @@ struct SettingsView: View {
     @Environment(\.settingsHeightOverride) private var heightOverride
     /// The credential state a render draws, in place of a live check.
     @Environment(\.settingsCredentialPreview) private var credentialPreview
+    @Environment(\.credentialAccess) private var credentialAccessEnvironment
+    private let credentialAccessOverride: CredentialAccessControl?
+
+    private var credentialAccess: CredentialAccessControl? {
+        credentialAccessOverride ?? credentialAccessEnvironment
+    }
     @Environment(\.assistantKeyedProviders) private var assistantKeyedProviders
     @Environment(\.assistantConnectionPreview) private var assistantConnectionPreview
     @Environment(\.assistantDiscoveredModelsPreview) private var assistantDiscoveredModelsPreview
@@ -92,6 +98,10 @@ struct SettingsView: View {
     @State private var connectingPrimary = false
     /// The automatic check behind the status label beside the service picker.
     @StateObject private var credentials: SpeechCredentialChecks
+    @State private var credentialReadStartedHere = false
+    @State private var credentialReadCountAtCheck = 0
+    private let credentialCache: CredentialCache
+    private let modelFetch: (@Sendable (String, URL?, String?, AuthStyle?) async -> [AvailableModel])?
     @State private var launchAtLogin = false
     @State private var launchError: String?
     @State private var accessibilityGranted = true
@@ -124,6 +134,8 @@ struct SettingsView: View {
     ///     without the Keychain or the network.
     ///   - keyField: The text of the key field. The window makes its own; a
     ///     caller that holds one can see what a pick discards.
+    ///   - modelFetch: The model-list read. A caller that supplies one can watch
+    ///     how often the page asks; the live page asks the provider itself.
     init(
         store: ConfigStore,
         providers: [MenuProvider],
@@ -140,7 +152,10 @@ struct SettingsView: View {
         modelPreview: [AvailableModel]? = nil,
         credentials: SpeechCredentialChecks = SpeechCredentialChecks(),
         allowsOffscreenChecks: Bool = false,
-        keyField: KeyField = KeyField()
+        keyField: KeyField = KeyField(),
+        credentialAccess: CredentialAccessControl? = nil,
+        credentialCache: CredentialCache = .shared,
+        modelFetch: (@Sendable (String, URL?, String?, AuthStyle?) async -> [AvailableModel])? = nil
     ) {
         _store = ObservedObject(wrappedValue: store)
         _config = store.configBinding
@@ -161,6 +176,9 @@ struct SettingsView: View {
         self.aboutUpdatePreview = aboutUpdatePreview
         self.modelPreview = modelPreview
         self.allowsOffscreenChecks = allowsOffscreenChecks
+        self.credentialAccessOverride = credentialAccess
+        self.credentialCache = credentialCache
+        self.modelFetch = modelFetch
         _credentials = StateObject(wrappedValue: credentials)
         _availableModels = State(initialValue: modelPreview ?? [])
         _keyField = StateObject(wrappedValue: keyField)
@@ -241,6 +259,17 @@ struct SettingsView: View {
             guard !headless else { return }
             refreshAccessibilityStatusAsync()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .credentialAccessDidRead)) { _ in
+            guard selected == .provider, credentialPreview == nil, !headless else { return }
+            if credentialReadStartedHere,
+               (credentials.status == .checking || credentialCache.readCount > credentialReadCountAtCheck) {
+                credentialReadStartedHere = false
+                return
+            }
+            credentialReadStartedHere = false
+            startCredentialCheck(immediate: true)
+            refreshModels(userInitiated: false)
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
             guard !headless,
                   let window = notification.object as? NSWindow,
@@ -259,8 +288,8 @@ struct SettingsView: View {
                 }
             }
             if selected == .provider,
-               !CredentialCache.shared.isReadInFlight(config.provider),
-               !CredentialCache.shared.readFailed(config.provider) {
+               !credentialCache.isReadInFlight(config.provider),
+               !credentialCache.readFailed(config.provider) {
                 startCredentialCheck(immediate: true)
             }
         }
@@ -1205,17 +1234,42 @@ struct SettingsView: View {
         }
     }
 
-    private func refreshModels(userInitiated: Bool = false) {
+    func refreshModels(userInitiated: Bool = false) {
         let providerID = config.provider
         // A render and a headless host have no key to read and no service to
         // ask; they draw the list they were handed.
         guard !headless else { return }
         guard providerID != ProviderIdentifier.apple else { return }
         let typedKey = trimmedKey
-        if typedKey.isEmpty, !userInitiated, CredentialCache.shared.readFailed(providerID) {
-            isLoadingModels = false
+        if typedKey.isEmpty, !userInitiated {
+            if let decision = credentialAccess?.decision,
+               decision(providerID) == .explainFirst {
+                return
+            }
+            if credentialCache.readFailed(providerID) {
+                isLoadingModels = false
+                return
+            }
+        }
+        if typedKey.isEmpty, userInitiated, let request = credentialAccess?.request {
+            _ = request(providerID) { allowed in
+                guard allowed else { return }
+                self.performRefreshModels(
+                    userInitiated: true,
+                    providerID: providerID,
+                    typedKey: typedKey
+                )
+            }
             return
         }
+        performRefreshModels(userInitiated: userInitiated, providerID: providerID, typedKey: typedKey)
+    }
+
+    private func performRefreshModels(
+        userInitiated: Bool,
+        providerID: String,
+        typedKey: String
+    ) {
         isLoadingModels = true
         let baseURLStr = config.settings(for: providerID).baseURL
         let baseURL = (baseURLStr != nil && !baseURLStr!.isEmpty) ? URL(string: baseURLStr!) : nil
@@ -1225,19 +1279,24 @@ struct SettingsView: View {
             let key: String?
             if typedKey.isEmpty {
                 if userInitiated {
-                    CredentialCache.shared.retryDenied(for: providerID)
+                    credentialCache.retryDenied(for: providerID)
                 }
-                _ = await CredentialFirstUse.resolve(providerID)
-                key = CredentialCache.shared.resolvedKey(for: providerID)
+                _ = await CredentialFirstUse.resolve(providerID, cache: credentialCache)
+                key = credentialCache.resolvedKey(for: providerID)
             } else {
                 key = typedKey
             }
-            let fetched = await ProviderModelCatalog.fetchModels(
-                for: providerID,
-                baseURL: baseURL,
-                apiKey: key,
-                authStyle: authStyle
-            )
+            let fetched: [AvailableModel]
+            if let modelFetch {
+                fetched = await modelFetch(providerID, baseURL, key, authStyle)
+            } else {
+                fetched = await ProviderModelCatalog.fetchModels(
+                    for: providerID,
+                    baseURL: baseURL,
+                    apiKey: key,
+                    authStyle: authStyle
+                )
+            }
             await MainActor.run {
                 self.availableModels = fetched
                 self.isLoadingModels = false
@@ -1974,18 +2033,43 @@ struct SettingsView: View {
     ///
     /// - Parameter immediate: whether an action, rather than the end of an
     ///   edit, is the reason for the check.
-    private func startCredentialCheck(immediate: Bool) {
+    func startCredentialCheck(immediate: Bool, userInitiated: Bool = false) {
         guard credentialPreview == nil else { return }
         guard !headless || allowsOffscreenChecks else { return }
-        credentials.check(
-            providerID: config.provider,
-            config: config,
-            typedKey: keyField.text,
-            serviceName: selectedPreset.name,
-            requiresKey: selectedPreset.key == .required,
-            allowsKey: selectedPreset.key != .none,
-            immediate: immediate
-        )
+        let check = {
+            self.credentialReadStartedHere = true
+            self.credentialReadCountAtCheck = self.credentialCache.readCount
+            self.credentials.check(
+                providerID: self.config.provider,
+                config: self.config,
+                typedKey: self.keyField.text,
+                serviceName: self.selectedPreset.name,
+                requiresKey: self.selectedPreset.key == .required,
+                allowsKey: self.selectedPreset.key != .none,
+                immediate: immediate,
+                onFinish: { self.credentialReadStartedHere = false }
+            )
+        }
+        if userInitiated {
+            guard let request = credentialAccess?.request else {
+                check()
+                return
+            }
+            _ = request(config.provider) { allowed in
+                guard allowed else {
+                    self.credentials.markNotChecked()
+                    return
+                }
+                check()
+            }
+            return
+        }
+        if let decision = credentialAccess?.decision,
+           decision(config.provider) == .explainFirst {
+            credentials.markAccessDeferred()
+            return
+        }
+        check()
     }
 
     /// Every input, apart from the key, that changes the request a check makes.
@@ -2017,12 +2101,19 @@ struct SettingsView: View {
             "Status",
             subtitle: credentialStatus.statusDetail
         ) {
-            StatusChip(
-                title: credentialStatus.title,
-                dotTone: credentialStatus.tone,
-                textTone: DotTheme.ink2,
-                isChecking: credentialStatus.isChecking
-            )
+            HStack(spacing: 10) {
+                if case .notChecked = credentialStatus {
+                    Button("Check") { startCredentialCheck(immediate: true, userInitiated: true) }
+                        .buttonStyle(DotSecondaryButtonStyle())
+                        .accessibilityHint("Checks the saved key for this service.")
+                }
+                StatusChip(
+                    title: credentialStatus.title,
+                    dotTone: credentialStatus.tone,
+                    textTone: DotTheme.ink2,
+                    isChecking: credentialStatus.isChecking
+                )
+            }
             .overlay(
                 SpeechRowAnchor(identifier: "speech.status.trailing")
                     .frame(width: 1, height: 1),

@@ -90,6 +90,7 @@ final class RewriteRunner {
     private var secureFocus = false
     /// The attempt that is running.
     private var attempt: Task<Void, Never>?
+    private var phaseBeforeAttempt: RewriteCard.Phase?
     /// The task that enforces the two deadlines.
     private var watchdog: Task<Void, Never>?
     /// The task that clears the notice under the body.
@@ -871,6 +872,7 @@ final class RewriteRunner {
         generation += 1
         let token = generation
         let takeToken = take
+        phaseBeforeAttempt = current.phase
         sawFirstToken = false
         sawActivity = false
         streamedCharacters = 0
@@ -1097,6 +1099,15 @@ final class RewriteRunner {
             }
         } catch {
             guard generation == token, take == takeToken, !Task.isCancelled else { return }
+            if error is RewriteAccessDeferredError {
+                // Not Now is a choice, not a failed rewrite. The card goes back
+                // to the phase it held before the attempt, with no note and no
+                // error line.
+                cancelWork()
+                card?.phase = phaseBeforeAttempt ?? .offered
+                card?.draft = ""
+                return
+            }
             fail(note: RewriteCard.failureNote)
         }
     }

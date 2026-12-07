@@ -98,9 +98,20 @@ struct AssistantPage: View {
     let onDeleteKey: (String) async -> String?
     /// Whether this tab is currently visible in Settings.
     var isActive: Bool = true
+    var credentialAccessOverride: CredentialAccessControl? = nil
+    var credentialCache: CredentialCache = .shared
+    var keyedProvidersOverride: Set<String>? = nil
+    var checkObserver: (@Sendable () -> Void)? = nil
+    var connectionBinding: Binding<AssistantConnectionState>? = nil
+    var modelFetch: (@Sendable (AssistantSettings, String?) async -> (models: [DiscoveredModel], succeeded: Bool, complete: Bool))? = nil
 
     @Environment(\.assistantKeyedProviders) private var keyedProviders
     @Environment(\.assistantConnectionPreview) private var connectionPreview
+    @Environment(\.credentialAccess) private var credentialAccessEnvironment
+
+    private var credentialAccess: CredentialAccessControl? {
+        credentialAccessOverride ?? credentialAccessEnvironment
+    }
     @Environment(\.assistantDiscoveredModelsPreview) private var modelsPreview
     @Environment(\.assistantStyleSelectionPreview) private var stylePreview
     @Environment(\.settingsHeadless) private var headless
@@ -120,6 +131,9 @@ struct AssistantPage: View {
     /// ready.
     @State private var chosenServiceID: String?
     @State private var connection: AssistantConnectionState = .notSetUp
+    @State private var credentialReadStartedHere = false
+    @State private var credentialReadCountAtCheck = 0
+    @State private var credentialCheckGeneration = 0
     @State private var checkTask: Task<Void, Never>?
     /// Coalesces a burst of address edits into one models request.
     @State private var addressChecks = AssistantCheckDebounce()
@@ -209,6 +223,17 @@ struct AssistantPage: View {
                     stylesSection
                 }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .credentialAccessDidRead)) { _ in
+            guard isActive, !headless, connectionPreview == nil else { return }
+            if credentialReadStartedHere,
+               (connection == .checking || credentialCache.readCount > credentialReadCountAtCheck) {
+                credentialReadStartedHere = false
+                return
+            }
+            credentialReadStartedHere = false
+            check(forced: false)
+            loadModels()
         }
         .onAppear {
             if isActive { appeared() }
@@ -318,7 +343,17 @@ struct AssistantPage: View {
                 subtitle: statusDetail,
                 subtitleTone: note?.tone.color ?? DotTheme.ink2
             ) {
-                statusChip
+                HStack(spacing: 10) {
+                    if case .notChecked = displayedConnection {
+                        Button("Check") {
+                            check(forced: true, userInitiated: true)
+                            loadModels(userInitiated: true)
+                        }
+                            .buttonStyle(DotSecondaryButtonStyle())
+                            .accessibilityHint("Checks the saved key for this service.")
+                    }
+                    statusChip
+                }
             }
         }
     }
@@ -338,7 +373,7 @@ struct AssistantPage: View {
         switch displayedConnection {
         case .connected: DotTheme.switchOn
         case .notConnected: DotTheme.amber
-        case .notSetUp, .checking: DotTheme.ink3
+        case .notSetUp, .checking, .notChecked: DotTheme.ink3
         }
     }
 
@@ -1535,12 +1570,12 @@ struct AssistantPage: View {
     /// Whether the Keychain holds a key for a service: the items a render was
     /// told about, otherwise the ones the Keychain reports without decrypting.
     private func hasKey(_ id: String) -> Bool {
-        (storedKeys ?? keyedProviders ?? []).contains(id)
+        (storedKeys ?? keyedProvidersOverride ?? keyedProviders ?? []).contains(id)
     }
 
     /// The page is on screen: read the stored keys, check the service and read
     /// the model list, once.
-    private func appeared() {
+    func appeared() {
         let keysReady = readStoredKeys()
         guard connectionPreview == nil else { return }
         apply(.availability(isUsable: isUsable))
@@ -1561,6 +1596,7 @@ struct AssistantPage: View {
     /// Reports a change to the status row.
     private func apply(_ event: AssistantConnectionEvent) {
         connection = event.applied(to: connection)
+        connectionBinding?.wrappedValue = connection
     }
 
     /// Asks the service whether it answers.
@@ -1572,22 +1608,54 @@ struct AssistantPage: View {
     ///
     /// - Parameter forced: whether a change the person just made is the reason,
     ///   in which case a cached answer is not reused.
-    private func check(forced: Bool) {
+    func check(forced: Bool, userInitiated: Bool = false) {
         addressChecks.cancel()
         checkTask?.cancel()
         guard !headless, connectionPreview == nil, isUsable else { return }
+        let serviceID = row.id
+        if userInitiated {
+            guard let request = credentialAccess?.request else {
+                performCheck(forced: forced, serviceID: serviceID)
+                return
+            }
+            _ = request(serviceID) { allowed in
+                guard allowed else {
+                    self.apply(.checkDeferred)
+                    return
+                }
+                self.performCheck(forced: forced, serviceID: serviceID)
+            }
+            return
+        }
+        if let decision = credentialAccess?.decision,
+           decision(serviceID) == .explainFirst {
+            apply(.checkDeferred)
+            return
+        }
+        performCheck(forced: forced, serviceID: serviceID)
+    }
+
+    private func performCheck(forced: Bool, serviceID: String) {
+        credentialReadStartedHere = true
+        credentialReadCountAtCheck = credentialCache.readCount
+        credentialCheckGeneration += 1
+        let generation = credentialCheckGeneration
+        checkObserver?()
         let settings = config.assistant.chat
         let service = AssistantConnectionCache.serviceKey(settings)
         let cache = AssistantConnectionCache.shared
-        let serviceID = row.id
         let needsKey = row.requiresKey
         checkTask = Task { @MainActor in
+            defer {
+                if generation == credentialCheckGeneration { credentialReadStartedHere = false }
+            }
             if !forced, let fresh = await cache.result(for: service, now: Date()) {
                 connection = fresh.state
+                connectionBinding?.wrappedValue = connection
                 return
             }
             apply(.checkStarted)
-            let key = needsKey ? await AssistantCredentials.resolvedKey(for: serviceID) : nil
+            let key = needsKey ? await AssistantCredentials.resolvedKey(for: serviceID, cache: credentialCache) : nil
             guard !Task.isCancelled else { return }
             let result = await AssistantConnectionVerifier.verify(
                 settings: settings,
@@ -1607,9 +1675,10 @@ struct AssistantPage: View {
 
     @discardableResult
     private func readStoredKeys() -> Bool {
-        if let keyedProviders {
-            if storedKeys != keyedProviders {
-                storedKeys = keyedProviders
+        let known = keyedProvidersOverride ?? keyedProviders
+        if let known {
+            if storedKeys != known {
+                storedKeys = known
             }
             return true
         }
@@ -1760,7 +1829,7 @@ struct AssistantPage: View {
     /// still appears in the picker. A refusal empties the list, says so, and
     /// leaves the row that asks again; a render and a headless run never send
     /// the request.
-    private func loadModels() {
+    func loadModels(userInitiated: Bool = false) {
         modelsTask?.cancel()
         guard !headless,
               connectionPreview == nil,
@@ -1768,18 +1837,41 @@ struct AssistantPage: View {
               isUsable,
               config.assistant.rewrite.enabled
         else { return }
+        let serviceID = row.id
+        if userInitiated {
+            guard let request = credentialAccess?.request else {
+                performLoadModels()
+                return
+            }
+            _ = request(serviceID) { allowed in
+                guard allowed else { return }
+                self.performLoadModels()
+            }
+            return
+        }
+        if let decision = credentialAccess?.decision,
+           decision(serviceID) == .explainFirst { return }
+        performLoadModels()
+    }
+
+    private func performLoadModels() {
         catalogState = .loading
         let settings = config.assistant.chat
         let service = row
         modelsTask = Task { @MainActor in
             let key = service.requiresKey
-                ? await AssistantCredentials.resolvedKey(for: service.id)
+                ? await AssistantCredentials.resolvedKey(for: service.id, cache: credentialCache)
                 : nil
-            let result = await AssistantModelCatalog.fetchCatalog(
-                settings: settings,
-                apiKey: key,
-                session: AssistantConnectionVerifier.sharedSession
-            )
+            let result: (models: [DiscoveredModel], succeeded: Bool, complete: Bool)
+            if let modelFetch {
+                result = await modelFetch(settings, key)
+            } else {
+                result = await AssistantModelCatalog.fetchCatalog(
+                    settings: settings,
+                    apiKey: key,
+                    session: AssistantConnectionVerifier.sharedSession
+                )
+            }
             guard !Task.isCancelled else { return }
             guard result.succeeded else {
                 discoveredModels = []

@@ -1,5 +1,66 @@
 import Foundation
 
+extension Notification.Name {
+    /// Posted on the main actor after a real shared read completes.
+    public static let credentialAccessDidRead = Notification.Name("credentialAccessDidRead")
+}
+
+private final class CredentialAccessReadLatch: @unchecked Sendable {
+    static let shared = CredentialAccessReadLatch()
+    private let lock = NSLock()
+    private var signature: String?
+
+    func value() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return signature
+    }
+
+    func lockIn(_ signature: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard self.signature == nil else { return false }
+        self.signature = signature
+        return true
+    }
+}
+
+/// Records that this build completed a real key read.
+///
+/// A successful read, whichever caller asked for it, is the evidence the next
+/// launch uses to skip the explanation. Tests inject a recorder so no marker
+/// file is touched.
+public struct CredentialReadRecorder: Sendable {
+    public var signature: CodeIdentity.Reader
+    public var record: @Sendable (String) -> Void
+
+    public init(
+        signature: @escaping CodeIdentity.Reader = CodeIdentity.read,
+        record: @escaping @Sendable (String) -> Void = { signature in
+            _ = try? AccessSignatureStore().write(signature: signature)
+        }
+    ) {
+        self.signature = signature
+        self.record = record
+    }
+
+    public static let live = CredentialReadRecorder(
+        signature: { CredentialAccessReadLatch.shared.value() ?? CodeIdentity.read() },
+        record: { signature in
+            if CredentialAccessReadLatch.shared.lockIn(signature) {
+                _ = try? AccessSignatureStore().write(signature: signature)
+            }
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(
+                    name: .credentialAccessDidRead,
+                    object: signature
+                )
+            }
+        }
+    )
+    public static let disabled = CredentialReadRecorder(signature: { nil }, record: { _ in })
+}
+
 /// The API keys Dot has resolved in this session.
 ///
 /// Reading a key is not a cheap getter. ``CredentialStore/read(providerID:)``
@@ -42,7 +103,11 @@ public final class CredentialCache: @unchecked Sendable {
     public typealias Reader = @Sendable (String) -> Outcome
 
     /// The cache the app uses.
-    public static let shared = CredentialCache(bundle: .shared)
+    public static let shared = CredentialCache(
+        reader: { CredentialCache.resolveWithJournal(providerID: $0, recorder: .live) },
+        bundle: .shared,
+        recorder: .live
+    )
 
     /// A cache that never reads anything and holds no key.
     ///
@@ -95,6 +160,7 @@ public final class CredentialCache: @unchecked Sendable {
 
     /// The store behind the default reader.
     private let bundle: CredentialBundleStore?
+    private let recorder: CredentialReadRecorder?
 
     /// Creates a cache.
     ///
@@ -104,14 +170,18 @@ public final class CredentialCache: @unchecked Sendable {
     ///     touches one.
     ///   - logsReads: whether outcomes are written to the log.
     ///   - bundle: the store whose refusal an explicit action may clear.
+    ///   - recorder: who records a real successful read. Only the live shared
+    ///     cache records anything, so a test never writes a marker file.
     public init(
         reader: @escaping Reader = { CredentialCache.resolve(providerID: $0) },
         logsReads: Bool = true,
-        bundle: CredentialBundleStore? = nil
+        bundle: CredentialBundleStore? = nil,
+        recorder: CredentialReadRecorder? = nil
     ) {
         self.reader = reader
         self.logsReads = logsReads
         self.bundle = bundle
+        self.recorder = recorder
     }
 
     /// The key of a provider.
@@ -217,21 +287,46 @@ public final class CredentialCache: @unchecked Sendable {
     public static func resolve(
         providerID: String,
         read: (String) throws -> String? = CredentialStore.read,
-        hasKey: (String) -> Bool = CredentialStore.hasKey
+        hasKey: (String) -> Bool = CredentialStore.hasKey,
+        recorder: CredentialReadRecorder? = nil
     ) -> Outcome {
+        resolveDetailed(providerID: providerID, read: read, hasKey: hasKey, recorder: recorder).outcome
+    }
+
+    private static func resolveDetailed(
+        providerID: String,
+        read: (String) throws -> String? = CredentialStore.read,
+        hasKey: (String) -> Bool = CredentialStore.hasKey,
+        recorder: CredentialReadRecorder? = nil
+    ) -> (outcome: Outcome, failure: CredentialAccessFailure?) {
         do {
             if let key = try read(providerID), !key.isEmpty {
-                return .key(key)
+                if let signature = recorder?.signature() { recorder?.record(signature) }
+                return (.key(key), nil)
             }
         } catch {
             // An undecodable bundle is a failed read even when the attribute
             // probe says there is no key: the bytes are still there and must
             // never be replaced. Calling that "missing" would cache a definite
             // answer for a read that never happened.
-            return .failed(error.localizedDescription)
+            return (.failed(error.localizedDescription), CredentialAccessFailure(error))
         }
-        guard hasKey(providerID) else { return .missing }
-        return .failed("The Keychain holds the key but refused to read it.")
+        guard hasKey(providerID) else { return (.missing, nil) }
+        return (.failed("The Keychain holds the key but refused to read it."), .failed)
+    }
+
+    private static func resolveWithJournal(
+        providerID: String,
+        recorder: CredentialReadRecorder? = nil
+    ) -> Outcome {
+        let answer = resolveDetailed(providerID: providerID, recorder: recorder)
+        CredentialAccessJournal.shared.record(
+            providerID: providerID,
+            found: { if case .key = answer.outcome { return true } else { return false } }(),
+            missing: answer.outcome == .missing,
+            failure: answer.failure
+        )
+        return answer.outcome
     }
 
     /// The key of a provider, only if it has been resolved already.
@@ -367,19 +462,31 @@ public final class CredentialCache: @unchecked Sendable {
             let flight = flights.task(for: providerID, generation: generation) { [self] in
                 let started = ProcessInfo.processInfo.systemUptime
                 let outcome: Outcome
+                let failure: CredentialAccessFailure?
                 do {
                     if let key = try bundle.key(for: providerID), !key.isEmpty {
+                        if let signature = recorder?.signature() { recorder?.record(signature) }
                         outcome = .key(key)
+                        failure = nil
+                    } else if bundle.hasKey(for: providerID) {
+                        outcome = .failed("The Keychain holds the key but refused to read it.")
+                        failure = .failed
                     } else {
-                        outcome = bundle.hasKey(for: providerID)
-                            ? .failed("The Keychain holds the key but refused to read it.")
-                            : .missing
+                        outcome = .missing
+                        failure = nil
                     }
                 } catch {
                     // An unreadable bundle is never a "no key" answer. The store
                     // leaves its data untouched and records the read as failed.
                     outcome = .failed(error.localizedDescription)
+                    failure = CredentialAccessFailure(error)
                 }
+                CredentialAccessJournal.shared.record(
+                    providerID: providerID,
+                    found: { if case .key = outcome { return true } else { return false } }(),
+                    missing: outcome == .missing,
+                    failure: failure
+                )
                 return finish(outcome, for: providerID, started: started, generation: generation)
             }
             let key = await flight.task.value
