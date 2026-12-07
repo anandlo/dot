@@ -104,6 +104,32 @@ public struct MicrophoneObservation: Sendable, Equatable {
     }
 }
 
+/// The aggregate macOS builds around the default input for one process.
+///
+/// When the default input and the default output are different devices, the
+/// engine records through `CADefaultDeviceAggregate-<pid>-<n>`. That UID
+/// changes with every launch and every engine rebuild, so it never names the
+/// same microphone twice: the recorder looks through it to the microphone
+/// behind it, and the calibration book never keeps an entry under it.
+public enum DefaultRouteWrapper {
+    /// The start of every such UID.
+    public static let uidPrefix = "CADefaultDeviceAggregate-"
+
+    /// Whether a UID has the exact shape of one of these aggregates: the
+    /// prefix, then a process id and a counter in decimal digits.
+    ///
+    /// The prefix alone is not enough. The calibration book deletes what this
+    /// matches, and a device someone named with the same start must keep its
+    /// entry.
+    public static func matches(_ uid: String) -> Bool {
+        guard uid.hasPrefix(uidPrefix) else { return false }
+        let parts = uid.dropFirst(uidPrefix.count).split(separator: "-", omittingEmptySubsequences: false)
+        return parts.count == 2 && parts.allSatisfy { part in
+            !part.isEmpty && part.allSatisfy { $0.isASCII && $0.isNumber }
+        }
+    }
+}
+
 /// The book of calibrations, keyed by the microphone's CoreAudio UID.
 ///
 /// The rules live here rather than in the recorder so they can be tested
@@ -332,9 +358,15 @@ public enum MicrophoneCalibrationBook {
     }
 
     /// The UID a book key may use, or `nil` for a device that cannot have one.
+    ///
+    /// A ``DefaultRouteWrapper`` UID cannot. An entry under it is never read
+    /// again, and every launch would file a newer one, so a run of them would
+    /// push real microphones out past ``maximumEntries``. Loading drops any
+    /// that are stored, and no take is filed under one.
     static func key(for device: String?) -> String? {
         let trimmed = device?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? nil : trimmed
+        guard !trimmed.isEmpty, !DefaultRouteWrapper.matches(trimmed) else { return nil }
+        return trimmed
     }
 
     /// Drops the oldest entries past ``maximumEntries``.
