@@ -850,9 +850,10 @@ struct AssistantPage: View {
     /// chosen style.
     ///
     /// The pills are the whole list at a glance: a green dot says the style is
-    /// on, a grey one says it is off, and a custom style with no text says it
-    /// cannot run. The controls under them belong to exactly one style, so the
-    /// page has one prompt editor rather than a column of fields.
+    /// on, a hollow ring says it is off, and on a custom style the ring says it
+    /// has no name or no prompt and cannot run. The controls under them belong
+    /// to exactly one style, so the page has one prompt editor rather than a
+    /// column of fields.
     private var stylesSection: some View {
         SettingsSection("Styles") {
             FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
@@ -971,59 +972,28 @@ struct AssistantPage: View {
 
     private func stylePill(_ pill: StylePill) -> some View {
         let isSelected = activeSelection == pill.selection
-        return Button {
-            selectedStyle = pill.selection
-        } label: {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(pill.isOn ? DotTheme.switchOn : DotTheme.ink3.opacity(0.35))
-                    .frame(width: 6, height: 6)
-                Text(pill.title)
-                    .font(DotType.font(12, .semibold))
-                    .foregroundStyle(DotTheme.ink)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 26)
-            .background(
-                Capsule(style: .circular)
-                    .fill(isSelected ? DotTheme.cardSelectedFill : DotTheme.secondaryFill)
-                    .overlay(
-                        Capsule(style: .circular)
-                            .strokeBorder(
-                                isSelected ? DotTheme.cardBorderSelected : DotTheme.secondaryBorder,
-                                lineWidth: 1
-                            )
-                    )
-            )
-            .contentShape(Capsule(style: .circular))
+        let state: String
+        switch pill.selection {
+        case .builtIn: state = pill.isOn ? "On" : "Off"
+        case .custom: state = pill.isOn ? "Ready" : "Incomplete"
         }
-        .buttonStyle(DotPressStyle())
+        return StylePillButton(
+            title: pill.title,
+            dot: pill.isOn,
+            isSelected: isSelected
+        ) {
+            selectedStyle = pill.selection
+        }
         .accessibilityLabel(pill.title)
+        .accessibilityValue(state)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 
-    /// The borderless pill that adds a style, up to the count the catalogue
-    /// keeps.
+    /// The pill that adds a style, up to the count the catalogue keeps.
     private var addStylePill: some View {
-        Button {
+        StylePillButton(title: "+ Add style", dot: nil, isSelected: false) {
             addStyle()
-        } label: {
-            Text("+ Add style")
-                .font(DotType.font(12, .semibold))
-                .foregroundStyle(DotTheme.ink)
-                .padding(.horizontal, 10)
-                .frame(height: 26)
-                .background(
-                    Capsule(style: .circular)
-                        .fill(DotTheme.secondaryFill)
-                        .overlay(
-                            Capsule(style: .circular)
-                                .strokeBorder(DotTheme.secondaryBorder, lineWidth: 1)
-                        )
-                )
-                .contentShape(Capsule(style: .circular))
         }
-        .buttonStyle(DotPressStyle())
         .accessibilityLabel("Add a custom style")
     }
 
@@ -1984,6 +1954,92 @@ struct SettingsToggleRow: View {
                 .toggleStyle(DotToggleStyle())
                 .accessibilityLabel(title)
         }
+    }
+}
+
+/// One pill in the Styles row.
+///
+/// The selected pill is solid ink with paper type, the HUD rail's treatment of
+/// the same styles, so the choice reads by lightness at a glance. It changes by
+/// a short fade, never a slide: the row wraps, and a fill travelling between
+/// lines would sweep behind other labels.
+struct StylePillButton: View {
+    let title: String
+    /// Whether the style is on, or `nil` for a pill without a state dot.
+    let dot: Bool?
+    let isSelected: Bool
+    let action: () -> Void
+
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var reducesMotion: Bool {
+        reduceMotion || DotMotion.reducesMotion
+    }
+
+    private var fill: Color {
+        if isSelected { return DotTheme.stylePillSelectedFill }
+        return hovering ? DotTheme.secondaryFillHover : DotTheme.secondaryFill
+    }
+
+    private var border: Color {
+        if isSelected { return .clear }
+        return hovering ? DotTheme.secondaryBorderHover : DotTheme.secondaryBorder
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if let dot {
+                    StyleStateDot(isOn: dot, onSelectedPill: isSelected)
+                }
+                Text(title)
+                    .font(DotType.font(12, .semibold))
+                    .foregroundStyle(isSelected ? DotTheme.stylePillSelectedText : DotTheme.ink)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(
+                Capsule(style: .circular)
+                    .fill(fill)
+                    .overlay(Capsule(style: .circular).strokeBorder(border, lineWidth: 1))
+            )
+            .contentShape(Capsule(style: .circular))
+            .animation(reducesMotion ? nil : .easeOut(duration: 0.15), value: isSelected)
+            .animation(reducesMotion ? nil : .easeOut(duration: 0.14), value: hovering)
+        }
+        .buttonStyle(DotPressStyle())
+        .onHover { inside in
+            if DotScrollInteraction.isScrolling {
+                if hovering { hovering = false }
+                return
+            }
+            hovering = inside
+        }
+    }
+}
+
+/// The state mark on a style pill: a filled green dot when the style is on, a
+/// hollow ring when it is off, each held above three to one on its pill.
+struct StyleStateDot: View {
+    let isOn: Bool
+    let onSelectedPill: Bool
+
+    var body: some View {
+        Group {
+            if isOn {
+                Circle()
+                    .fill(onSelectedPill ? DotTheme.styleDotOnSelected : DotTheme.styleDotOn)
+            } else {
+                Circle()
+                    .strokeBorder(
+                        onSelectedPill ? DotTheme.styleDotOffSelected : DotTheme.styleDotOff,
+                        lineWidth: 1.25
+                    )
+            }
+        }
+        .frame(width: 6, height: 6)
+        .accessibilityHidden(true)
     }
 }
 

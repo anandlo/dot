@@ -154,6 +154,27 @@ enum DotTheme {
     /// The shadow that seats the knob on its track.
     static let switchKnobShadow = adaptive(light: black(0.26), dark: black(0.55))
 
+    // MARK: - Style pill
+
+    /// The fill of the selected style pill: solid ink, the treatment the HUD's
+    /// rewrite rail gives the same styles, so a selection reads by lightness
+    /// rather than by a hairline.
+    static let stylePillSelectedFill = ink
+    /// The label on the selected pill.
+    static let stylePillSelectedText = paper
+
+    /// The dot of a style that is on, on an unselected pill. The system green
+    /// is under three to one on the pale light-mode pill, so that stop is a
+    /// deeper green.
+    static let styleDotOn = adaptive(light: ns(0.10, 0.50, 0.22), dark: ns(0.188, 0.820, 0.345))
+    /// The dot of a style that is on, on the selected pill, whose fill flips
+    /// lightness: the system green on near-black, the deeper green on bone.
+    static let styleDotOnSelected = adaptive(light: ns(0.204, 0.780, 0.349), dark: ns(0.10, 0.50, 0.22))
+    /// The ring of a style that is off, on an unselected pill.
+    static let styleDotOff = ink3
+    /// The ring of a style that is off, on the selected pill.
+    static let styleDotOffSelected = adaptive(light: ns(0.50, 0.50, 0.50), dark: ns(0.42, 0.42, 0.42))
+
     // MARK: - Action
 
     /// The fill of the primary action.
