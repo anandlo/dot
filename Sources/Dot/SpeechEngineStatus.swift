@@ -187,8 +187,6 @@ final class SpeechCredentialChecks: ObservableObject {
     ///     case a missing one is answered here instead of with a request.
     ///   - immediate: whether the check is the answer to an action rather than
     ///     the end of an edit, in which case it does not wait.
-    ///   - onFinish: called once when this check, including a cancelled one,
-    ///     leaves the page with no read in flight.
     func check(
         providerID: String,
         config: DotConfig,
@@ -196,24 +194,23 @@ final class SpeechCredentialChecks: ObservableObject {
         serviceName: String,
         requiresKey: Bool,
         allowsKey: Bool = true,
-        immediate: Bool,
-        onFinish: (@MainActor () -> Void)? = nil
+        immediate: Bool
     ) {
         task?.cancel()
         generation += 1
         let generation = generation
         // A check is the next question asked about the key, so a Keychain
-        // refusal the page was showing no longer describes the row.
+        // refusal the page was showing no longer describes the row. The row is
+        // busy before either the model read or the check starts: an event from
+        // one of those reads must not look like a later external read.
         clearNotSaved()
+        status = .checking
         let settings = config.settings(for: providerID)
         let baseURL = settings.baseURL
         let authStyle = settings.authStyle?.rawValue
         let language = settings.language
         task = Task { [weak self] in
             guard let self else { return }
-            defer {
-                if self.isCurrent(generation) { onFinish?() }
-            }
             if !immediate {
                 try? await Task.sleep(for: Self.editDelay)
                 guard self.isCurrent(generation) else { return }

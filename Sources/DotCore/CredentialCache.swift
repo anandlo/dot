@@ -446,6 +446,20 @@ public final class CredentialCache: @unchecked Sendable {
         (generations[providerID] ?? globalEpoch) == generation
     }
 
+    /// A flight entry is removed only after its read commits, so a flight created
+    /// after that removal must answer from the committed value.
+    private func committedAnswer(
+        for providerID: String,
+        generation: UInt64
+    ) -> (committed: Bool, key: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isCurrentGenerationLocked(generation, for: providerID),
+              resolved.contains(providerID)
+        else { return (false, nil) }
+        return (true, values[providerID])
+    }
+
     /// Resolves a key off the caller's actor and waits for the answer.
     ///
     /// A SecurityAgent prompt can stay up longer than any deadline. Callers
@@ -460,6 +474,8 @@ public final class CredentialCache: @unchecked Sendable {
             // The cache's flight table deduplicates concurrent async callers so
             // finish(...) runs and logs once per resolution generation.
             let flight = flights.task(for: providerID, generation: generation) { [self] in
+                let cached = committedAnswer(for: providerID, generation: generation)
+                if cached.committed { return cached.key }
                 let started = ProcessInfo.processInfo.systemUptime
                 let outcome: Outcome
                 let failure: CredentialAccessFailure?
@@ -495,7 +511,9 @@ public final class CredentialCache: @unchecked Sendable {
         }
 
         let flight = flights.task(for: providerID, generation: generation) { [self] in
-            performRead(providerID, generation: generation)
+            let cached = committedAnswer(for: providerID, generation: generation)
+            if cached.committed { return cached.key }
+            return performRead(providerID, generation: generation)
         }
         let key = await flight.task.value
         flights.remove(id: flight.id, for: providerID)

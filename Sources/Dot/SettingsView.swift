@@ -98,8 +98,6 @@ struct SettingsView: View {
     @State private var connectingPrimary = false
     /// The automatic check behind the status label beside the service picker.
     @StateObject private var credentials: SpeechCredentialChecks
-    @State private var credentialReadStartedHere = false
-    @State private var credentialReadCountAtCheck = 0
     private let credentialCache: CredentialCache
     private let modelFetch: (@Sendable (String, URL?, String?, AuthStyle?) async -> [AvailableModel])?
     @State private var launchAtLogin = false
@@ -261,14 +259,13 @@ struct SettingsView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .credentialAccessDidRead)) { _ in
             guard selected == .provider, credentialPreview == nil, !headless else { return }
-            if credentialReadStartedHere,
-               (credentials.status == .checking || credentialCache.readCount > credentialReadCountAtCheck) {
-                credentialReadStartedHere = false
+            switch credentials.status {
+            case .notChecked, .notSaved(_):
+                startCredentialCheck(immediate: true)
+                refreshModels(userInitiated: false)
+            default:
                 return
             }
-            credentialReadStartedHere = false
-            startCredentialCheck(immediate: true)
-            refreshModels(userInitiated: false)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
             guard !headless,
@@ -423,8 +420,8 @@ struct SettingsView: View {
         }
         if wasVisited && resolved == .provider {
             credentials.pageAppeared()
-            refreshModels(userInitiated: false)
             startCredentialCheck(immediate: true)
+            refreshModels(userInitiated: false)
         }
     }
 
@@ -836,8 +833,8 @@ struct SettingsView: View {
         }
         .onAppear {
             credentials.pageAppeared()
-            refreshModels(userInitiated: false)
             startCredentialCheck(immediate: true)
+            refreshModels(userInitiated: false)
         }
         .onDisappear {
             credentials.cancel()
@@ -2037,8 +2034,6 @@ struct SettingsView: View {
         guard credentialPreview == nil else { return }
         guard !headless || allowsOffscreenChecks else { return }
         let check = {
-            self.credentialReadStartedHere = true
-            self.credentialReadCountAtCheck = self.credentialCache.readCount
             self.credentials.check(
                 providerID: self.config.provider,
                 config: self.config,
@@ -2046,8 +2041,7 @@ struct SettingsView: View {
                 serviceName: self.selectedPreset.name,
                 requiresKey: self.selectedPreset.key == .required,
                 allowsKey: self.selectedPreset.key != .none,
-                immediate: immediate,
-                onFinish: { self.credentialReadStartedHere = false }
+                immediate: immediate
             )
         }
         if userInitiated {

@@ -131,9 +131,6 @@ struct AssistantPage: View {
     /// ready.
     @State private var chosenServiceID: String?
     @State private var connection: AssistantConnectionState = .notSetUp
-    @State private var credentialReadStartedHere = false
-    @State private var credentialReadCountAtCheck = 0
-    @State private var credentialCheckGeneration = 0
     @State private var checkTask: Task<Void, Never>?
     /// Coalesces a burst of address edits into one models request.
     @State private var addressChecks = AssistantCheckDebounce()
@@ -225,13 +222,7 @@ struct AssistantPage: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .credentialAccessDidRead)) { _ in
-            guard isActive, !headless, connectionPreview == nil else { return }
-            if credentialReadStartedHere,
-               (connection == .checking || credentialCache.readCount > credentialReadCountAtCheck) {
-                credentialReadStartedHere = false
-                return
-            }
-            credentialReadStartedHere = false
+            guard isActive, !headless, connectionPreview == nil, displayedConnection == .notChecked else { return }
             check(forced: false)
             loadModels()
         }
@@ -1636,19 +1627,12 @@ struct AssistantPage: View {
     }
 
     private func performCheck(forced: Bool, serviceID: String) {
-        credentialReadStartedHere = true
-        credentialReadCountAtCheck = credentialCache.readCount
-        credentialCheckGeneration += 1
-        let generation = credentialCheckGeneration
         checkObserver?()
         let settings = config.assistant.chat
         let service = AssistantConnectionCache.serviceKey(settings)
         let cache = AssistantConnectionCache.shared
         let needsKey = row.requiresKey
         checkTask = Task { @MainActor in
-            defer {
-                if generation == credentialCheckGeneration { credentialReadStartedHere = false }
-            }
             if !forced, let fresh = await cache.result(for: service, now: Date()) {
                 connection = fresh.state
                 connectionBinding?.wrappedValue = connection

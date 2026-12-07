@@ -356,7 +356,10 @@ final class CredentialAccessNoticeTests: XCTestCase {
             hasKey: { _ in true },
             recorder: recorder
         )
-        await waitUntil { checks.status != .notChecked }
+        await waitUntil {
+            if case .settled = checks.status { return true }
+            return false
+        }
         XCTAssertGreaterThan(reads.value, 0)
     }
 
@@ -407,7 +410,12 @@ final class CredentialAccessNoticeTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         defer { window.close() }
 
-        await waitUntil { reads.value == 1 && checkCache.resultCount >= 1 && modelFetches.value >= 1 }
+        await waitUntil(
+            { reads.value == 1 && checkCache.resultCount >= 1 && modelFetches.value >= 1 },
+            description: {
+                "the expected access flow did not settle: reads=\(reads.value) checks=\(checkCache.resultCount) models=\(modelFetches.value) status=\(checks.status)"
+            }
+        )
         try? await Task.sleep(for: .milliseconds(500))
         XCTAssertLessThanOrEqual(checkCache.resultCount, 1)
         XCTAssertLessThanOrEqual(modelFetches.value, 1)
@@ -465,6 +473,122 @@ final class CredentialAccessNoticeTests: XCTestCase {
         XCTAssertLessThanOrEqual(modelFetches.value, 1)
     }
 
+    func testADelayedRelatedReadEventDoesNotRepeatTheSettingsCheck() async throws {
+        let reads = Counter()
+        let modelFetches = Counter()
+        let checkCache = FreshCountingCheckCache()
+        let cache = CredentialCache(reader: { _ in
+            reads.increment()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                NotificationCenter.default.post(name: .credentialAccessDidRead, object: "a-read")
+            }
+            return .key("a-stored-key")
+        }, logsReads: false)
+        let checks = SpeechCredentialChecks(cache: cache, checkCache: checkCache)
+        var config = DotConfig.default
+        config.provider = ProviderIdentifier.openAI
+        config.providers[ProviderIdentifier.openAI] = ProviderConfig(
+            model: "whisper-1",
+            baseURL: "http://127.0.0.1:9/v1"
+        )
+        let page = SettingsView(
+            store: ConfigStore(config: config),
+            providers: MenuBuilder.providerRows(config: config) { _ in true },
+            tab: 1,
+            onChange: {},
+            onSetAPIKey: { _, _ in nil },
+            onChangeShortcut: {},
+            credentials: checks,
+            allowsOffscreenChecks: true,
+            credentialAccess: CredentialAccessControl(
+                decision: { _ in .readSilently },
+                request: { _, completion in
+                    completion(true)
+                    return true
+                }
+            ),
+            credentialCache: cache,
+            modelFetch: { _, _, _, _ in
+                modelFetches.increment()
+                return []
+            }
+        )
+        let host = NSHostingView(rootView: AnyView(page))
+        host.frame = NSRect(origin: .zero, size: CGSize(width: 820, height: 600))
+        let window = OffscreenWindow(size: CGSize(width: 820, height: 600))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        defer { window.close() }
+
+        await waitUntil(
+            { reads.value == 1 && checkCache.resultCount >= 1 && modelFetches.value >= 1 },
+            description: {
+                "the expected access flow did not settle: reads=\(reads.value) checks=\(checkCache.resultCount) models=\(modelFetches.value) status=\(checks.status)"
+            }
+        )
+        await waitUntil { checks.status != .checking }
+        try? await Task.sleep(for: .milliseconds(800))
+        XCTAssertLessThanOrEqual(checkCache.resultCount, 1)
+        XCTAssertLessThanOrEqual(modelFetches.value, 1)
+    }
+
+    func testADelayedRelatedReadEventDoesNotRepeatTheAssistantCheck() async throws {
+        let reads = Counter()
+        let checks = Counter()
+        let modelFetches = Counter()
+        let cache = CredentialCache(reader: { _ in
+            reads.increment()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                NotificationCenter.default.post(name: .credentialAccessDidRead, object: "a-read")
+            }
+            return .key("a-stored-key")
+        }, logsReads: false)
+        var config = DotConfig.default
+        config.assistant.serviceChosen = true
+        config.assistant.isSetUp = true
+        config.assistant.rewrite.enabled = true
+        config.assistant.chat.providerID = "groq"
+        config.assistant.chat.baseURL = "http://127.0.0.1:9/v\(UUID().uuidString)"
+        let serviceKey = AssistantConnectionCache.serviceKey(config.assistant.chat)
+        let store = ConfigStore(config: config)
+        let page = AssistantPage(
+            config: store.configBinding,
+            onChange: {},
+            onSetKey: { _, _ in nil },
+            onDeleteKey: { _ in nil },
+            isActive: true,
+            credentialAccessOverride: CredentialAccessControl(
+                decision: { _ in .readSilently },
+                request: { _, completion in
+                    completion(true)
+                    return true
+                }
+            ),
+            credentialCache: cache,
+            keyedProvidersOverride: ["groq"],
+            checkObserver: { checks.increment() },
+            modelFetch: { _, _ in
+                modelFetches.increment()
+                return ([], true, true)
+            }
+        )
+        let host = NSHostingView(rootView: AnyView(page))
+        host.frame = NSRect(origin: .zero, size: CGSize(width: 820, height: 600))
+        let window = OffscreenWindow(size: CGSize(width: 820, height: 600))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        defer { window.close() }
+
+        await waitUntil { reads.value == 1 && checks.value >= 1 && modelFetches.value >= 1 }
+        for _ in 0..<500 {
+            if await AssistantConnectionCache.shared.result(for: serviceKey, now: Date()) != nil { break }
+            await Task.yield()
+        }
+        try? await Task.sleep(for: .milliseconds(800))
+        XCTAssertLessThanOrEqual(checks.value, 1)
+        XCTAssertLessThanOrEqual(modelFetches.value, 1)
+    }
+
     func testASettingsCheckThatDidNotReadDoesNotSwallowALaterRead() async throws {
         let reads = Counter()
         let cache = CredentialCache(reader: { _ in
@@ -513,7 +637,10 @@ final class CredentialAccessNoticeTests: XCTestCase {
         _ = await cache.resolved(for: ProviderIdentifier.openAI)
         XCTAssertEqual(reads.value, 1)
         NotificationCenter.default.post(name: .credentialAccessDidRead, object: runningSignature)
-        await waitUntil { checks.status != .notChecked }
+        await waitUntil {
+            if case .settled = checks.status { return true }
+            return false
+        }
         XCTAssertNotEqual(checks.status, .notChecked)
     }
 
@@ -526,18 +653,17 @@ final class CredentialAccessNoticeTests: XCTestCase {
             get: { connection.current },
             set: { connection.set($0) }
         )
+        let explainFirst = DecisionBox(true)
         let cache = CredentialCache(reader: { _ in
             reads.increment()
             return .key("an-external-key")
         }, logsReads: false)
-        cache.store("a-cached-key", for: "groq")
         var config = DotConfig.default
         config.assistant.serviceChosen = true
         config.assistant.isSetUp = true
         config.assistant.rewrite.enabled = true
         config.assistant.chat.providerID = "groq"
         config.assistant.chat.baseURL = "http://127.0.0.1:9/v\(UUID().uuidString)"
-        let serviceKey = AssistantConnectionCache.serviceKey(config.assistant.chat)
         let store = ConfigStore(config: config)
         let page = AssistantPage(
             config: store.configBinding,
@@ -546,7 +672,7 @@ final class CredentialAccessNoticeTests: XCTestCase {
             onDeleteKey: { _ in nil },
             isActive: true,
             credentialAccessOverride: CredentialAccessControl(
-                decision: { _ in .readSilently },
+                decision: { _ in explainFirst.current ? .explainFirst : .readSilently },
                 request: { _, completion in
                     completion(true)
                     return true
@@ -568,22 +694,16 @@ final class CredentialAccessNoticeTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         defer { window.close() }
 
-        await waitUntil { reads.value == 0 && checks.value >= 1 && modelFetches.value >= 1 }
-        var settled = false
-        for _ in 0..<500 {
-            if await AssistantConnectionCache.shared.result(for: serviceKey, now: Date()) != nil {
-                settled = true
-                break
-            }
-            await Task.yield()
-        }
-        XCTAssertTrue(settled)
-        connection.set(.notChecked)
-        cache.invalidate("groq")
+        await waitUntil { connection.current == .notChecked }
+        XCTAssertEqual(checks.value, 0)
+        XCTAssertEqual(reads.value, 0)
+        XCTAssertEqual(modelFetches.value, 0)
+        explainFirst.current = false
         _ = await cache.resolved(for: "groq")
         XCTAssertEqual(reads.value, 1)
         NotificationCenter.default.post(name: .credentialAccessDidRead, object: runningSignature)
-        await waitUntil { connection.current != .notChecked }
+        await waitUntil { checks.value >= 1 && connection.current != .notChecked }
+        XCTAssertEqual(checks.value, 1)
         XCTAssertNotEqual(connection.current, .notChecked)
     }
 
@@ -703,12 +823,17 @@ final class CredentialAccessNoticeTests: XCTestCase {
         XCTAssertEqual(reads.value, 0)
     }
 
-    private func waitUntil(_ condition: @MainActor () -> Bool) async {
-        for _ in 0..<500 {
+    private func waitUntil(
+        _ condition: @MainActor () -> Bool,
+        description: @MainActor () -> String = { "the expected access flow did not settle" }
+    ) async {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(5)
+        while clock.now < deadline {
             if condition() { return }
-            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(10))
         }
-        XCTFail("the expected access flow did not settle")
+        XCTFail(description())
     }
 
     private func makeHarness(
@@ -912,6 +1037,45 @@ private struct NoCheckCache: CredentialCheckCaching {
     func result(for entry: String, now: Date) async -> CredentialCheckRecord? { nil }
     func store(_ check: CredentialCheck, for entry: String, at date: Date) async {}
     func remove(_ entry: String) async {}
+}
+
+private final class FreshCountingCheckCache: CredentialCheckCaching, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var resultCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+    private func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
+    func result(for entry: String, now: Date) async -> CredentialCheckRecord? {
+        increment()
+        return CredentialCheckRecord(check: .verified, checkedAt: now)
+    }
+    func store(_ check: CredentialCheck, for entry: String, at date: Date) async {}
+    func remove(_ entry: String) async {}
+}
+
+private final class DecisionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Bool
+    init(_ value: Bool) { stored = value }
+    var current: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+        set {
+            lock.lock()
+            stored = newValue
+            lock.unlock()
+        }
+    }
 }
 
 private final class ConnectionBox: @unchecked Sendable {
