@@ -188,6 +188,121 @@ final class MicrophoneCalibrationTests: XCTestCase {
         XCTAssertNil(MicrophoneCalibrationBook.calibration(for: "   ", in: book))
     }
 
+    // MARK: - The system's per-process input wrapper
+
+    /// A stored book with one real microphone, put away for a while, and a
+    /// newer wrapper entry from every launch since, filling the book.
+    private func bookFullOfWrapperEntries() -> [String: MicrophoneCalibration] {
+        var book = ["BuiltInMicrophoneDevice": entry(floor: -58, peak: -9, count: 61, at: 0)]
+        for index in 0..<(MicrophoneCalibrationBook.maximumEntries - 1) {
+            book["CADefaultDeviceAggregate-\(4_000 + index)-0"] =
+                entry(floor: -55, peak: -8, count: 1, at: Double(100 + index))
+        }
+        return book
+    }
+
+    /// The wrapper's UID changes with every launch, so an entry under it is
+    /// never read again.
+    func testATakeIsNeverFiledUnderThePerProcessInputWrapper() {
+        let wrapper = "CADefaultDeviceAggregate-11360-0"
+        let book = ["mic-1": entry(floor: -60, peak: -10, count: 4)]
+        let folded = MicrophoneCalibrationBook.folding(
+            book,
+            observation: MicrophoneObservation(noiseFloorDBFS: -55, peakDBFS: -8),
+            device: wrapper,
+            now: Date(timeIntervalSinceReferenceDate: 10)
+        )
+        XCTAssertEqual(folded, book)
+        XCTAssertNil(MicrophoneCalibrationBook.calibration(
+            for: wrapper,
+            in: [wrapper: entry(floor: -60, peak: -10, count: 4)]
+        ))
+    }
+
+    func testALoadedBookDropsPerProcessInputWrapperEntries() {
+        let loaded = MicrophoneCalibrationBook.sanitized(bookFullOfWrapperEntries())
+        XCTAssertEqual(Array(loaded.keys), ["BuiltInMicrophoneDevice"])
+    }
+
+    /// The wrapper entries are all newer than the real microphone, so if the
+    /// book kept them, the next new device would push that microphone out.
+    func testWrapperEntriesCannotPushARealMicrophoneOutOfTheBook() throws {
+        var config = DotConfig.default
+        config.microphoneCalibration = bookFullOfWrapperEntries()
+        let url = directory.appendingPathComponent("config.json")
+        try config.save(to: url)
+
+        let loaded = DotConfig.load(from: url)
+        let book = MicrophoneCalibrationBook.folding(
+            loaded.microphoneCalibration,
+            observation: MicrophoneObservation(noiseFloorDBFS: -55, peakDBFS: -8),
+            device: "F8-CB-15-EA-3C-DD:input",
+            now: Date(timeIntervalSinceReferenceDate: 1_000)
+        )
+        XCTAssertEqual(
+            MicrophoneCalibrationBook.calibration(for: "BuiltInMicrophoneDevice", in: book)?.observedSamples,
+            61
+        )
+        XCTAssertNotNil(MicrophoneCalibrationBook.calibration(for: "F8-CB-15-EA-3C-DD:input", in: book))
+        XCTAssertEqual(book.count, 2)
+    }
+
+    /// The book deletes what the wrapper rule matches, so only the exact shape
+    /// the system uses may match. A device that merely starts the same way
+    /// keeps its entry.
+    func testOnlyTheWrapperShapeIsDroppedNotALookalike() {
+        let lookalikes = [
+            "CADefaultDeviceAggregate-Studio",
+            "CADefaultDeviceAggregate-12-",
+            "CADefaultDeviceAggregate--0",
+            "CADefaultDeviceAggregate-12-0-1",
+            "CADefaultDeviceAggregate-12",
+        ]
+        var book = ["CADefaultDeviceAggregate-12-0": entry(floor: -55, peak: -8, count: 1, at: 50)]
+        for (index, uid) in lookalikes.enumerated() {
+            book[uid] = entry(floor: -60, peak: -10, count: 3, at: Double(index))
+        }
+        let loaded = MicrophoneCalibrationBook.sanitized(book)
+        XCTAssertEqual(Set(loaded.keys), Set(lookalikes))
+        XCTAssertTrue(DefaultRouteWrapper.matches("CADefaultDeviceAggregate-95480-1"))
+        XCTAssertFalse(lookalikes.contains(where: DefaultRouteWrapper.matches))
+    }
+
+    /// A config saved after loading holds no wrapper entry, so the cleanup
+    /// survives the next launch rather than being redone from the old file.
+    func testTheCleanedBookIsWhatTheNextLaunchReads() throws {
+        var config = DotConfig.default
+        config.microphoneCalibration = bookFullOfWrapperEntries()
+        let url = directory.appendingPathComponent("config.json")
+        try config.save(to: url)
+
+        try DotConfig.load(from: url).save(to: url)
+
+        let written = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+        )
+        let storedBook = try XCTUnwrap(written["microphoneCalibration"] as? [String: Any])
+        XCTAssertEqual(Array(storedBook.keys), ["BuiltInMicrophoneDevice"])
+        XCTAssertEqual(
+            DotConfig.load(from: url).microphoneCalibration["BuiltInMicrophoneDevice"]?.observedSamples,
+            61
+        )
+    }
+
+    /// Only the system's per-process wrapper is refused. Any other UID,
+    /// including an aggregate a person made, is a device like any other.
+    func testAnyOtherAggregateUIDIsStillCalibrated() {
+        let made = "Studio Aggregate"
+        let book = MicrophoneCalibrationBook.folding(
+            [:],
+            observation: MicrophoneObservation(noiseFloorDBFS: -60, peakDBFS: -10),
+            device: made,
+            now: Date(timeIntervalSinceReferenceDate: 1)
+        )
+        XCTAssertNotNil(MicrophoneCalibrationBook.calibration(for: made, in: book))
+        XCTAssertEqual(MicrophoneCalibrationBook.sanitized(book).count, 1)
+    }
+
     // MARK: - The measurement
 
     func testATakeWithNoAudioTeachesNothing() {

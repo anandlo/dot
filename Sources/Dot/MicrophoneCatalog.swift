@@ -330,9 +330,6 @@ final class CatalogCache: @unchecked Sendable {
 /// Only that wrapper is looked through. Any other device, including an
 /// aggregate a person made in Audio MIDI Setup, is its own identity.
 enum RecordingInputIdentity {
-    /// The start of the UID the system gives its default-route aggregate.
-    static let defaultWrapperPrefix = "CADefaultDeviceAggregate-"
-
     /// The HAL's answer for one opened device.
     struct Readback: Equatable, Sendable {
         /// The UID of the device the input unit is running on.
@@ -372,7 +369,7 @@ enum RecordingInputIdentity {
 
     /// Whether a device is the system's default-route wrapper.
     static func isDefaultWrapper(uid: String, isAggregate: Bool) -> Bool {
-        isAggregate && uid.hasPrefix(defaultWrapperPrefix)
+        isAggregate && DefaultRouteWrapper.matches(uid)
     }
 
     /// The microphone a readback names.
