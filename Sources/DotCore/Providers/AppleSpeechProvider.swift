@@ -95,11 +95,10 @@ public struct AppleSpeechProvider: Provider {
     /// The transcription itself.
     @available(macOS 26.0, *)
     static func transcribe(samples: [Int16], locale: Locale) async throws -> String {
-        let reserved = try await AssetInventory.reserve(locale: locale)
+        let claim = try await AppleSpeechAssets.shared.acquire(locale: locale)
         defer {
-            Task { await AssetInventory.release(reservedLocale: locale) }
+            Task { await AppleSpeechAssets.shared.release(claim) }
         }
-        _ = reserved
 
         guard let format = AVAudioFormat(
             commonFormat: .pcmFormatInt16,

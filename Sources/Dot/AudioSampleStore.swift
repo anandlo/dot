@@ -1,3 +1,4 @@
+import DotCore
 import Foundation
 
 /// The 16 kHz mono samples of one recording.
@@ -104,4 +105,8 @@ final class AudioSampleStore: @unchecked Sendable {
         guard lower < upper else { return [] }
         return Array(samples[lower..<upper])
     }
+}
+
+extension AudioSampleStore: AppleLiveSampleSource {
+    var sampleCount: Int { count }
 }
