@@ -149,7 +149,7 @@ final class AnimationFluidityTests: XCTestCase {
 
             let liveStartTime = hud.debugFrameModel.time
             let beforeLive = hud.debugFrameStatistics.current()
-            pumpRunLoop(seconds: 0.45)
+            pumpRunLoop(seconds: FrameTiming.observationSeconds(0.45))
             let liveEndTime = hud.debugFrameModel.time
 
             let liveInvalidations = invalidations
@@ -585,7 +585,11 @@ final class AnimationFluidityTests: XCTestCase {
         for tab in [0, 1, 2, 3, 5, 4, 3, 0] {
             let switchMS = switchTo(tab: tab)
             print(String(format: "FLUIDITY-SETTINGS-SWITCH tab=%d: %.3fms", tab, switchMS))
-            XCTAssertLessThan(switchMS, 150.0, "warm switch to tab \(tab) took \(switchMS) ms")
+            // One wall-clock sample per switch: on a hosted runner it measures
+            // the runner, so like the frame budgets it is enforced on a Mac only.
+            if FrameTiming.isEnforced {
+                XCTAssertLessThan(switchMS, 150.0, "warm switch to tab \(tab) took \(switchMS) ms")
+            }
 
             var containers: [NSView] = []
             collectCachedContainers(in: host, result: &containers)

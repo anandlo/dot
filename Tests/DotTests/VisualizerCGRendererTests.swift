@@ -82,11 +82,15 @@ final class VisualizerCGRendererTests: XCTestCase {
             case .matrix: 8.0
             case .filament: 16.0
             }
-            XCTAssertLessThan(
-                avgMS,
-                debugBudgetMS,
-                "\(visualizer.rawValue) exceeded \(debugBudgetMS) ms Debug (-Onone) budget: \(avgMS) ms"
-            )
+            // Wall-clock time of a shared hosted runner is not Dot's draw cost:
+            // like the other frame budgets, this one is enforced on a Mac only.
+            if FrameTiming.isEnforced {
+                XCTAssertLessThan(
+                    avgMS,
+                    debugBudgetMS,
+                    "\(visualizer.rawValue) exceeded \(debugBudgetMS) ms Debug (-Onone) budget: \(avgMS) ms"
+                )
+            }
         }
     }
 
