@@ -9,7 +9,7 @@ public struct CustomRewriteStyle: Codable, Sendable, Equatable, Identifiable {
     /// The suffix every custom instruction carries.
     ///
     /// Facts, names and negations are kept whole and only numbers are
-    /// qualified, which is what lets the shared cleanup sentence allow a clear
+    /// qualified, which is what lets the shared cleanup rules allow a clear
     /// misrecognition to be repaired.
     public static let suffix = """
     Keep every fact, name and negation, and every meaningful number. Do not add anything that was \
@@ -93,7 +93,7 @@ public struct RewriteStyle: Sendable, Equatable, Identifiable {
     public var id: String
     /// The label on the chip.
     public var title: String
-    /// The instruction the model is given, without the data sentence.
+    /// The instruction the model is given, without the shared rules or the data boundary.
     public var instruction: String
     /// The longest a rewrite of this style is expected to run, relative to its
     /// input; the upper bound sizes the output cap.

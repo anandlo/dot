@@ -328,7 +328,8 @@ final class RewriteRunnerTests: XCTestCase {
         let messages = stream.lastMessages ?? []
         XCTAssertEqual(messages.first?.role, .system)
         XCTAssertTrue(messages.first?.text.contains(RewriteStyleID.formal.template) == true)
-        XCTAssertTrue(messages.first?.text.contains(RewritePrompt.dataSentence) == true)
+        XCTAssertTrue(messages.first?.text.hasPrefix(RewritePrompt.cleanupInstruction) == true)
+        XCTAssertTrue(messages.first?.text.hasSuffix(RewritePrompt.dataBoundary) == true)
         XCTAssertEqual(messages.last?.role, .user)
         XCTAssertEqual(messages.last?.text, "<transcript>\n" + original + "\n</transcript>")
     }
