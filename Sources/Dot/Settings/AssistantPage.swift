@@ -1609,13 +1609,14 @@ struct AssistantPage: View {
                 performCheck(forced: forced, serviceID: serviceID)
                 return
             }
-            _ = request(serviceID) { allowed in
+            let explained = request(serviceID) { allowed in
                 guard allowed else {
                     self.apply(.checkDeferred)
                     return
                 }
                 self.performCheck(forced: forced, serviceID: serviceID)
             }
+            if !explained { performCheck(forced: forced, serviceID: serviceID) }
             return
         }
         if let decision = credentialAccess?.decision,
@@ -1827,10 +1828,11 @@ struct AssistantPage: View {
                 performLoadModels()
                 return
             }
-            _ = request(serviceID) { allowed in
+            let explained = request(serviceID) { allowed in
                 guard allowed else { return }
                 self.performLoadModels()
             }
+            if !explained { performLoadModels() }
             return
         }
         if let decision = credentialAccess?.decision,

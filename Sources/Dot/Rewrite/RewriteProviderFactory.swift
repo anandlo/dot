@@ -15,24 +15,8 @@ protocol RewriteProviderFactory {
     func hasKey() -> Bool
     /// The model a rewrite is asked for.
     func model() -> String
-    /// Explains a first key read for a user action. Test doubles answer without
-    /// a prompt; the live factory asks the app's one presenter.
-    func explainKeyAccess(
-        for providerID: String,
-        completion: @escaping @MainActor (Bool) -> Void
-    ) -> Bool
     /// Builds a provider with the rewrite's own sampling temperature.
     func makeProvider(temperature: Double) async throws -> any ChatProvider
-}
-
-extension RewriteProviderFactory {
-    func explainKeyAccess(
-        for providerID: String,
-        completion: @escaping @MainActor (Bool) -> Void
-    ) -> Bool {
-        completion(true)
-        return false
-    }
 }
 
 /// A rewrite whose first key read was left for the person to start.
@@ -73,13 +57,6 @@ struct AssistantRewriteProviderFactory: RewriteProviderFactory {
 
     func model() -> String {
         AssistantProviderCatalogue.model(for: configuration().chat)
-    }
-
-    func explainKeyAccess(
-        for providerID: String,
-        completion: @escaping @MainActor (Bool) -> Void
-    ) -> Bool {
-        accessRequest(providerID, completion)
     }
 
     func makeProvider(temperature: Double) async throws -> any ChatProvider {

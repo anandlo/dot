@@ -902,9 +902,11 @@ final class CredentialAccessNoticeTests: XCTestCase {
         defer { cancellable.cancel() }
         collected.removeAll()
         check()
+        // The row is already settled before the second check, so waiting for
+        // `.settled` proves nothing. The second check's own answer is the
+        // first value it publishes, so wait for that value to arrive.
         await waitUntil {
-            if case .settled = checks.status { return true }
-            return false
+            collected.contains { if case .settled = $0 { return true } else { return false } }
         }
         XCTAssertFalse(collected.contains(.checking))
     }
@@ -928,6 +930,165 @@ final class CredentialAccessNoticeTests: XCTestCase {
             immediate: true
         )
         XCTAssertEqual(checks.status, .checking)
+    }
+
+    func testAnotherAddressReplacesTheOldAnswerAtOnce() async throws {
+        let cache = CredentialCache(reader: { _ in .key("a-stored-key") }, logsReads: false)
+        let checks = SpeechCredentialChecks(cache: cache, checkCache: CredentialCheckCache())
+        var config = DotConfig.default
+        config.provider = ProviderIdentifier.openAI
+        config.providers[ProviderIdentifier.openAI] = ProviderConfig(
+            model: "whisper-1",
+            baseURL: "http://127.0.0.1:9/v1"
+        )
+        checks.check(
+            providerID: ProviderIdentifier.openAI,
+            config: config,
+            typedKey: nil,
+            serviceName: "Speech",
+            requiresKey: true,
+            immediate: true
+        )
+        await waitUntil {
+            if case .settled = checks.status { return true }
+            return false
+        }
+        config.providers[ProviderIdentifier.openAI]?.baseURL = "http://127.0.0.1:9/v2"
+        checks.check(
+            providerID: ProviderIdentifier.openAI,
+            config: config,
+            typedKey: nil,
+            serviceName: "Speech",
+            requiresKey: true,
+            immediate: false
+        )
+        XCTAssertEqual(checks.status, .checking)
+        checks.cancel()
+    }
+
+    func testADeniedReadLeavesTheRowNotCheckedInsteadOfAskingForAKey() async throws {
+        let reads = Counter()
+        let cache = CredentialCache(reader: { _ in
+            reads.increment()
+            return reads.value == 1 ? .failed("the Keychain refused the read") : .key("a-stored-key")
+        }, logsReads: false)
+        let checks = SpeechCredentialChecks(cache: cache, checkCache: NoCheckCache())
+        var config = DotConfig.default
+        config.provider = ProviderIdentifier.openAI
+        config.providers[ProviderIdentifier.openAI] = ProviderConfig(
+            model: "whisper-1",
+            baseURL: "http://127.0.0.1:9/v1"
+        )
+        let check = {
+            checks.check(
+                providerID: ProviderIdentifier.openAI,
+                config: config,
+                typedKey: nil,
+                serviceName: "Speech",
+                requiresKey: true,
+                immediate: true
+            )
+        }
+        checks.markNotChecked()
+        check()
+        await waitUntil { checks.status != .checking }
+        XCTAssertEqual(checks.status, .notChecked)
+        XCTAssertEqual(reads.value, 1)
+
+        check()
+        await waitUntil { checks.status != .checking }
+        XCTAssertEqual(checks.status, .notChecked)
+        XCTAssertEqual(reads.value, 1, "a denied read was asked again without an explicit action")
+
+        cache.retryDenied(for: ProviderIdentifier.openAI)
+        check()
+        await waitUntil {
+            if case .settled = checks.status { return true }
+            return false
+        }
+        XCTAssertEqual(reads.value, 2)
+        if case .settled(.needsSetup, _) = checks.status {
+            XCTFail("a key read after Continue was still reported as missing")
+        }
+    }
+
+    func testCheckRunsWhenNoExplanationIsOwed() async throws {
+        let harness = try makeHarness { _ in .key("a-stored-key") }
+        defer { harness.cleanUp() }
+        harness.cache.store("a-stored-key", for: ProviderIdentifier.openAI)
+        let checks = SpeechCredentialChecks(cache: harness.cache, checkCache: NoCheckCache())
+        var config = DotConfig.default
+        config.provider = ProviderIdentifier.openAI
+        config.providers[ProviderIdentifier.openAI] = ProviderConfig(
+            model: "whisper-1",
+            baseURL: "http://127.0.0.1:9/v1"
+        )
+        let control = harness.delegate.credentialAccessControl
+        XCTAssertEqual(control.decision(ProviderIdentifier.openAI), .readSilently)
+        let page = SettingsView(
+            store: ConfigStore(config: config),
+            providers: MenuBuilder.providerRows(config: config) { _ in true },
+            tab: 1,
+            onChange: {},
+            onSetAPIKey: { _, _ in nil },
+            onChangeShortcut: {},
+            credentials: checks,
+            allowsOffscreenChecks: true,
+            credentialAccess: control,
+            credentialCache: harness.cache
+        )
+        checks.markNotChecked()
+
+        page.startCredentialCheck(immediate: true, userInitiated: true)
+
+        XCTAssertEqual(checks.status, .checking)
+        XCTAssertEqual(harness.presenter.count, 0)
+        await waitUntil {
+            if case .settled = checks.status { return true }
+            return false
+        }
+    }
+
+    func testAKeyThatStillCannotBeReadAfterContinueAsksForTheKeyAgain() async throws {
+        let harness = try makeHarness { _ in .failed("the item could not be decrypted") }
+        defer { harness.cleanUp() }
+        let checks = SpeechCredentialChecks(cache: harness.cache, checkCache: NoCheckCache())
+        var config = DotConfig.default
+        config.provider = ProviderIdentifier.openAI
+        config.providers[ProviderIdentifier.openAI] = ProviderConfig(
+            model: "whisper-1",
+            baseURL: "http://127.0.0.1:9/v1"
+        )
+        let page = SettingsView(
+            store: ConfigStore(config: config),
+            providers: MenuBuilder.providerRows(config: config) { _ in true },
+            tab: 1,
+            onChange: {},
+            onSetAPIKey: { _, _ in nil },
+            onChangeShortcut: {},
+            credentials: checks,
+            allowsOffscreenChecks: true,
+            credentialAccess: harness.delegate.credentialAccessControl,
+            credentialCache: harness.cache
+        )
+        checks.markNotChecked()
+
+        page.startCredentialCheck(immediate: true, userInitiated: true)
+
+        await waitUntil {
+            if case .settled(.needsSetup, _) = checks.status { return true }
+            return false
+        }
+        XCTAssertEqual(harness.presenter.count, 1)
+        XCTAssertEqual(harness.reads.value, 1)
+        XCTAssertTrue(checks.status.message.contains("could not read the saved key"))
+
+        harness.presenter.answer = { false }
+        checks.markNotChecked()
+        page.startCredentialCheck(immediate: true, userInitiated: true)
+        await waitUntil { harness.presenter.count == 2 }
+        XCTAssertEqual(checks.status, .notChecked)
+        XCTAssertEqual(harness.reads.value, 1)
     }
 
     private func waitUntil(

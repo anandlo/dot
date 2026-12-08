@@ -419,7 +419,6 @@ struct SettingsView: View {
             credentials.cancel()
         }
         if wasVisited && resolved == .provider {
-            credentials.pageAppeared()
             startCredentialCheck(immediate: true)
             refreshModels(userInitiated: false)
         }
@@ -832,7 +831,6 @@ struct SettingsView: View {
             languageSection
         }
         .onAppear {
-            credentials.pageAppeared()
             startCredentialCheck(immediate: true)
             refreshModels(userInitiated: false)
         }
@@ -1249,13 +1247,16 @@ struct SettingsView: View {
             }
         }
         if typedKey.isEmpty, userInitiated, let request = credentialAccess?.request {
-            _ = request(providerID) { allowed in
+            let explained = request(providerID) { allowed in
                 guard allowed else { return }
                 self.performRefreshModels(
                     userInitiated: true,
                     providerID: providerID,
                     typedKey: typedKey
                 )
+            }
+            if !explained {
+                performRefreshModels(userInitiated: true, providerID: providerID, typedKey: typedKey)
             }
             return
         }
@@ -2049,13 +2050,23 @@ struct SettingsView: View {
                 check()
                 return
             }
-            _ = request(config.provider) { allowed in
+            let providerID = config.provider
+            let readsBefore = credentialCache.readCount
+            let explained = request(providerID) { allowed in
                 guard allowed else {
-                    self.credentials.markNotChecked()
+                    // Not Now reads nothing. A read that ran and failed after
+                    // Continue would fail the same way at the next Check.
+                    if self.credentialCache.readCount > readsBefore,
+                       self.credentialCache.readFailed(providerID) {
+                        self.credentials.markSavedKeyUnreadable(serviceName: self.selectedPreset.name)
+                    } else {
+                        self.credentials.markNotChecked()
+                    }
                     return
                 }
                 check()
             }
+            if !explained { check() }
             return
         }
         if let decision = credentialAccess?.decision,
@@ -2075,13 +2086,7 @@ struct SettingsView: View {
     /// a digest of it, so a replaced key is a different question even when the
     /// page did not see the replacement.
     private var credentialSignature: String {
-        let settings = config.settings(for: config.provider)
-        return [
-            config.provider,
-            settings.baseURL ?? "",
-            settings.authStyle?.rawValue ?? "",
-            settings.language ?? "",
-        ].joined(separator: " ")
+        SpeechCredentialChecks.question(providerID: config.provider, config: config)
     }
 
     /// The credential state the Status row draws.

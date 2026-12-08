@@ -12,8 +12,13 @@ protocol CredentialAccessPresenting: AnyObject {
 @MainActor
 struct CredentialAccessControl {
     var decision: @MainActor (String) -> CredentialAccessDecision
+    /// Explains the prompt before a user action reads a saved key.
+    ///
+    /// Returns whether the explanation took the action. When it did, the
+    /// completion is called once with whether the action may go on. When it
+    /// did not, because no explanation is owed, the completion is never called
+    /// and the caller goes on at once.
     var request: @MainActor (String, @escaping @MainActor (Bool) -> Void) -> Bool
-
 }
 
 private struct CredentialAccessControlKey: EnvironmentKey {
