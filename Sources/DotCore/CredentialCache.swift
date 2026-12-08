@@ -161,6 +161,22 @@ public final class CredentialCache: @unchecked Sendable {
     /// The store behind the default reader.
     private let bundle: CredentialBundleStore?
     private let recorder: CredentialReadRecorder?
+#if DEBUG
+    /// A test hook that runs after admission and before the flight is joined.
+    var afterAdmissionForTesting: (@Sendable (String) async -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return afterAdmissionHook
+        }
+        set {
+            lock.lock()
+            afterAdmissionHook = newValue
+            lock.unlock()
+        }
+    }
+    private var afterAdmissionHook: (@Sendable (String) async -> Void)?
+#endif
 
     /// Creates a cache.
     ///
@@ -469,6 +485,10 @@ public final class CredentialCache: @unchecked Sendable {
         let admission = self.admission(for: providerID)
         if admission.known { return admission.key }
         let generation = admission.generation
+#if DEBUG
+        let hook = afterAdmissionForTesting
+        await hook?(providerID)
+#endif
 
         if let bundle {
             // The cache's flight table deduplicates concurrent async callers so

@@ -199,12 +199,12 @@ final class SpeechCredentialChecks: ObservableObject {
         task?.cancel()
         generation += 1
         let generation = generation
-        // A check is the next question asked about the key, so a Keychain
-        // refusal the page was showing no longer describes the row. The row is
-        // busy before either the model read or the check starts: an event from
-        // one of those reads must not look like a later external read.
+        // A row with no answer shows Checking as soon as a check starts, so a
+        // read event from the page's own reads cannot look like a later outside
+        // read. A row that already has an answer keeps it through the edit pause
+        // and the cache lookup.
         clearNotSaved()
-        status = .checking
+        if status == .notChecked { status = .checking }
         let settings = config.settings(for: providerID)
         let baseURL = settings.baseURL
         let authStyle = settings.authStyle?.rawValue

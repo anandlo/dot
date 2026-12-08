@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Combine
 import Security
 import SwiftUI
 import XCTest
@@ -821,6 +822,112 @@ final class CredentialAccessNoticeTests: XCTestCase {
             XCTAssertTrue(error is RewriteAccessDeferredError)
         }
         XCTAssertEqual(reads.value, 0)
+    }
+
+    func testTypingAfterAnAnswerKeepsTheAnswerDuringTheEditPause() async throws {
+        let cache = CredentialCache(reader: { _ in .key("a-stored-key") }, logsReads: false)
+        let checkCache = CredentialCheckCache()
+        let checks = SpeechCredentialChecks(cache: cache, checkCache: checkCache)
+        var config = DotConfig.default
+        config.provider = ProviderIdentifier.openAI
+        config.providers[ProviderIdentifier.openAI] = ProviderConfig(
+            model: "whisper-1",
+            baseURL: "http://127.0.0.1:9/v1"
+        )
+        checks.check(
+            providerID: ProviderIdentifier.openAI,
+            config: config,
+            typedKey: nil,
+            serviceName: "Speech",
+            requiresKey: true,
+            immediate: true
+        )
+        await waitUntil {
+            if case .settled = checks.status { return true }
+            return false
+        }
+        let settled = checks.status
+        checks.check(
+            providerID: ProviderIdentifier.openAI,
+            config: config,
+            typedKey: "a-new-key",
+            serviceName: "Speech",
+            requiresKey: true,
+            immediate: false
+        )
+        XCTAssertEqual(checks.status, settled)
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(checks.status, settled)
+        let typedEntry = CredentialCheckCache.entry(
+            providerID: ProviderIdentifier.openAI,
+            baseURL: "http://127.0.0.1:9/v1",
+            authStyle: nil,
+            credential: "a-new-key"
+        )
+        for _ in 0..<500 {
+            if await checkCache.result(for: typedEntry, now: Date()) != nil { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        let typedResult = await checkCache.result(for: typedEntry, now: Date())
+        XCTAssertNotNil(typedResult)
+    }
+
+    func testAnImmediateCheckWithAFreshAnswerNeverShowsChecking() async throws {
+        let cache = CredentialCache(reader: { _ in .key("a-stored-key") }, logsReads: false)
+        let checkCache = CredentialCheckCache()
+        let checks = SpeechCredentialChecks(cache: cache, checkCache: checkCache)
+        var config = DotConfig.default
+        config.provider = ProviderIdentifier.openAI
+        config.providers[ProviderIdentifier.openAI] = ProviderConfig(
+            model: "whisper-1",
+            baseURL: "http://127.0.0.1:9/v1"
+        )
+        let check = {
+            checks.check(
+                providerID: ProviderIdentifier.openAI,
+                config: config,
+                typedKey: nil,
+                serviceName: "Speech",
+                requiresKey: true,
+                immediate: true
+            )
+        }
+        check()
+        await waitUntil {
+            if case .settled = checks.status { return true }
+            return false
+        }
+        var collected: [SpeechCredentialStatus] = []
+        let cancellable = checks.$status.sink { collected.append($0) }
+        defer { cancellable.cancel() }
+        collected.removeAll()
+        check()
+        await waitUntil {
+            if case .settled = checks.status { return true }
+            return false
+        }
+        XCTAssertFalse(collected.contains(.checking))
+    }
+
+    func testACheckFromNotCheckedShowsCheckingAtOnce() {
+        let cache = CredentialCache(reader: { _ in .key("a-stored-key") }, logsReads: false)
+        let checks = SpeechCredentialChecks(cache: cache, checkCache: NoCheckCache())
+        var config = DotConfig.default
+        config.provider = ProviderIdentifier.openAI
+        config.providers[ProviderIdentifier.openAI] = ProviderConfig(
+            model: "whisper-1",
+            baseURL: "http://127.0.0.1:9/v1"
+        )
+        checks.markNotChecked()
+        checks.check(
+            providerID: ProviderIdentifier.openAI,
+            config: config,
+            typedKey: nil,
+            serviceName: "Speech",
+            requiresKey: true,
+            immediate: true
+        )
+        XCTAssertEqual(checks.status, .checking)
     }
 
     private func waitUntil(
