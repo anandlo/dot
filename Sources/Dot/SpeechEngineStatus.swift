@@ -3,14 +3,17 @@ import SwiftUI
 
 /// What the Speech to text page says about the chosen service's key.
 ///
-/// The seven results a check can produce, the state before it has answered, and
-/// the state a key that is not in the Keychain produces, whatever the check said
-/// about it. The word and the full sentence both live here, so the label, its
-/// inline detail line and its accessibility value cannot describe the same check
-/// differently.
+/// The seven results a check can produce, the state before it has answered, the
+/// state a gated check left untouched, and the state a key that is not in the
+/// Keychain produces, whatever the check said about it. The word and the full
+/// sentence both live here, so the label, its inline detail line and its
+/// accessibility value cannot describe the same check differently.
 enum SpeechCredentialStatus: Equatable {
     /// The request is on its way, or has not been made yet.
     case checking
+    /// A check was left for the person to start: the access explanation
+    /// stopped it, or the saved key could not be read.
+    case notChecked
     /// The service was asked and answered, at a moment the row remembers.
     case settled(CredentialCheck, checkedAt: Date)
     /// The key in the field is not stored: the Keychain refused it, or it is
@@ -21,6 +24,7 @@ enum SpeechCredentialStatus: Equatable {
     var title: String {
         switch self {
         case .checking: "Checking"
+        case .notChecked: "Not checked"
         case .settled(let check, _): check.title
         case .notSaved: "Key not saved"
         }
@@ -30,6 +34,7 @@ enum SpeechCredentialStatus: Equatable {
     var message: String {
         switch self {
         case .checking: "Asking the service whether it accepts the key."
+        case .notChecked: "Check the key to confirm it works."
         case .settled(let check, let at):
             switch check {
             case .verified, .verifiedWithRestriction, .rejected, .serviceError:
@@ -56,6 +61,8 @@ enum SpeechCredentialStatus: Equatable {
         switch self {
         case .checking, .settled(.verified, _):
             nil
+        case .notChecked:
+            message
         default:
             message
         }
@@ -80,7 +87,7 @@ enum SpeechCredentialStatus: Equatable {
     /// finished, and the quiet ink of a state that is not a fault.
     var tone: Color {
         switch self {
-        case .checking:
+        case .checking, .notChecked:
             DotTheme.ink3
         case .notSaved:
             DotTheme.coral
@@ -134,8 +141,13 @@ final class SpeechCredentialChecks: ObservableObject {
     /// How long a stored key may take to come back from the Keychain.
     let keyDeadline: Duration
 
-    /// Whether a stored-key read has failed since the page appeared.
-    private var storedReadFailed = false
+    /// The question the settled answer belongs to: the service, its address,
+    /// the header the key travels in and the language.
+    ///
+    /// A key edit asks the same question again, so the answer stays on screen
+    /// through the edit pause. A new service or address is a different
+    /// question, and the old answer must not be shown as if it were its own.
+    private var answeredQuestion: String?
 
     private var task: Task<Void, Never>?
 
@@ -156,16 +168,6 @@ final class SpeechCredentialChecks: ObservableObject {
         self.checkCache = checkCache
         self.now = now
         self.keyDeadline = keyDeadline
-    }
-
-    /// Marks the page as newly opened.
-    ///
-    /// A stored-key read that failed is not retried while the page is open: the
-    /// read can put a Keychain prompt on screen, and a person who denied it
-    /// must not be asked again at every pause in the key field. Reopening the
-    /// page is the one moment the page asks again.
-    func pageAppeared() {
-        storedReadFailed = false
     }
 
     /// Starts a check, replacing whatever was running.
@@ -193,13 +195,25 @@ final class SpeechCredentialChecks: ObservableObject {
         task?.cancel()
         generation += 1
         let generation = generation
-        // A check is the next question asked about the key, so a Keychain
-        // refusal the page was showing no longer describes the row.
-        clearNotSaved()
         let settings = config.settings(for: providerID)
         let baseURL = settings.baseURL
         let authStyle = settings.authStyle?.rawValue
         let language = settings.language
+        let question = Self.question(providerID: providerID, config: config)
+        // A row with no answer shows Checking as soon as a check starts, so a
+        // read event from the page's own reads cannot look like a later outside
+        // read. A row whose answer is to this same question keeps it through the
+        // edit pause and the cache lookup; an answer to another service or
+        // address is replaced at once.
+        clearNotSaved()
+        switch status {
+        case .notChecked:
+            status = .checking
+        case .settled where answeredQuestion != question:
+            status = .checking
+        default:
+            break
+        }
         task = Task { [weak self] in
             guard let self else { return }
             if !immediate {
@@ -210,18 +224,27 @@ final class SpeechCredentialChecks: ObservableObject {
             guard self.isCurrent(generation) else { return }
             let key: String?
             let unsaved: Bool
+            let storedUnknown: Bool
             if allowsKey {
-                (key, unsaved) = await credentials(for: providerID, typed: typedKey)
+                (key, unsaved, storedUnknown) = await credentials(for: providerID, typed: typedKey)
                 guard self.isCurrent(generation) else { return }
             } else {
                 key = nil
                 unsaved = false
+                storedUnknown = false
             }
             if requiresKey, key == nil {
+                // A saved key that could not be read is not a missing key: the
+                // row offers Check, which explains the prompt and reads again.
+                if storedUnknown {
+                    status = .notChecked
+                    return
+                }
                 publish(
                     .needsSetup("Add an API key for \(serviceName)."),
                     at: now(),
                     generation: generation,
+                    question: question,
                     unsaved: false
                 )
                 return
@@ -235,7 +258,13 @@ final class SpeechCredentialChecks: ObservableObject {
             )
             if let fresh = await checkCache.result(for: entry, now: now()) {
                 guard self.isCurrent(generation) else { return }
-                publish(fresh.check, at: fresh.checkedAt, generation: generation, unsaved: unsaved)
+                publish(
+                    fresh.check,
+                    at: fresh.checkedAt,
+                    generation: generation,
+                    question: question,
+                    unsaved: unsaved
+                )
                 return
             }
             status = .checking
@@ -254,8 +283,46 @@ final class SpeechCredentialChecks: ObservableObject {
                 await checkCache.remove(entry)
                 return
             }
-            publish(check, at: now(), generation: generation, unsaved: unsaved)
+            publish(check, at: now(), generation: generation, question: question, unsaved: unsaved)
         }
+    }
+
+    /// Every input, apart from the key, that changes the request a check makes.
+    ///
+    /// The address, the header the key travels in and the on-device language
+    /// all change what should be asked, so two checks with different values
+    /// are different questions.
+    ///
+    /// - Parameters:
+    ///   - providerID: the service being checked.
+    ///   - config: the configuration the provider is built from.
+    /// - Returns: one string naming the question.
+    static func question(providerID: String, config: DotConfig) -> String {
+        let settings = config.settings(for: providerID)
+        return [
+            providerID,
+            settings.baseURL ?? "",
+            settings.authStyle?.rawValue ?? "",
+            settings.language ?? "",
+        ].joined(separator: " ")
+    }
+
+    /// Reports that the person allowed a read and the saved key still could
+    /// not be read.
+    ///
+    /// Check would only show the same explanation again, so the row says what
+    /// will work instead: saving the key again replaces the item that cannot
+    /// be read.
+    ///
+    /// - Parameter serviceName: the name of the row the page is showing.
+    func markSavedKeyUnreadable(serviceName: String) {
+        task?.cancel()
+        generation += 1
+        answeredQuestion = nil
+        status = .settled(
+            .needsSetup("Dot could not read the saved key for \(serviceName). Save the key again."),
+            checkedAt: now()
+        )
     }
 
     /// Whether a check is still the question the page is asking.
@@ -283,12 +350,14 @@ final class SpeechCredentialChecks: ObservableObject {
     ///   - check: what the service said.
     ///   - date: the moment the answer arrived, whether now or before.
     ///   - generation: the check that produced it.
+    ///   - question: the service, address, header and language it answers.
     ///   - unsaved: whether the checked key is text in the field rather than
     ///     the key the Keychain holds.
     private func publish(
         _ check: CredentialCheck,
         at date: Date,
         generation: Int,
+        question: String,
         unsaved: Bool
     ) {
         guard generation == self.generation else { return }
@@ -296,6 +365,7 @@ final class SpeechCredentialChecks: ObservableObject {
             status = .notSaved(Self.unsavedMessage(for: check))
             return
         }
+        answeredQuestion = question
         status = .settled(check, checkedAt: date)
     }
 
@@ -347,6 +417,18 @@ final class SpeechCredentialChecks: ObservableObject {
         status = .notSaved(message)
     }
 
+    /// Leaves the row unchecked when a gated automatic check asked no question.
+    func markAccessDeferred() {
+        markNotChecked()
+    }
+
+    /// Leaves the row unchecked after an access explanation stopped a check.
+    func markNotChecked() {
+        task?.cancel()
+        generation += 1
+        status = .notChecked
+    }
+
     /// Drops a refusal the page was showing, because a key was saved or a new
     /// question about the key is being asked.
     func clearNotSaved() {
@@ -364,7 +446,8 @@ final class SpeechCredentialChecks: ObservableObject {
         case unknown
     }
 
-    /// The key to check with, and whether it is unsaved text in the field.
+    /// The key to check with, whether it is unsaved text in the field, and
+    /// whether the stored key is unknown.
     ///
     /// The stored key is read even when the field holds a key: the two are
     /// compared, because text that happens to be the stored key is not an
@@ -375,16 +458,20 @@ final class SpeechCredentialChecks: ObservableObject {
     /// - Parameters:
     ///   - providerID: the provider whose key is checked.
     ///   - typed: the text in the field, when there is any.
-    /// - Returns: the key the request should carry, and whether that key is
-    ///   text the Keychain definitely does not hold.
-    private func credentials(for providerID: String, typed: String?) async -> (key: String?, unsaved: Bool) {
+    /// - Returns: the key the request should carry, whether that key is text
+    ///   the Keychain definitely does not hold, and whether no read of the
+    ///   stored key completed.
+    private func credentials(
+        for providerID: String,
+        typed: String?
+    ) async -> (key: String?, unsaved: Bool, storedUnknown: Bool) {
         let typed = CredentialVerifier.credential(typed)
         switch await storedKey(for: providerID) {
         case .unknown:
-            return (typed, false)
+            return (typed, false, true)
         case .read(let stored):
-            guard let typed else { return (stored, false) }
-            return (typed, typed != stored)
+            guard let typed else { return (stored, false, false) }
+            return (typed, typed != stored, false)
         }
     }
 
@@ -394,26 +481,17 @@ final class SpeechCredentialChecks: ObservableObject {
     /// situations: no key, a read that failed, and a read another caller is
     /// already making. Only the first is a fact. A read that finished is
     /// definite when the cache resolved it; one that timed out, failed or was
-    /// still in progress is unknown. A failure also stops the page reading the
-    /// Keychain again until it is reopened, so a denied prompt is not repeated
-    /// on every pause in the field.
+    /// still in progress is unknown. A failed read is not tried again until
+    /// an explicit action clears the refusal in the cache, so a denied prompt
+    /// is not repeated on every pause in the field.
     ///
     /// - Parameter providerID: the provider whose key is read.
     /// - Returns: the definite answer, or ``StoredKey/unknown``.
     private func storedKey(for providerID: String) async -> StoredKey {
-        if storedReadFailed { return .unknown }
         let cache = self.cache
-        if cache.readFailed(providerID) {
-            storedReadFailed = true
-            return .unknown
-        }
+        if cache.readFailed(providerID) { return .unknown }
         _ = await cache.resolved(for: providerID)
-        guard cache.isResolved(providerID) else {
-            if cache.readFailed(providerID) {
-                storedReadFailed = true
-            }
-            return .unknown
-        }
+        guard cache.isResolved(providerID) else { return .unknown }
         return .read(cache.resolvedKey(for: providerID))
     }
 }

@@ -31,6 +31,14 @@ public enum AssistantCredentials {
         cache.key(for: providerID)
     }
 
+    /// The key only if this session already resolved it, without decrypting.
+    public static func cachedKey(
+        for providerID: String,
+        cache: CredentialCache = .shared
+    ) -> String? {
+        cache.resolvedKey(for: providerID)
+    }
+
     /// Reads the key off the caller's actor, with a deadline.
     ///
     /// A decrypting Keychain read blocks its thread and, on a re-signed build,

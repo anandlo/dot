@@ -1058,4 +1058,97 @@ extension CredentialBundleStoreTests {
             "failed migration marker probe must suppress retained legacy item probing"
         )
     }
+
+    func testABundleCallerAdmittedBeforeACommitDoesNotReadAgain() async throws {
+        let key = "a-key"
+        let keychain = InMemoryCredentialKeychain()
+        let writer = store(keychain)
+        try await writer.writeAsync(key, providerID: "probe")
+        keychain.resetRecorder()
+        let bundleStore = store(keychain)
+
+        let copies = FlightCounter()
+        let readerGate = DispatchSemaphore(value: 0)
+        let hookGate = FlightSignal()
+        let admitted = FlightSignal()
+        let hookCalls = FlightCounter()
+        keychain.beforeDataCopy = {
+            if copies.incrementAndGet() == 1 { readerGate.wait() }
+        }
+
+        let cache = CredentialCache(logsReads: false, bundle: bundleStore)
+        cache.afterAdmissionForTesting = { _ in
+            if hookCalls.incrementAndGet() == 2 {
+                admitted.signal()
+                await hookGate.wait()
+            }
+        }
+
+        let first = Task { await cache.resolved(for: "probe") }
+        try await waitUntilFlight { copies.value == 1 }
+        let second = Task { await cache.resolved(for: "probe") }
+        await admitted.wait()
+        readerGate.signal()
+        let firstValue = await first.value
+        hookGate.signal()
+        let secondValue = await second.value
+
+        XCTAssertEqual(keychain.recorder.calls.filter(\.returnsData).count, 1)
+        XCTAssertEqual(firstValue, key)
+        XCTAssertEqual(secondValue, key)
+    }
+
+    private func waitUntilFlight(_ condition: @escaping () -> Bool) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(5)
+        while clock.now < deadline {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("the first bundle read did not start")
+    }
+}
+
+private final class FlightCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = 0
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+    func incrementAndGet() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        stored += 1
+        return stored
+    }
+}
+
+private final class FlightSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var signaled = false
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if signaled {
+                lock.unlock()
+                continuation.resume()
+                return
+            }
+            self.continuation = continuation
+            lock.unlock()
+        }
+    }
+
+    func signal() {
+        lock.lock()
+        signaled = true
+        let waiting = continuation
+        continuation = nil
+        lock.unlock()
+        waiting?.resume()
+    }
 }

@@ -19,12 +19,32 @@ protocol RewriteProviderFactory {
     func makeProvider(temperature: Double) async throws -> any ChatProvider
 }
 
+/// A rewrite whose first key read was left for the person to start.
+enum RewriteAccessDeferredError: Error {
+    case deferred
+}
+
 /// The live factory: the assistant's configuration, its key and its model.
 struct AssistantRewriteProviderFactory: RewriteProviderFactory {
     /// The session cache every key read goes through.
     let credentials: CredentialCache
     /// The assistant's block of the configuration.
     let configuration: () -> AssistantConfiguration
+    /// The one explanation a user action may owe before a key read.
+    let accessRequest: @MainActor (String, @escaping @MainActor (Bool) -> Void) -> Bool
+
+    init(
+        credentials: CredentialCache,
+        configuration: @escaping () -> AssistantConfiguration,
+        accessRequest: @escaping @MainActor (String, @escaping @MainActor (Bool) -> Void) -> Bool = { _, completion in
+            completion(true)
+            return true
+        }
+    ) {
+        self.credentials = credentials
+        self.configuration = configuration
+        self.accessRequest = accessRequest
+    }
 
     var assistant: AssistantConfiguration { configuration() }
 
@@ -44,10 +64,22 @@ struct AssistantRewriteProviderFactory: RewriteProviderFactory {
         let providerID = chat.resolvedProviderID
         let row = AssistantProviderCatalogue.row(for: providerID)
         // A service on this Mac has no key, and reading one would ask the
-        // person for a Keychain item they never made.
-        let key = row.requiresKey
-            ? await AssistantCredentials.resolvedKey(for: providerID, cache: credentials)
-            : nil
+        // person for a Keychain item they never made. A build whose first read
+        // is still unexplained asks before it decrypts; Not Now leaves the
+        // rewrite without a provider rather than putting a prompt on screen.
+        let key: String?
+        if row.requiresKey {
+            let resolved: Bool = await withCheckedContinuation { continuation in
+                let consumed = accessRequest(providerID) { allowed in
+                    continuation.resume(returning: allowed)
+                }
+                if !consumed { continuation.resume(returning: true) }
+            }
+            guard resolved else { throw RewriteAccessDeferredError.deferred }
+            key = await AssistantCredentials.resolvedKey(for: providerID, cache: credentials)
+        } else {
+            key = nil
+        }
         return try AssistantProviderCatalogue.makeProvider(
             settings: chat,
             apiKey: key,

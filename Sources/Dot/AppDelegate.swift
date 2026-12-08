@@ -4,6 +4,14 @@ import Foundation
 import DotCore
 import SwiftUI
 
+private final class NotificationObserverBox: @unchecked Sendable {
+    let value: NSObjectProtocol
+
+    init(_ value: NSObjectProtocol) {
+        self.value = value
+    }
+}
+
 /// The application's coordinator.
 ///
 /// It owns the menu bar item, the HUD, the recorder, the hot keys, the key
@@ -15,21 +23,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// It is a store rather than a plain property so the settings window can
     /// observe it: a write from any surface redraws the page that made it and
     /// schedules the save, instead of waiting for something else to redraw.
-    private let configStore = ConfigStore()
+    private let configStore: ConfigStore
+    private let injectedConfigurationLoader: ((CredentialProbe) -> Void)?
 
     init(
         hud: HUD = HUD(),
         recorder: Recorder = Recorder(),
-        historyURL: URL = HistoryStore.defaultURL()
+        historyURL: URL = HistoryStore.defaultURL(),
+        access: CredentialAccessEnvironment = .live,
+        readsStoredConfiguration: Bool = true,
+        configuration: DotConfig? = nil,
+        configurationLoader: ((CredentialProbe) -> Void)? = nil
     ) {
         self.hud = hud
         self.recorder = recorder
         self.historyURL = historyURL
+        self.access = access
+        self.configStore = configuration.map(ConfigStore.init(config:)) ?? ConfigStore()
+        self.injectedConfigurationLoader = configurationLoader
+        self.credentials = access.credentials
+        self.readsStoredConfiguration = readsStoredConfiguration
         self.history = HistoryStore.loadEntries(from: historyURL)
         super.init()
         // Every write schedules the debounced save, whoever made it.
         configStore.onWrite = { [weak self] in
             self?.configurationWritten()
+        }
+    }
+
+    deinit {
+        if let credentialReadObserver {
+            NotificationCenter.default.removeObserver(credentialReadObserver.value)
         }
     }
 
@@ -131,7 +155,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Reading one decrypts a Keychain item, which blocks the calling thread
     /// for as long as the Keychain takes. It happens once per provider, here,
     /// and never on the path between a stop and a transcript.
-    private let credentials = CredentialCache.shared
+    private let credentials: CredentialCache
+    /// The explanation and its injected touchpoints.
+    private let access: CredentialAccessEnvironment
+    /// Whether this delegate reads the person's configuration at launch.
+    private let readsStoredConfiguration: Bool
     /// Keeps the press callback and the Stop that follows it from both rebuilding.
     private let credentialRebuildGate = CredentialRebuildGate()
     private var credentialPressID: String?
@@ -269,7 +297,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var rewrite = RewriteRunner(
         factory: AssistantRewriteProviderFactory(
             credentials: credentials,
-            configuration: { [weak self] in self?.config.assistant ?? .default }
+            configuration: { [weak self] in self?.config.assistant ?? .default },
+            accessRequest: { [weak self] providerID, completion in
+                guard let self else {
+                    completion(false)
+                    return true
+                }
+                return self.credentialAccessControl.request(providerID, completion)
+            }
         ),
         textFields: AccessibilityTextFieldAccess.shared,
         copy: { text in Paste.copy(text) }
@@ -315,6 +350,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// What the live provider was built from, so a rebuild can be skipped when
     /// nothing it depends on has changed.
     private var providerSignature: ProviderSignature?
+    /// The current build identity and last recorded read, warmed off the main
+    /// actor so a press never reads the signature or the marker file itself.
+    private var runningAccessSignature: String?
+    private var recordedAccessSignature: String?
+    /// The explanation and the read it started. A second keyed press is a no-op
+    /// until this action has finished.
+    private var credentialAccessBusy = false
+    private var credentialReadObserver: NotificationObserverBox?
     /// What the launch correction did, so a key that arrives later in the same
     /// launch can still move the app onto the service that key belongs to.
     private var launchCorrection: ProviderMigration.Correction?
@@ -362,7 +405,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "pid": .int(Int(ProcessInfo.processInfo.processIdentifier)),
         ])
         logIdentityMigration()
-        loadConfiguration()
+        warmCredentialAccessIdentity()
+        credentialReadObserver = NotificationObserverBox(NotificationCenter.default.addObserver(
+            forName: .credentialAccessDidRead,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let signature = note.object as? String else { return }
+            MainActor.assumeIsolated {
+                self?.recordedAccessSignature = signature
+            }
+        })
+        if readsStoredConfiguration {
+            if let loader = injectedConfigurationLoader {
+                loader(injectedLaunchProbe)
+            } else {
+                loadConfiguration()
+            }
+        }
         applyAppearance()
         // The material the app already has is not a change: only a pick shows a
         // preview, or every unrelated setting would flash the island.
@@ -516,6 +576,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The flag comes first: a transcription task cancelled below may resume
         // on this actor before the app is gone, and it must not paste or draw.
         isTerminating = true
+        if let credentialReadObserver {
+            NotificationCenter.default.removeObserver(credentialReadObserver.value)
+            self.credentialReadObserver = nil
+        }
         // The quit already wrote the card's last versions and waited for that
         // write. This covers only a termination that never asked, where there
         // was no drain to wait for it.
@@ -591,6 +655,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         CredentialProbe(hasKey: { store.hasKey(for: $0) }, readKey: { _ in nil })
     }
 
+    /// The launch probe used by this delegate, with no decrypting answer.
+    private var injectedLaunchProbe: CredentialProbe { access.launchProbe }
+
+    /// The gate views use before a check and the same presenter a press uses.
+    var credentialAccessControl: CredentialAccessControl {
+        CredentialAccessControl(
+            decision: { [weak self] providerID in
+                guard let self else { return .readSilently }
+                return self.access.gate.decide(
+                    providerID: providerID,
+                    storedProviderIDs: self.access.storedProviderIDs([providerID]),
+                    cache: self.credentials,
+                    runningSignature: self.resolvedRunningAccessSignature(),
+                    recordedSignature: self.recordedAccessSignature
+                )
+            },
+            request: { [weak self] providerID, completion in
+                guard let self else { return false }
+                return self.explainAccessIfNeeded(
+                    providerID: providerID,
+                    signature: nil,
+                    onContinue: completion,
+                    onDefer: { completion(false) }
+                )
+            }
+        )
+    }
+
+    /// Warms the build identity and marker on launch without holding the main
+    /// actor. A press that arrives first resolves the signature inline and
+    /// caches it, so an unknown signature never forces an explanation.
+    private func warmCredentialAccessIdentity() {
+        let reader = access.runningSignature
+        let marker = access.marker
+        Task.detached(priority: .userInitiated) {
+            let running = reader()
+            let recorded = marker.read()?.signature
+            await MainActor.run { [weak self] in
+                self?.runningAccessSignature = running
+                self?.recordedAccessSignature = recorded
+            }
+        }
+    }
+
+    /// The current build signature, warmed at launch or read inline once.
+    private func resolvedRunningAccessSignature() -> String? {
+        if let runningAccessSignature { return runningAccessSignature }
+        let signature = access.runningSignature()
+        runningAccessSignature = signature
+        return signature
+    }
+
     /// Says what the identity migration moved.
     ///
     /// The migration itself runs before this method exists, because the
@@ -619,7 +735,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func loadConfiguration() {
         let loaded = ProviderMigration.loadConfiguration(
             from: DotConfig.defaultURL(),
-            probe: Self.credentialLaunchProbe(store: CredentialStore.bundle)
+            probe: injectedLaunchProbe
         )
         config = loaded.config
         // The history file is read against the limit this configuration asks
@@ -713,7 +829,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         actions.rerunRewrite = { [weak self] in
             guard let self else { return }
             self.hud.endInlineEditing()
-            self.rewrite.rerun(configuration: self.config.assistant.rewrite)
+            self.rerunRewriteWithAccess()
         }
         actions.beginInlineEdit = { [weak self] target in
             guard let self else { return false }
@@ -1027,7 +1143,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// An existing style selects its latest version; a style that has never run
     /// starts a request. Running another version of a style is the explicit
     /// rerun control, so browsing the versions never silently regenerates.
+    private func rerunRewriteWithAccess() {
+        let providerID = config.assistant.chat.resolvedProviderID
+        guard AssistantProviderCatalogue.row(for: providerID).requiresKey else {
+            rewrite.rerun(configuration: config.assistant.rewrite)
+            return
+        }
+        if explainAccessIfNeeded(
+            providerID: providerID,
+            signature: nil,
+            onContinue: { [weak self] resolved in
+                guard let self, resolved else { return }
+                self.rewrite.rerun(configuration: self.config.assistant.rewrite)
+            },
+            onDefer: {}
+        ) {
+            return
+        }
+        rewrite.rerun(configuration: config.assistant.rewrite)
+    }
+
     private func chooseRewrite(_ style: RewriteStyle) {
+        let providerID = config.assistant.chat.resolvedProviderID
+        guard AssistantProviderCatalogue.row(for: providerID).requiresKey else {
+            rewrite.selectStyle(style, configuration: config.assistant.rewrite)
+            return
+        }
+        if explainAccessIfNeeded(
+            providerID: providerID,
+            signature: nil,
+            onContinue: { [weak self] resolved in
+                guard let self, resolved else { return }
+                self.rewrite.selectStyle(style, configuration: self.config.assistant.rewrite)
+            },
+            onDefer: {}
+        ) {
+            return
+        }
         rewrite.selectStyle(style, configuration: config.assistant.rewrite)
     }
 
@@ -1187,7 +1339,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.autoPasteEnabled = config.autoPaste
         state.fastRecordEnabled = config.fastRecord
         state.launchAtLogin = LaunchAtLogin.isEnabled
-        statusItem.menuState = state
+        statusItem?.menuState = state
     }
 
     // MARK: - Recording
@@ -1195,10 +1347,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func toggleRecording() {
         switch state {
         case .starting, .recording:
-            // The menu says "stop" while the microphone is opening, and it
-            // means the same thing as the key: the take is taken back.
+            // A stop must always go through, even while a key explanation owns
+            // the app. A take cannot be left holding a microphone behind a
+            // prompt the person has not answered.
             stopRecording()
-        case .idle, .working:
+        case .idle:
+            guard !credentialAccessBusy else {
+                Log.shared.info("credential.access.busy")
+                return
+            }
+            startRecording()
+        case .working:
             startRecording()
         }
     }
@@ -1208,7 +1367,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The press is answered in both modes: it starts a recording when there is
     /// none, and it stops one when there is. The mode only decides what a
     /// *release* means, which is ``recordKeyReleased()``'s question.
-    private func recordPressed(from trigger: RecordTrigger) {
+    func recordPressed(from trigger: RecordTrigger) {
         switch trigger {
         case .keyboard:
             Log.shared.info("hotkey.pressed", [
@@ -1228,6 +1387,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             phase: phase
         ) {
         case .start:
+            guard !credentialAccessBusy else {
+                Log.shared.info("credential.access.busy")
+                return
+            }
             if trigger == .keyboard {
                 startRecording(fromHotkey: true)
             } else {
@@ -1305,13 +1468,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // a moment later, after asking the system for a microphone.
         guard !quitPending else { return }
         guard state == .idle else { return }
-        startedFromHotkey = fromHotkey
-        // A press is an explicit retry after a denial for the service it chose,
-        // but not after a key that was already read: later takes use the cache.
         let selectedID = config.provider
-        credentials.retryDenied(for: selectedID)
+        let signature = providerSignature
+        if ProviderPreset.requiresKey(for: selectedID),
+           explainAccessIfNeeded(
+               providerID: selectedID,
+               signature: signature,
+               onContinue: { [weak self] resolved in
+                   guard let self, resolved else { return }
+                   self.applyFirstUseRebuild(providerID: selectedID, signature: signature)
+                   self.refreshProviders()
+                   self.refreshReadyCard()
+               },
+               onDefer: {}
+           ) {
+            return
+        }
+        startedFromHotkey = fromHotkey
         credentialPressID = selectedID
-        credentialPressSignature = providerSignature
+        credentialPressSignature = signature
         resolveCredentialForFirstUse()
 
         // There is no point in recording when the transcript could never be
@@ -1326,6 +1501,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         guard requestMicrophoneAccessIfNeeded() else { return }
         beginRecording()
+    }
+
+    /// Explains a first key read and owns the press that asked for it.
+    ///
+    /// Returns whether the action was consumed. A hold press consumed here is
+    /// discarded: no recorder is opened and its release has nothing to stop.
+    private func explainAccessIfNeeded(
+        providerID: String,
+        signature: ProviderSignature?,
+        onContinue: @escaping @MainActor (Bool) -> Void,
+        onDefer: @escaping @MainActor () -> Void
+    ) -> Bool {
+        guard !credentialAccessBusy else {
+            Log.shared.info("credential.access.busy")
+            onDefer()
+            return true
+        }
+        let decision = access.gate.decide(
+            providerID: providerID,
+            storedProviderIDs: access.storedProviderIDs([providerID]),
+            cache: credentials,
+            runningSignature: resolvedRunningAccessSignature(),
+            recordedSignature: recordedAccessSignature
+        )
+        guard decision == .explainFirst else { return false }
+        credentialAccessBusy = true
+        credentialPressID = providerID
+        credentialPressSignature = signature
+        if provider != nil { credentialRebuildGate.forget(providerID) }
+        Log.shared.info("credential.access.explain", ["provider": .string(providerID)])
+        access.focus.remember()
+        access.focus.activate()
+        guard access.presenter.present() else {
+            credentialAccessBusy = false
+            Log.shared.info("credential.access.deferred", ["provider": .string(providerID)])
+            access.focus.restore()
+            onDefer()
+            return true
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.credentialAccessBusy = false }
+            await self.finishExplainedRead(
+                providerID: providerID,
+                onContinue: onContinue
+            )
+        }
+        return true
+    }
+
+    /// Reads once off the actor, records the build only for a real answer, and
+    /// restores the application the person came from before the action resumes.
+    private func finishExplainedRead(
+        providerID: String,
+        onContinue: @escaping @MainActor (Bool) -> Void
+    ) async {
+        let readsBefore = credentials.readCount
+        credentials.retryDenied(for: providerID)
+        let key = await credentials.resolved(for: providerID)
+        let performedRead = credentials.readCount > readsBefore
+        if performedRead, let key, !key.isEmpty {
+            let signatureReader = access.runningSignature
+            let signature = await Task.detached(
+                priority: .utility,
+                operation: { signatureReader() }
+            ).value
+            if let signature {
+                _ = try? access.marker.write(signature: signature)
+                recordedAccessSignature = signature
+            }
+            Log.shared.info("credential.access.resolved", ["provider": .string(providerID)])
+        } else if key == nil {
+            let reason = access.observation(providerID)?.failure ?? .failed
+            Log.shared.info("credential.access.\(reason.rawValue)", [
+                "provider": .string(providerID),
+            ])
+        }
+        access.focus.restore()
+        onContinue(key != nil)
     }
 
     /// Asks for the microphone when the system has not answered yet.
@@ -1556,7 +1810,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 #if DEBUG
                 guard !self.suppressMenuRefreshForTesting else { return }
                 #endif
-                self.statusItem.menuState.isRecording = false
+                self.statusItem?.menuState.isRecording = false
             },
             clearLedger: { [weak self] in self?.ledger = nil },
             finishEmpty: { [weak self] in
@@ -3023,10 +3277,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refreshProviders() {
         let current = config
         let resolved = resolvedCredentialCache
+        let storedProviderIDs = access.storedProviderIDs
         Task.detached(priority: .userInitiated) { [weak self] in
-            let entries = MenuBuilder.providerRows(config: current) { id in
-                CredentialStore.hasKey(for: id)
-            }
+            let storedIDs = storedProviderIDs(ProviderRegistry.builtInIDs)
+            let entries = MenuBuilder.providerRows(config: current) { storedIDs.contains($0) }
 
             let available = await ProviderRegistry.availableProviders(
                 config: current,
@@ -3466,7 +3720,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onClose: { [weak self] in
                 self?.dismissSettingsPreview()
-            }
+            },
+            credentialAccess: credentialAccessControl
         )
     }
 
