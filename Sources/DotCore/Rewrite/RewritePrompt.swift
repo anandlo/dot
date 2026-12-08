@@ -16,9 +16,7 @@ public enum RewritePrompt {
     /// read. A no that answers or refuses is named as content, because it reads
     /// like the start of a correction. The second paragraph keeps the rewrite
     /// honest: a misrecognition is repaired only when the context leaves no
-    /// doubt, and nothing the speaker meant is lost or added. Measured on
-    /// `hy4-flash` against the single repair sentence it replaced, it removed
-    /// more of the spoken errors without keeping less of the content.
+    /// doubt, and nothing the speaker meant is lost or added.
     public static let cleanupInstruction = """
     Read the whole transcript first and work out what the speaker means, then write it the way \
     they would have written it. Remove fillers (um, uh, and words such as like, you know, I mean, \
@@ -50,8 +48,8 @@ public enum RewritePrompt {
 
     /// The repair sentence every system text carried before ``cleanupInstruction``.
     ///
-    /// Instructions saved while it was part of a template may still contain it,
-    /// so it is taken out of a saved instruction like the current rules are.
+    /// Instructions that copied it may still contain it, so it is taken out of
+    /// a saved instruction like the current rules are.
     static let retiredCleanupSentence = """
     Correct clear speech-recognition errors, including stray digits or accidental fragments in \
     another language, only when the surrounding context makes the intended wording unambiguous. \
@@ -126,7 +124,9 @@ public enum RewritePrompt {
     /// - Parameter instruction: the instruction the style carries.
     /// - Returns: the instruction to send between the rules and the boundary.
     private static func instructionWithoutSharedRules(_ instruction: String) -> String {
-        let shared = [cleanupInstruction, retiredCleanupSentence]
+        // Each paragraph on its own, so an instruction that copied only one of
+        // them does not send it twice.
+        let shared = cleanupInstruction.components(separatedBy: "\n\n") + [retiredCleanupSentence]
         guard shared.contains(where: instruction.contains) else { return instruction }
         var pieces = [instruction]
         for sentence in shared {

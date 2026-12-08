@@ -275,6 +275,40 @@ extension RewritePromptTests {
         }
     }
 
+    /// The repair sentence the rules replaced, verbatim, as earlier builds sent it.
+    ///
+    /// A saved instruction that copied it is recognised only by this exact
+    /// text, so a typo here would silently stop it being taken out.
+    func testTheRetiredRepairSentenceIsTheOneEarlierBuildsSent() {
+        XCTAssertEqual(RewritePrompt.retiredCleanupSentence, """
+        Correct clear speech-recognition errors, including stray digits or accidental fragments in \
+        another language, only when the surrounding context makes the intended wording unambiguous. \
+        Preserve meaningful numbers, dates, amounts, versions, identifiers, names, code, paths, and \
+        deliberate multilingual or code-switched text. Do not translate genuine speech or invent a \
+        replacement. When uncertain, keep the original wording rather than guessing.
+        """)
+    }
+
+    /// An instruction holding both shared texts, or one paragraph of the rules, keeps only its own words.
+    func testAStoredInstructionWithBothSharedTextsOrOneParagraphKeepsOnlyItsOwnWords() {
+        let paragraphs = RewritePrompt.cleanupInstruction.components(separatedBy: "\n\n")
+        for shared in [
+            RewritePrompt.cleanupInstruction + "\n\n" + RewritePrompt.retiredCleanupSentence,
+            paragraphs[0],
+            paragraphs[1],
+        ] {
+            let stored = "Do the first thing.\n\n" + shared + "\n\nDo the last thing."
+            let configuration = configuration(editing: .concise, to: stored)
+            let style = try! XCTUnwrap(configuration.style(for: "concise"))
+            let text = RewritePrompt.systemText(for: style)
+            XCTAssertEqual(text, expectedSystemText("Do the first thing.\n\nDo the last thing."))
+            for paragraph in paragraphs {
+                XCTAssertEqual(occurrences(of: paragraph, in: text), 1)
+            }
+            XCTAssertEqual(occurrences(of: RewritePrompt.retiredCleanupSentence, in: text), 0)
+        }
+    }
+
     /// No system text still carries the repair sentence the rules replaced.
     func testTheRetiredRepairSentenceIsNeverSent() {
         for id in RewriteStyleID.allCases {
