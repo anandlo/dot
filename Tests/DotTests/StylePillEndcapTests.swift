@@ -44,6 +44,15 @@ final class StylePillEndcapTests: XCTestCase {
         case continuous
         /// The other defect the same probe must catch: a rectangle's small radius.
         case roundedRectangle
+        /// The selected pill: a solid ink capsule with no hairline.
+        case selected
+        /// The selected pill with its right cap cut 0.75 points short, the way a
+        /// clipping frame would cut it: little enough that the cut end's fitted
+        /// circle stays near the roundness limit, so the comparison with the
+        /// other end is what has to catch it.
+        case selectedClipped
+
+        var isSelected: Bool { self == .selected || self == .selectedClipped }
     }
 
     /// A style pill with one endcap swapped, drawn as the card draws it.
@@ -51,17 +60,22 @@ final class StylePillEndcapTests: XCTestCase {
         let shape: PillShape
 
         var body: some View {
-            HStack(spacing: 6) {
+            let pill = HStack(spacing: 6) {
                 Circle()
-                    .fill(DotTheme.switchOn)
+                    .fill(shape.isSelected ? DotTheme.styleDotOnSelected : DotTheme.switchOn)
                     .frame(width: 6, height: 6)
                 Text("Concise")
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(DotTheme.ink)
+                    .foregroundStyle(shape.isSelected ? DotTheme.stylePillSelectedText : DotTheme.ink)
             }
             .padding(.horizontal, 10)
             .frame(height: StylePillEndcapTests.pillHeight)
             .background(background)
+            if shape == .selectedClipped {
+                pill.clipped()
+            } else {
+                pill
+            }
         }
 
         @ViewBuilder private var background: some View {
@@ -87,6 +101,13 @@ final class StylePillEndcapTests: XCTestCase {
                         RoundedRectangle(cornerRadius: 9, style: .continuous)
                             .strokeBorder(DotTheme.secondaryBorder, lineWidth: 1)
                     )
+            case .selected:
+                Capsule(style: .circular)
+                    .fill(DotTheme.stylePillSelectedFill)
+            case .selectedClipped:
+                Capsule(style: .circular)
+                    .fill(DotTheme.stylePillSelectedFill)
+                    .padding(.trailing, -0.75)
             }
         }
     }
@@ -100,10 +121,11 @@ final class StylePillEndcapTests: XCTestCase {
     func testACircularCapsuleEndIsRound() throws {
         let bitmap = try renderFixture(.circular, named: "fixture-circular")
         let pill = try XCTUnwrap(pill(in: bitmap), "the fixture's pill was not found")
-        for end in [End.left, .right] {
-            let measured = try XCTUnwrap(endcap(of: end, in: bitmap, pill: pill), "\(end.name) endcap")
-            assertRound(measured, of: "the circular fixture")
-        }
+        let left = try XCTUnwrap(endcap(of: .left, in: bitmap, pill: pill), "left endcap")
+        let right = try XCTUnwrap(endcap(of: .right, in: bitmap, pill: pill), "right endcap")
+        assertRound(left, of: "the circular fixture")
+        assertRound(right, of: "the circular fixture")
+        assertMirrored(left, right, of: "the circular fixture")
     }
 
     /// A continuous capsule's end is rejected by the probe.
@@ -127,6 +149,30 @@ final class StylePillEndcapTests: XCTestCase {
             the probe cannot see the seam it exists to catch
             """
         )
+    }
+
+    /// The selected pill's solid capsule passes the probe that finds it by its
+    /// fill rather than by a hairline.
+    func testASelectedCapsuleEndIsRound() throws {
+        let bitmap = try renderFixture(.selected, named: "fixture-selected")
+        let pill = try XCTUnwrap(pill(in: bitmap), "the selected fixture's pill was not found")
+        let left = try XCTUnwrap(endcap(of: .left, in: bitmap, pill: pill), "left endcap")
+        let right = try XCTUnwrap(endcap(of: .right, in: bitmap, pill: pill), "right endcap")
+        assertRound(left, of: "the selected fixture")
+        assertRound(right, of: "the selected fixture")
+        assertMirrored(left, right, of: "the selected fixture")
+    }
+
+    /// A right cap cut 0.75 points short is rejected because it no longer
+    /// mirrors the left one.
+    func testAClippedSelectedCapIsRejected() throws {
+        let bitmap = try renderFixture(.selectedClipped, named: "fixture-selected-clipped")
+        let pill = try XCTUnwrap(pill(in: bitmap), "the clipped fixture's pill was not found")
+        let left = try XCTUnwrap(endcap(of: .left, in: bitmap, pill: pill), "left endcap")
+        let right = try XCTUnwrap(endcap(of: .right, in: bitmap, pill: pill), "right endcap")
+        print("clipped fixture: \(left.report); \(right.report)")
+        XCTAssertTrue(isRound(left), "the uncut left end must still pass: \(left.report)")
+        XCTAssertFalse(isMirrored(left, right), "a right cap cut 0.75 points short passed")
     }
 
     /// A rounded rectangle's small radius is not a capsule, and the probe says so.
@@ -177,7 +223,8 @@ final class StylePillEndcapTests: XCTestCase {
 
         let bitmap = try render(page, size: CGSize(width: 640, height: 1400), named: "assistant-page")
         // The page draws green in a switch and in the status dot as well, so a
-        // green pixel is not a pill until its border is around it.
+        // green pixel is not a pill until its border, or the selected pill's
+        // solid fill, is around it.
         let dots = greenDots(in: bitmap)
         let pills = dots.compactMap { pill(around: $0, in: bitmap) }
         XCTAssertEqual(
@@ -186,14 +233,28 @@ final class StylePillEndcapTests: XCTestCase {
             "the Styles card draws one pill per shipped style; \(pills.count) were measured"
         )
 
+        // Each end is traced from outside its pill's box inward, so a box that
+        // ran into its neighbour's could measure the neighbour's ink.
         for (index, pill) in pills.enumerated() {
+            for other in pills[(index + 1)...] where pill.top <= other.bottom && other.top <= pill.bottom {
+                XCTAssertTrue(
+                    pill.right < other.left || other.right < pill.left,
+                    "the boxes of \(pill) and \(other) overlap"
+                )
+            }
+        }
+
+        for (index, pill) in pills.enumerated() {
+            var ends: [Endcap] = []
             for end in [End.left, .right] {
                 let measured = try XCTUnwrap(
                     endcap(of: end, in: bitmap, pill: pill),
                     "the \(end.name) end of pill \(index)"
                 )
                 assertRound(measured, of: "pill \(index) at \(pill), \(end.name) end")
+                ends.append(measured)
             }
+            assertMirrored(ends[0], ends[1], of: "pill \(index) at \(pill)")
         }
     }
 
@@ -211,16 +272,20 @@ final class StylePillEndcapTests: XCTestCase {
         let deviation: CGFloat
         /// The largest move between two neighbouring rows of the trace, in points.
         let seam: CGFloat
+        /// How far the trace reaches from its outermost to its innermost row, in
+        /// points: the same at both ends of an intact pill, less at a cut end.
+        let extent: CGFloat
 
         /// The numbers a failure needs, in points.
         var report: String {
             String(
-                format: "%@ end: radius %.2f of %.2f, deviation %.2f, seam %.2f",
+                format: "%@ end: radius %.2f of %.2f, deviation %.2f, seam %.2f, extent %.2f",
                 end.name,
                 fittedRadius,
                 height / 2,
                 deviation,
-                seam
+                seam,
+                extent
             )
         }
     }
@@ -249,6 +314,25 @@ final class StylePillEndcapTests: XCTestCase {
         abs(endcap.fittedRadius - endcap.height / 2) <= Self.radiusTolerance
             && endcap.deviation <= Self.maximumDeviation
             && endcap.seam <= Self.maximumSeam
+    }
+
+    /// How far a pill's two ends may differ in width or fitted radius.
+    private static let mirrorTolerance: CGFloat = 0.5
+
+    /// Whether the two ends of one pill are mirror images. A cap cut short is a
+    /// flat run, not a step, so the seam does not see it and the fitted circle
+    /// can absorb it; the cut end is narrower than its uncut twin, though, and
+    /// fits a wider circle.
+    private func isMirrored(_ left: Endcap, _ right: Endcap) -> Bool {
+        abs(left.extent - right.extent) <= Self.mirrorTolerance
+            && abs(left.fittedRadius - right.fittedRadius) <= Self.mirrorTolerance
+    }
+
+    private func assertMirrored(_ left: Endcap, _ right: Endcap, of what: String) {
+        XCTAssertTrue(
+            isMirrored(left, right),
+            "\(what): the two ends differ, so one is cut short: \(left.report); \(right.report)"
+        )
     }
 
     /// Fails with the measured numbers when an end is not a half-circle.
@@ -432,6 +516,9 @@ final class StylePillEndcapTests: XCTestCase {
     /// stops one radius short of the pill's right edge, which is where the
     /// trace of that end has to start from.
     private func pill(around dot: (x: Int, y: Int), in bitmap: Bitmap) -> PillBox? {
+        if isBorder(bitmap, dot.x - 12, dot.y) {
+            return filledPill(around: dot, in: bitmap)
+        }
         // The walks start outside the dot's own antialiased rim, which is dark
         // enough to pass for ink, and stop short of anything but the border.
         guard let left = firstBorder(bitmap, from: dot.x - 12, to: dot.x - 44, at: dot.y, horizontal: true),
@@ -466,6 +553,44 @@ final class StylePillEndcapTests: XCTestCase {
         let right = topRight + radius + 4
         guard right < bitmap.width else { return nil }
         return PillBox(left: left, right: right, top: topRow, bottom: bottom)
+    }
+
+    /// The selected pill, which is solid ink with no hairline: its outline is
+    /// the edge of the fill, so the walks run out through the ink to the last
+    /// dark pixel on each side.
+    private func filledPill(around dot: (x: Int, y: Int), in bitmap: Bitmap) -> PillBox? {
+        func lastInk(from start: Int, step: Int, limit: Int, at fixed: Int, horizontal: Bool) -> Int? {
+            var position = start
+            var last: Int?
+            while position != limit {
+                let x = horizontal ? position : fixed
+                let y = horizontal ? fixed : position
+                guard isBorder(bitmap, x, y) else { break }
+                last = position
+                position += step
+            }
+            return position == limit ? nil : last
+        }
+        guard let left = lastInk(from: dot.x - 12, step: -1, limit: dot.x - 44, at: dot.y, horizontal: true),
+              let top = lastInk(from: dot.y - 12, step: -1, limit: dot.y - 44, at: dot.x, horizontal: false),
+              let bottom = lastInk(from: dot.y + 12, step: 1, limit: dot.y + 44, at: dot.x, horizontal: false)
+        else { return nil }
+        let height = bottom - top + 1
+        guard height >= 44, height <= 60 else { return nil }
+
+        // Two points in from the top edge the row is clear of the label, and
+        // the fill there stops short of the right edge by the cap's inset at
+        // that depth.
+        let depth = 2 * Self.scale
+        let row = top + depth
+        guard let rowEnd = lastInk(
+            from: dot.x, step: 1, limit: min(bitmap.width - 1, dot.x + 500), at: row, horizontal: true
+        ), rowEnd > dot.x + 20 else { return nil }
+        let radius = Double(height) / 2
+        let inset = radius - sqrt(radius * radius - pow(radius - Double(depth), 2))
+        let right = rowEnd + Int(inset.rounded(.up)) + 4
+        guard right < bitmap.width else { return nil }
+        return PillBox(left: left, right: right, top: top, bottom: bottom)
     }
 
     /// The pill a green dot belongs to, when the dot is one of the card's.
@@ -594,7 +719,8 @@ final class StylePillEndcapTests: XCTestCase {
             height: height,
             fittedRadius: radius / points,
             deviation: deviation / points,
-            seam: seam / points
+            seam: seam / points,
+            extent: CGFloat((z.max() ?? 0) - (z.min() ?? 0)) / points
         )
     }
 }

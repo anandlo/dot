@@ -2,9 +2,10 @@ import Foundation
 
 /// What the Assistant page says about the service it was told to use.
 ///
-/// The four states are the whole truth the page can state without asking the
+/// The five states are the whole truth the page can state without asking the
 /// service: whether the person set an assistant up at all, whether a check is
-/// running, whether the service answered, and what happened when it did not.
+/// running, whether a gated check was left untouched, whether the service
+/// answered, and what happened when it did not.
 /// "Connected" is only reached from a successful request: a key in the Keychain
 /// is evidence that the speech provider was set up, not that a chat service
 /// answers.
@@ -13,6 +14,8 @@ public enum AssistantConnectionState: Equatable, Sendable {
     case notSetUp
     /// A check is on its way to the service.
     case checking
+    /// A check was left for the person to start after the access explanation.
+    case notChecked
     /// The service answered its models request.
     case connected
     /// The service refused the request or could not be reached. The string is
@@ -24,6 +27,7 @@ public enum AssistantConnectionState: Equatable, Sendable {
         switch self {
         case .notSetUp: "Not set up"
         case .checking: "Checking..."
+        case .notChecked: "Not checked"
         case .connected: "Connected"
         case .notConnected: "Couldn't connect"
         }
@@ -34,6 +38,8 @@ public enum AssistantConnectionState: Equatable, Sendable {
         switch self {
         case .notConnected(let reason):
             reason.isEmpty ? nil : reason
+        case .notChecked:
+            "Check the key to confirm it works."
         case .notSetUp, .checking, .connected:
             nil
         }
@@ -42,13 +48,15 @@ public enum AssistantConnectionState: Equatable, Sendable {
 
 /// A change the page reports to its status row.
 ///
-/// The three check events are the page's account of one request, and the
+/// The four check events are the page's account of one request, and the
 /// availability event is the configuration's: a service that stopped being
 /// usable can never be reported as connected, whatever a check that was already
 /// in flight answers.
 public enum AssistantConnectionEvent: Equatable, Sendable {
     /// The chosen service can, or can no longer, be used at all.
     case availability(isUsable: Bool)
+    /// A check was left for the person to start after the access explanation.
+    case checkDeferred
     /// A models request was sent.
     case checkStarted
     /// The models request was answered.
@@ -71,6 +79,8 @@ public enum AssistantConnectionEvent: Equatable, Sendable {
             // A service that just became usable is checked at that moment, so
             // the row says so rather than claiming a result it does not have.
             return state == .notSetUp ? .checking : state
+        case .checkDeferred:
+            return state == .notSetUp ? state : .notChecked
         case .checkStarted:
             return state == .notSetUp ? state : .checking
         case .checkSucceeded:

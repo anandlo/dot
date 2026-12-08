@@ -14,7 +14,7 @@ final class RewriteStyleTests: XCTestCase {
         Rules:
         - Use only what the speaker said. Keep every name, file, path, library, version, command and constraint, and every meaningful number.
         - Add nothing the speaker did not say: no requirements, features, steps, checks, tools, libraries, rules, placeholders, questions or opinions.
-        - Where the speaker corrected themselves, keep only the final intent. Drop filler and repetition.
+        - Where the speaker corrected themselves, keep only the final intent. Drop filler and repetition. State each point once: do not split one request into several or repeat it across sections. Keep the speaker's uncertainty (maybe, probably, I think) on the item it qualifies.
         - Write plainly, as a senior engineer briefing another engineer. Use the imperative only for what the speaker asked to be done.
         Output these sections, in this order, as Markdown headings. Goal is always present. Every other section appears only when the speaker said something for it; never write a section to say it is empty.
         ## Goal
@@ -75,19 +75,20 @@ final class RewriteStyleTests: XCTestCase {
         Use natural contractions and plain, common words, in short sentences. Do not add an \
         email greeting, sign-off or heading unless the original needs one, and do not force \
         slang or emoji. Keep every fact, name and negation, and every meaningful number. Do not \
-        add content or remove anything the speaker meant. Output only the rewrite.
+        add content or remove anything the speaker meant. Spoken filler is not part of a casual \
+        voice; leave it out. Output only the rewrite.
         """)
         XCTAssertEqual(RewriteStyleID.formal.template, """
         Rewrite in a clear, respectful, professional register suitable for work. Be direct and \
         constructive, using plain words and the active voice. Keep every fact, name and \
-        negation, and every meaningful number. Remove filler, hedging and repetition. Do not \
+        negation, and every meaningful number. Remove filler and repetition. Do not \
         add praise, apologies, thanks or any detail that was not said. Output only the rewrite.
         """)
         XCTAssertEqual(RewriteStyleID.warm.template, """
         Rewrite in a warm, respectful, direct register. Sound like a considerate colleague: \
         friendly without being chummy, certain without being blunt. Address the reader as you, \
         use plain words and the active voice. Keep every fact, name and negation, and every \
-        meaningful number. Remove filler, hedging and repetition, so each point is said once. \
+        meaningful number. Remove filler and repetition, so each point is said once. \
         Do not add praise, apologies, thanks, promises, opinions or any detail that was not \
         said. Do not soften a refusal, a deadline or a condition. Output only the rewrite.
         """)
@@ -96,7 +97,8 @@ final class RewriteStyleTests: XCTestCase {
         sentences, contractions, everyday words, lowercase is fine, light slang only where it \
         sounds natural. Keep every fact, name and negation, and every meaningful number. Do not \
         add emoji unless the original had them. Do not add content or remove anything the \
-        speaker meant. Output only the rewrite.
+        speaker meant. Spoken filler is not part of a casual voice; leave it out. Output only \
+        the rewrite.
         """)
     }
 
@@ -145,7 +147,7 @@ final class RewriteStyleTests: XCTestCase {
 
     /// The warm style is asked for the same facts-first rewrite as every other.
     ///
-    /// The register changes; the data sentence does not. A style that invited
+    /// The register changes; the data boundary does not. A style that invited
     /// the model to fill a gap could invent a plausible detail the speaker never
     /// said.
     func testTheWarmTemplateKeepsEveryFactAndInventsNothing() {
@@ -191,7 +193,7 @@ final class RewriteStyleTests: XCTestCase {
 
     /// Only numbers are qualified: facts, names and negations are kept whole.
     ///
-    /// The shared cleanup sentence is what allows a clear misrecognition to be
+    /// The shared cleanup rules are what allow a clear misrecognition to be
     /// repaired. A template that said "meaningful fact" would license dropping
     /// a fact the speaker meant, which is the failure a rewrite must not have.
     func testNoTemplateQualifiesFactsNamesOrNegationsAsMeaningful() {
@@ -213,14 +215,39 @@ final class RewriteStyleTests: XCTestCase {
         }
     }
 
-    /// The shared sentence is Dot's, not part of a template.
-    func testNoTemplateRepeatsTheSharedCleanupSentence() {
+    /// The shared rules are Dot's, not part of a template.
+    func testNoTemplateRepeatsTheSharedCleanupRules() {
         for id in RewriteStyleID.allCases {
-            XCTAssertFalse(
-                id.template.contains(RewritePrompt.transcriptionCleanupInstruction),
-                "\(id.rawValue) repeats the cleanup sentence"
+            for paragraph in RewritePrompt.cleanupInstruction.components(separatedBy: "\n\n") {
+                XCTAssertFalse(
+                    id.template.contains(paragraph),
+                    "\(id.rawValue) repeats the cleanup rules"
+                )
+            }
+        }
+    }
+
+    /// No template asks for the hedging the speaker meant to be removed.
+    ///
+    /// The shared rules keep a hedge that carries meaning, so a template that
+    /// still asked to remove hedging would contradict them. Casual and Gen Z
+    /// name spoken filler, which their own voice would otherwise keep.
+    func testTheTemplatesAgreeWithTheSharedRulesOnHedgesAndFiller() {
+        for id in RewriteStyleID.allCases {
+            XCTAssertFalse(id.template.contains("hedging"), "\(id.rawValue) removes hedging")
+        }
+        for id in [RewriteStyleID.casual, .genZ] {
+            XCTAssertTrue(
+                id.template.contains("Spoken filler is not part of a casual voice; leave it out."),
+                "\(id.rawValue) keeps spoken filler as part of its voice"
             )
         }
+        XCTAssertTrue(RewriteStyleID.prompt.template.contains("State each point once"))
+        XCTAssertTrue(
+            RewriteStyleID.prompt.template.contains(
+                "Keep the speaker's uncertainty (maybe, probably, I think) on the item it qualifies."
+            )
+        )
     }
 
     func testTheChipLabelsAreTheSpecifiedWords() {
@@ -291,8 +318,9 @@ final class RewriteStyleTests: XCTestCase {
         XCTAssertFalse(CustomRewriteStyle.suffix.contains("meaningful name"))
         XCTAssertFalse(CustomRewriteStyle.suffix.contains("meaningful negation"))
         XCTAssertFalse(
-            CustomRewriteStyle.suffix.contains(RewritePrompt.transcriptionCleanupInstruction),
-            "the suffix repeats the shared cleanup sentence"
+            RewritePrompt.cleanupInstruction.contains(CustomRewriteStyle.suffix)
+                || CustomRewriteStyle.suffix.contains(RewritePrompt.cleanupInstruction),
+            "the suffix repeats the shared cleanup rules"
         )
     }
 

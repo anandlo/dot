@@ -37,7 +37,8 @@ final class SettingsWindowController {
         onChangePasteShortcut: @escaping () -> Void = {},
         onChangePaletteShortcut: @escaping () -> Void = {},
         onOpenWelcome: @escaping () -> Void = {},
-        onClose: @escaping () -> Void = {}
+        onClose: @escaping () -> Void = {},
+        credentialAccess: CredentialAccessControl? = nil
     ) {
         self.onClose = onClose
         let host = existingHost()
@@ -56,6 +57,7 @@ final class SettingsWindowController {
                 onOpenWelcome: onOpenWelcome
             )
             .environment(\.settingsHeadless, offscreen)
+            .environment(\.credentialAccess, credentialAccess)
         }
     }
 

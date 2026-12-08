@@ -4,6 +4,14 @@ import Foundation
 import DotCore
 import SwiftUI
 
+private final class NotificationObserverBox: @unchecked Sendable {
+    let value: NSObjectProtocol
+
+    init(_ value: NSObjectProtocol) {
+        self.value = value
+    }
+}
+
 /// The application's coordinator.
 ///
 /// It owns the menu bar item, the HUD, the recorder, the hot keys, the key
@@ -15,21 +23,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// It is a store rather than a plain property so the settings window can
     /// observe it: a write from any surface redraws the page that made it and
     /// schedules the save, instead of waiting for something else to redraw.
-    private let configStore = ConfigStore()
+    private let configStore: ConfigStore
+    private let injectedConfigurationLoader: ((CredentialProbe) -> Void)?
 
     init(
         hud: HUD = HUD(),
         recorder: Recorder = Recorder(),
-        historyURL: URL = HistoryStore.defaultURL()
+        historyURL: URL = HistoryStore.defaultURL(),
+        access: CredentialAccessEnvironment = .live,
+        readsStoredConfiguration: Bool = true,
+        configuration: DotConfig? = nil,
+        configurationLoader: ((CredentialProbe) -> Void)? = nil
     ) {
         self.hud = hud
         self.recorder = recorder
         self.historyURL = historyURL
+        self.access = access
+        self.configStore = configuration.map(ConfigStore.init(config:)) ?? ConfigStore()
+        self.injectedConfigurationLoader = configurationLoader
+        self.credentials = access.credentials
+        self.readsStoredConfiguration = readsStoredConfiguration
         self.history = HistoryStore.loadEntries(from: historyURL)
         super.init()
         // Every write schedules the debounced save, whoever made it.
         configStore.onWrite = { [weak self] in
             self?.configurationWritten()
+        }
+    }
+
+    deinit {
+        if let credentialReadObserver {
+            NotificationCenter.default.removeObserver(credentialReadObserver.value)
         }
     }
 
@@ -131,7 +155,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Reading one decrypts a Keychain item, which blocks the calling thread
     /// for as long as the Keychain takes. It happens once per provider, here,
     /// and never on the path between a stop and a transcript.
-    private let credentials = CredentialCache.shared
+    private let credentials: CredentialCache
+    /// The explanation and its injected touchpoints.
+    private let access: CredentialAccessEnvironment
+    /// Whether this delegate reads the person's configuration at launch.
+    private let readsStoredConfiguration: Bool
     /// Keeps the press callback and the Stop that follows it from both rebuilding.
     private let credentialRebuildGate = CredentialRebuildGate()
     private var credentialPressID: String?
@@ -208,6 +236,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var isTerminating = false
     /// The loop that asks the provider for a live partial while recording.
     private var liveTask: Task<Void, Never>?
+    /// The Apple preview has its own task and token, apart from the stop handoff.
+    private var applePreviewTask: Task<Void, Never>?
+    private var applePreviewSession: (any AppleLiveSessionControlling)?
+    private var applePreviewToken: UInt64 = 0
+    private var applePreviewFlag: AppleLivePreviewFlag?
+    private var applePreviewResultCount = 0
+    private var applePreviewFirstTextLogged = false
+    private var applePreviewEnded = false
+    #if DEBUG
+    /// The engine an AppDelegate-level test supplies instead of SpeechAnalyzer.
+    private var applePreviewEngineFactory: (@Sendable () -> any AppleLiveSpeechEngine)?
+    /// A locale a hosted test supplies without asking the installed assets.
+    private var applePreviewLocaleForTesting: Locale?
+    /// An asset owner a hosted test supplies without reserving a real model.
+    private var applePreviewAssetsForTesting: AppleSpeechAssets?
+    /// A hosted test has no status item to draw into.
+    private var suppressMenuRefreshForTesting = false
+    #endif
     /// What has already been transcribed for the recording that is running.
     ///
     /// Created when the microphone starts and dropped when the recording is
@@ -251,7 +297,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var rewrite = RewriteRunner(
         factory: AssistantRewriteProviderFactory(
             credentials: credentials,
-            configuration: { [weak self] in self?.config.assistant ?? .default }
+            configuration: { [weak self] in self?.config.assistant ?? .default },
+            accessRequest: { [weak self] providerID, completion in
+                guard let self else {
+                    completion(false)
+                    return true
+                }
+                return self.credentialAccessControl.request(providerID, completion)
+            }
         ),
         textFields: AccessibilityTextFieldAccess.shared,
         copy: { text in Paste.copy(text) }
@@ -297,6 +350,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// What the live provider was built from, so a rebuild can be skipped when
     /// nothing it depends on has changed.
     private var providerSignature: ProviderSignature?
+    /// The current build identity and last recorded read, warmed off the main
+    /// actor so a press never reads the signature or the marker file itself.
+    private var runningAccessSignature: String?
+    private var recordedAccessSignature: String?
+    /// The explanation and the read it started. A second keyed press is a no-op
+    /// until this action has finished.
+    private var credentialAccessBusy = false
+    private var credentialReadObserver: NotificationObserverBox?
     /// What the launch correction did, so a key that arrives later in the same
     /// launch can still move the app onto the service that key belongs to.
     private var launchCorrection: ProviderMigration.Correction?
@@ -344,7 +405,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "pid": .int(Int(ProcessInfo.processInfo.processIdentifier)),
         ])
         logIdentityMigration()
-        loadConfiguration()
+        warmCredentialAccessIdentity()
+        credentialReadObserver = NotificationObserverBox(NotificationCenter.default.addObserver(
+            forName: .credentialAccessDidRead,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let signature = note.object as? String else { return }
+            MainActor.assumeIsolated {
+                self?.recordedAccessSignature = signature
+            }
+        })
+        if readsStoredConfiguration {
+            if let loader = injectedConfigurationLoader {
+                loader(injectedLaunchProbe)
+            } else {
+                loadConfiguration()
+            }
+        }
         applyAppearance()
         // The material the app already has is not a change: only a pick shows a
         // preview, or every unrelated setting would flash the island.
@@ -498,6 +576,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The flag comes first: a transcription task cancelled below may resume
         // on this actor before the app is gone, and it must not paste or draw.
         isTerminating = true
+        if let credentialReadObserver {
+            NotificationCenter.default.removeObserver(credentialReadObserver.value)
+            self.credentialReadObserver = nil
+        }
         // The quit already wrote the card's last versions and waited for that
         // write. This covers only a termination that never asked, where there
         // was no drain to wait for it.
@@ -505,6 +587,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             persistRewrite(rewrite.card)
         }
         saveConfiguration()
+        endAppleLivePreview(reason: "quit")
         stopLiveTranscription()
         transcriptionTask?.cancel()
         cancelPendingDelivery()
@@ -572,6 +655,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         CredentialProbe(hasKey: { store.hasKey(for: $0) }, readKey: { _ in nil })
     }
 
+    /// The launch probe used by this delegate, with no decrypting answer.
+    private var injectedLaunchProbe: CredentialProbe { access.launchProbe }
+
+    /// The gate views use before a check and the same presenter a press uses.
+    var credentialAccessControl: CredentialAccessControl {
+        CredentialAccessControl(
+            decision: { [weak self] providerID in
+                guard let self else { return .readSilently }
+                return self.access.gate.decide(
+                    providerID: providerID,
+                    storedProviderIDs: self.access.storedProviderIDs([providerID]),
+                    cache: self.credentials,
+                    runningSignature: self.resolvedRunningAccessSignature(),
+                    recordedSignature: self.recordedAccessSignature
+                )
+            },
+            request: { [weak self] providerID, completion in
+                guard let self else { return false }
+                return self.explainAccessIfNeeded(
+                    providerID: providerID,
+                    signature: nil,
+                    onContinue: completion,
+                    onDefer: { completion(false) }
+                )
+            }
+        )
+    }
+
+    /// Warms the build identity and marker on launch without holding the main
+    /// actor. A press that arrives first resolves the signature inline and
+    /// caches it, so an unknown signature never forces an explanation.
+    private func warmCredentialAccessIdentity() {
+        let reader = access.runningSignature
+        let marker = access.marker
+        Task.detached(priority: .userInitiated) {
+            let running = reader()
+            let recorded = marker.read()?.signature
+            await MainActor.run { [weak self] in
+                self?.runningAccessSignature = running
+                self?.recordedAccessSignature = recorded
+            }
+        }
+    }
+
+    /// The current build signature, warmed at launch or read inline once.
+    private func resolvedRunningAccessSignature() -> String? {
+        if let runningAccessSignature { return runningAccessSignature }
+        let signature = access.runningSignature()
+        runningAccessSignature = signature
+        return signature
+    }
+
     /// Says what the identity migration moved.
     ///
     /// The migration itself runs before this method exists, because the
@@ -600,7 +735,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func loadConfiguration() {
         let loaded = ProviderMigration.loadConfiguration(
             from: DotConfig.defaultURL(),
-            probe: Self.credentialLaunchProbe(store: CredentialStore.bundle)
+            probe: injectedLaunchProbe
         )
         config = loaded.config
         // The history file is read against the limit this configuration asks
@@ -694,7 +829,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         actions.rerunRewrite = { [weak self] in
             guard let self else { return }
             self.hud.endInlineEditing()
-            self.rewrite.rerun(configuration: self.config.assistant.rewrite)
+            self.rerunRewriteWithAccess()
         }
         actions.beginInlineEdit = { [weak self] target in
             guard let self else { return false }
@@ -921,6 +1056,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // or waited for. The live loop is the only writer of a partial and the
         // stop's task the only writer of a transcript, and neither may publish
         // over the card once the gate is closed.
+        endAppleLivePreview(reason: "quit")
         stopLiveTranscription()
         transcriptionTask?.cancel()
         cancelPendingDelivery()
@@ -1007,7 +1143,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// An existing style selects its latest version; a style that has never run
     /// starts a request. Running another version of a style is the explicit
     /// rerun control, so browsing the versions never silently regenerates.
+    private func rerunRewriteWithAccess() {
+        let providerID = config.assistant.chat.resolvedProviderID
+        guard AssistantProviderCatalogue.row(for: providerID).requiresKey else {
+            rewrite.rerun(configuration: config.assistant.rewrite)
+            return
+        }
+        if explainAccessIfNeeded(
+            providerID: providerID,
+            signature: nil,
+            onContinue: { [weak self] resolved in
+                guard let self, resolved else { return }
+                self.rewrite.rerun(configuration: self.config.assistant.rewrite)
+            },
+            onDefer: {}
+        ) {
+            return
+        }
+        rewrite.rerun(configuration: config.assistant.rewrite)
+    }
+
     private func chooseRewrite(_ style: RewriteStyle) {
+        let providerID = config.assistant.chat.resolvedProviderID
+        guard AssistantProviderCatalogue.row(for: providerID).requiresKey else {
+            rewrite.selectStyle(style, configuration: config.assistant.rewrite)
+            return
+        }
+        if explainAccessIfNeeded(
+            providerID: providerID,
+            signature: nil,
+            onContinue: { [weak self] resolved in
+                guard let self, resolved else { return }
+                self.rewrite.selectStyle(style, configuration: self.config.assistant.rewrite)
+            },
+            onDefer: {}
+        ) {
+            return
+        }
         rewrite.selectStyle(style, configuration: config.assistant.rewrite)
     }
 
@@ -1143,6 +1315,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refreshMenu() {
         #if DEBUG
         menuRefreshCount += 1
+        guard !suppressMenuRefreshForTesting else { return }
         #endif
         var state = MenuState()
         state.isRecording = self.state == .recording
@@ -1166,7 +1339,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.autoPasteEnabled = config.autoPaste
         state.fastRecordEnabled = config.fastRecord
         state.launchAtLogin = LaunchAtLogin.isEnabled
-        statusItem.menuState = state
+        statusItem?.menuState = state
     }
 
     // MARK: - Recording
@@ -1174,10 +1347,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func toggleRecording() {
         switch state {
         case .starting, .recording:
-            // The menu says "stop" while the microphone is opening, and it
-            // means the same thing as the key: the take is taken back.
+            // A stop must always go through, even while a key explanation owns
+            // the app. A take cannot be left holding a microphone behind a
+            // prompt the person has not answered.
             stopRecording()
-        case .idle, .working:
+        case .idle:
+            guard !credentialAccessBusy else {
+                Log.shared.info("credential.access.busy")
+                return
+            }
+            startRecording()
+        case .working:
             startRecording()
         }
     }
@@ -1187,7 +1367,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The press is answered in both modes: it starts a recording when there is
     /// none, and it stops one when there is. The mode only decides what a
     /// *release* means, which is ``recordKeyReleased()``'s question.
-    private func recordPressed(from trigger: RecordTrigger) {
+    func recordPressed(from trigger: RecordTrigger) {
         switch trigger {
         case .keyboard:
             Log.shared.info("hotkey.pressed", [
@@ -1207,6 +1387,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             phase: phase
         ) {
         case .start:
+            guard !credentialAccessBusy else {
+                Log.shared.info("credential.access.busy")
+                return
+            }
             if trigger == .keyboard {
                 startRecording(fromHotkey: true)
             } else {
@@ -1284,13 +1468,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // a moment later, after asking the system for a microphone.
         guard !quitPending else { return }
         guard state == .idle else { return }
-        startedFromHotkey = fromHotkey
-        // A press is an explicit retry after a denial for the service it chose,
-        // but not after a key that was already read: later takes use the cache.
         let selectedID = config.provider
-        credentials.retryDenied(for: selectedID)
+        let signature = providerSignature
+        if ProviderPreset.requiresKey(for: selectedID),
+           explainAccessIfNeeded(
+               providerID: selectedID,
+               signature: signature,
+               onContinue: { [weak self] resolved in
+                   guard let self, resolved else { return }
+                   self.applyFirstUseRebuild(providerID: selectedID, signature: signature)
+                   self.refreshProviders()
+                   self.refreshReadyCard()
+               },
+               onDefer: {}
+           ) {
+            return
+        }
+        startedFromHotkey = fromHotkey
         credentialPressID = selectedID
-        credentialPressSignature = providerSignature
+        credentialPressSignature = signature
         resolveCredentialForFirstUse()
 
         // There is no point in recording when the transcript could never be
@@ -1305,6 +1501,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         guard requestMicrophoneAccessIfNeeded() else { return }
         beginRecording()
+    }
+
+    /// Explains a first key read and owns the press that asked for it.
+    ///
+    /// Returns whether the action was consumed. A hold press consumed here is
+    /// discarded: no recorder is opened and its release has nothing to stop.
+    private func explainAccessIfNeeded(
+        providerID: String,
+        signature: ProviderSignature?,
+        onContinue: @escaping @MainActor (Bool) -> Void,
+        onDefer: @escaping @MainActor () -> Void
+    ) -> Bool {
+        guard !credentialAccessBusy else {
+            Log.shared.info("credential.access.busy")
+            onDefer()
+            return true
+        }
+        let decision = access.gate.decide(
+            providerID: providerID,
+            storedProviderIDs: access.storedProviderIDs([providerID]),
+            cache: credentials,
+            runningSignature: resolvedRunningAccessSignature(),
+            recordedSignature: recordedAccessSignature
+        )
+        guard decision == .explainFirst else { return false }
+        credentialAccessBusy = true
+        credentialPressID = providerID
+        credentialPressSignature = signature
+        if provider != nil { credentialRebuildGate.forget(providerID) }
+        Log.shared.info("credential.access.explain", ["provider": .string(providerID)])
+        access.focus.remember()
+        access.focus.activate()
+        guard access.presenter.present() else {
+            credentialAccessBusy = false
+            Log.shared.info("credential.access.deferred", ["provider": .string(providerID)])
+            access.focus.restore()
+            onDefer()
+            return true
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.credentialAccessBusy = false }
+            await self.finishExplainedRead(
+                providerID: providerID,
+                onContinue: onContinue
+            )
+        }
+        return true
+    }
+
+    /// Reads once off the actor, records the build only for a real answer, and
+    /// restores the application the person came from before the action resumes.
+    private func finishExplainedRead(
+        providerID: String,
+        onContinue: @escaping @MainActor (Bool) -> Void
+    ) async {
+        let readsBefore = credentials.readCount
+        credentials.retryDenied(for: providerID)
+        let key = await credentials.resolved(for: providerID)
+        let performedRead = credentials.readCount > readsBefore
+        if performedRead, let key, !key.isEmpty {
+            let signatureReader = access.runningSignature
+            let signature = await Task.detached(
+                priority: .utility,
+                operation: { signatureReader() }
+            ).value
+            if let signature {
+                _ = try? access.marker.write(signature: signature)
+                recordedAccessSignature = signature
+            }
+            Log.shared.info("credential.access.resolved", ["provider": .string(providerID)])
+        } else if key == nil {
+            let reason = access.observation(providerID)?.failure ?? .failed
+            Log.shared.info("credential.access.\(reason.rawValue)", [
+                "provider": .string(providerID),
+            ])
+        }
+        access.focus.restore()
+        onContinue(key != nil)
     }
 
     /// Asks for the microphone when the system has not answered yet.
@@ -1498,6 +1773,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         guard !quitPending else { return }
         guard state == .recording else { return }
+        endAppleLivePreview(reason: "stop")
         // The take is claimed before anything suspends. A route reconciliation
         // that is already on the audio queue holds it for as long as the device
         // takes to restart, and the card must not stay on recording for that:
@@ -1530,7 +1806,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             enterWorking: { [weak self] in self?.state = .working },
             markMenuNotRecording: { [weak self] in
-                self?.statusItem.menuState.isRecording = false
+                guard let self else { return }
+                #if DEBUG
+                guard !self.suppressMenuRefreshForTesting else { return }
+                #endif
+                self.statusItem?.menuState.isRecording = false
             },
             clearLedger: { [weak self] in self?.ledger = nil },
             finishEmpty: { [weak self] in
@@ -1623,6 +1903,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         guard state == .recording else { return }
         cancelWatcher.stop()
+        endAppleLivePreview(reason: "cancel")
         stopLiveTranscription()
         cancelPendingDelivery()
         ledger = nil
@@ -1751,19 +2032,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ///
     /// The provider is captured once, at the start of the recording: a
     /// recording is never transcribed by a provider the user switched to in the
-    /// middle of it. The on-device transcriber is skipped: its path analyses one
-    /// finished buffer, so calling it every second would reserve and release the
-    /// same assets over and over without producing a stream.
+    /// middle of it. The on-device provider streams its own preview from one
+    /// analyzer, while the stop still sends the whole take through the one-shot
+    /// path. Its ledger stays open so no preview text can become delivered text.
     ///
     /// The loop sends one request at a time: a slow answer delays the next
     /// attempt instead of overlapping it, and cancellation is checked after
     /// every await, so a late partial never reaches the card.
     private func startLiveTranscription() {
+        endAppleLivePreview(reason: "restart")
         stopLiveTranscription()
-        guard let provider, provider.id != ProviderIdentifier.apple else {
-            // Nothing is streamed by the on-device transcriber, so the whole
-            // recording stays open and the stop sends it.
+        guard let provider else {
+            ledger = TranscriptLedger(commitSeconds: maxSegmentSeconds(nil))
+            return
+        }
+        if provider.id == ProviderIdentifier.apple {
             ledger = TranscriptLedger(commitSeconds: maxSegmentSeconds(provider))
+            if #available(macOS 26.0, *) {
+                startAppleLivePreview(provider: provider)
+            }
             return
         }
         let commitSeconds = min(Live.maximumCommitSeconds, maxSegmentSeconds(provider))
@@ -1860,6 +2147,160 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try? await Task.sleep(for: delay)
                 }
             }
+        }
+    }
+
+    /// Starts a preview that is never allowed into the delivery ledger.
+    ///
+    /// The store is taken once because it survives converter rebuilds, and the
+    /// feeder reads it from sample zero on a worker of its own. Every publish
+    /// rechecks the take's token on the main actor, so a result that arrives
+    /// after Stop, Escape, quit or a new take is dropped.
+    @available(macOS 26.0, *)
+    private func startAppleLivePreview(provider: any Provider) {
+        guard let store = recorder.takeStore else {
+            Log.shared.info("live.apple.ended", [
+                "reason": .string("setup"),
+                "results": .int(applePreviewResultCount),
+            ])
+            return
+        }
+        applePreviewToken &+= 1
+        let token = applePreviewToken
+        let flag = AppleLivePreviewFlag(token: token)
+        applePreviewFlag = flag
+        applePreviewResultCount = 0
+        applePreviewFirstTextLogged = false
+        applePreviewEnded = false
+        let accumulator = AppleLivePreviewAccumulator()
+        let startedAt = CACurrentMediaTime()
+        let localeIdentifier = (provider as? AppleSpeechProvider)?.localeIdentifier ?? "en_US"
+        Log.shared.info("live.apple.started", ["locale": .string(localeIdentifier)])
+        applePreviewTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard self.canPublishApplePreview(token: token, flag: flag) else { return }
+            let engine: any AppleLiveSpeechEngine = {
+                #if DEBUG
+                if let factory = self.applePreviewEngineFactory { return factory() }
+                #endif
+                return AppleSpeechStreamingEngine()
+            }()
+            let session = AppleSpeechLiveSession(
+                engine: engine,
+                source: store,
+                isCurrent: { flag.matches(token) },
+                suppliedLocale: {
+                    #if DEBUG
+                    self.applePreviewLocaleForTesting
+                    #else
+                    nil
+                    #endif
+                }(),
+                assets: {
+                    #if DEBUG
+                    self.applePreviewAssetsForTesting ?? .shared
+                    #else
+                    .shared
+                    #endif
+                }(),
+                onResult: { [weak self] result in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.canPublishApplePreview(token: token, flag: flag) else { return }
+                        let text = accumulator.apply(result)
+                        self.applePreviewResultCount += 1
+                        if !self.applePreviewFirstTextLogged, !text.isEmpty {
+                            self.applePreviewFirstTextLogged = true
+                            Log.shared.info("live.apple.first_text", [
+                                "ms": .int(Int(((CACurrentMediaTime() - startedAt) * 1000).rounded())),
+                            ])
+                        }
+                        self.hud.showLiveText(text)
+                    }
+                },
+                onTermination: { [weak self] reason in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.canPublishApplePreview(token: token, flag: flag) else { return }
+                        self.endAppleLivePreview(reason: reason.rawValue)
+                    }
+                }
+            )
+            guard self.canPublishApplePreview(token: token, flag: flag) else {
+                self.cancelStaleApplePreviewSession(session)
+                return
+            }
+            self.applePreviewSession = session
+            do {
+                try await session.start(localeIdentifier: localeIdentifier)
+            } catch {
+                self.endApplePreviewSession(session, token: token, reason: "setup")
+                return
+            }
+            guard self.canPublishApplePreview(token: token, flag: flag) else {
+                self.endApplePreviewSession(session, token: token, reason: "cancelled")
+                return
+            }
+        }
+    }
+
+    /// The gate every main-actor preview publish goes through.
+    private func canPublishApplePreview(token: UInt64, flag: AppleLivePreviewFlag) -> Bool {
+        applePreviewToken == token
+            && flag.matches(token)
+            && state == .recording
+            && !quitPending
+            && !Task.isCancelled
+    }
+
+    /// Ends only the session a startup completion belongs to.
+    ///
+    /// A startup that resumed after the take ended must never reach the state a
+    /// newer take owns. The token decides which session the main actor may
+    /// change; a stale session is cleaned up on its own.
+    private func endApplePreviewSession(
+        _ session: any AppleLiveSessionControlling,
+        token: UInt64,
+        reason: String
+    ) {
+        guard applePreviewToken == token else {
+            cancelStaleApplePreviewSession(session)
+            return
+        }
+        endAppleLivePreview(reason: reason)
+    }
+
+    private func cancelStaleApplePreviewSession(_ session: any AppleLiveSessionControlling) {
+        session.finishInputNow()
+        Task.detached(priority: .utility) {
+            await session.cancelAndFinishNow()
+        }
+    }
+
+    /// Invalidates the preview on the caller's turn and leaves its cleanup behind.
+    private func endAppleLivePreview(reason: String) {
+        guard applePreviewFlag != nil || applePreviewTask != nil || applePreviewSession != nil else { return }
+        applePreviewToken &+= 1
+        applePreviewFlag?.invalidate()
+        applePreviewFlag = nil
+        if state == .recording, ["overflow", "stalled", "analyzer", "feed"].contains(reason) {
+            hud.showLiveText("")
+        }
+        let session = applePreviewSession
+        let task = applePreviewTask
+        applePreviewSession = nil
+        applePreviewTask = nil
+        task?.cancel()
+        session?.finishInputNow()
+        if let session {
+            Task.detached(priority: .utility) {
+                await session.cancelAndFinishNow()
+            }
+        }
+        if !applePreviewEnded {
+            applePreviewEnded = true
+            Log.shared.info("live.apple.ended", [
+                "reason": .string(reason),
+                "results": .int(applePreviewResultCount),
+            ])
         }
     }
 
@@ -2027,6 +2468,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !quitPending else { return }
         guard state == .recording else { return }
         rewrite.reset()
+        endAppleLivePreview(reason: "failure")
         // Keep the live task instead of dropping it. Its request was
         // cancelled, not completed, and recovery has to wait for it to settle
         // before the tail is sent; two uploads on the same take must not
@@ -2835,10 +3277,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refreshProviders() {
         let current = config
         let resolved = resolvedCredentialCache
+        let storedProviderIDs = access.storedProviderIDs
         Task.detached(priority: .userInitiated) { [weak self] in
-            let entries = MenuBuilder.providerRows(config: current) { id in
-                CredentialStore.hasKey(for: id)
-            }
+            let storedIDs = storedProviderIDs(ProviderRegistry.builtInIDs)
+            let entries = MenuBuilder.providerRows(config: current) { storedIDs.contains($0) }
 
             let available = await ProviderRegistry.availableProviders(
                 config: current,
@@ -3278,7 +3720,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onClose: { [weak self] in
                 self?.dismissSettingsPreview()
-            }
+            },
+            credentialAccess: credentialAccessControl
         )
     }
 
@@ -3636,3 +4079,72 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ])
     }
 }
+
+#if DEBUG
+extension AppDelegate {
+    /// Installs the provider a test wants the take to use, without a save.
+    func setProviderForTesting(_ provider: (any Provider)?) {
+        self.provider = provider
+    }
+
+    /// Sets a take's configuration in memory, with no debounced disk write.
+    func setConfigurationForTesting(provider: String) {
+        let onWrite = configStore.onWrite
+        configStore.onWrite = nil
+        var value = configStore.config
+        value.provider = provider
+        value.autoPaste = false
+        configStore.config = value
+        configStore.onWrite = onWrite
+    }
+
+    var applePreviewEngineFactoryForTesting: (@Sendable () -> any AppleLiveSpeechEngine)? {
+        get { applePreviewEngineFactory }
+        set { applePreviewEngineFactory = newValue }
+    }
+
+    func suppressMenuRefreshForTesting(_ suppressed: Bool) {
+        suppressMenuRefreshForTesting = suppressed
+    }
+
+    func setApplePreviewLocaleForTesting(_ locale: Locale?) {
+        applePreviewLocaleForTesting = locale
+    }
+
+    func setApplePreviewAssetsForTesting(_ assets: AppleSpeechAssets?) {
+        applePreviewAssetsForTesting = assets
+    }
+
+    func applePreviewFlagForTesting() -> AppleLivePreviewFlag? {
+        applePreviewFlag
+    }
+
+    func staleApplePreviewTokenForTesting() -> UInt64 {
+        applePreviewToken &+ 1
+    }
+
+    func canPublishApplePreviewForTesting(token: UInt64, flag: AppleLivePreviewFlag) -> Bool {
+        canPublishApplePreview(token: token, flag: flag)
+    }
+
+    func setRecordingStateForTesting(_ state: State) {
+        self.state = state
+    }
+
+    func setQuitPendingForTesting(_ value: Bool) {
+        quitPending = value
+    }
+
+    func beginRecordingForTesting() {
+        beginRecording()
+    }
+
+    func stopRecordingForTesting() {
+        stopRecording()
+    }
+
+    func cancelRecordingForTesting() {
+        cancelRecording()
+    }
+}
+#endif

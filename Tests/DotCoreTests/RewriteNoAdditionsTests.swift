@@ -35,8 +35,8 @@ final class RewriteNoAdditionsTests: XCTestCase {
 
     func testTheSharedSentencesAskForNothing() {
         let shared = [
-            RewritePrompt.transcriptionCleanupInstruction,
-            RewritePrompt.dataSentence,
+            RewritePrompt.cleanupInstruction,
+            RewritePrompt.dataBoundary,
             CustomRewriteStyle.suffix,
         ]
         for sentence in shared {

@@ -98,9 +98,20 @@ struct AssistantPage: View {
     let onDeleteKey: (String) async -> String?
     /// Whether this tab is currently visible in Settings.
     var isActive: Bool = true
+    var credentialAccessOverride: CredentialAccessControl? = nil
+    var credentialCache: CredentialCache = .shared
+    var keyedProvidersOverride: Set<String>? = nil
+    var checkObserver: (@Sendable () -> Void)? = nil
+    var connectionBinding: Binding<AssistantConnectionState>? = nil
+    var modelFetch: (@Sendable (AssistantSettings, String?) async -> (models: [DiscoveredModel], succeeded: Bool, complete: Bool))? = nil
 
     @Environment(\.assistantKeyedProviders) private var keyedProviders
     @Environment(\.assistantConnectionPreview) private var connectionPreview
+    @Environment(\.credentialAccess) private var credentialAccessEnvironment
+
+    private var credentialAccess: CredentialAccessControl? {
+        credentialAccessOverride ?? credentialAccessEnvironment
+    }
     @Environment(\.assistantDiscoveredModelsPreview) private var modelsPreview
     @Environment(\.assistantStyleSelectionPreview) private var stylePreview
     @Environment(\.settingsHeadless) private var headless
@@ -210,6 +221,11 @@ struct AssistantPage: View {
                 }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .credentialAccessDidRead)) { _ in
+            guard isActive, !headless, connectionPreview == nil, displayedConnection == .notChecked else { return }
+            check(forced: false)
+            loadModels()
+        }
         .onAppear {
             if isActive { appeared() }
         }
@@ -318,7 +334,17 @@ struct AssistantPage: View {
                 subtitle: statusDetail,
                 subtitleTone: note?.tone.color ?? DotTheme.ink2
             ) {
-                statusChip
+                HStack(spacing: 10) {
+                    if case .notChecked = displayedConnection {
+                        Button("Check") {
+                            check(forced: true, userInitiated: true)
+                            loadModels(userInitiated: true)
+                        }
+                            .buttonStyle(DotSecondaryButtonStyle())
+                            .accessibilityHint("Checks the saved key for this service.")
+                    }
+                    statusChip
+                }
             }
         }
     }
@@ -338,7 +364,7 @@ struct AssistantPage: View {
         switch displayedConnection {
         case .connected: DotTheme.switchOn
         case .notConnected: DotTheme.amber
-        case .notSetUp, .checking: DotTheme.ink3
+        case .notSetUp, .checking, .notChecked: DotTheme.ink3
         }
     }
 
@@ -850,9 +876,10 @@ struct AssistantPage: View {
     /// chosen style.
     ///
     /// The pills are the whole list at a glance: a green dot says the style is
-    /// on, a grey one says it is off, and a custom style with no text says it
-    /// cannot run. The controls under them belong to exactly one style, so the
-    /// page has one prompt editor rather than a column of fields.
+    /// on, a hollow ring says it is off, and on a custom style the ring says it
+    /// has no name or no prompt and cannot run. The controls under them belong
+    /// to exactly one style, so the page has one prompt editor rather than a
+    /// column of fields.
     private var stylesSection: some View {
         SettingsSection("Styles") {
             FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
@@ -971,59 +998,28 @@ struct AssistantPage: View {
 
     private func stylePill(_ pill: StylePill) -> some View {
         let isSelected = activeSelection == pill.selection
-        return Button {
-            selectedStyle = pill.selection
-        } label: {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(pill.isOn ? DotTheme.switchOn : DotTheme.ink3.opacity(0.35))
-                    .frame(width: 6, height: 6)
-                Text(pill.title)
-                    .font(DotType.font(12, .semibold))
-                    .foregroundStyle(DotTheme.ink)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 26)
-            .background(
-                Capsule(style: .circular)
-                    .fill(isSelected ? DotTheme.cardSelectedFill : DotTheme.secondaryFill)
-                    .overlay(
-                        Capsule(style: .circular)
-                            .strokeBorder(
-                                isSelected ? DotTheme.cardBorderSelected : DotTheme.secondaryBorder,
-                                lineWidth: 1
-                            )
-                    )
-            )
-            .contentShape(Capsule(style: .circular))
+        let state: String
+        switch pill.selection {
+        case .builtIn: state = pill.isOn ? "On" : "Off"
+        case .custom: state = pill.isOn ? "Ready" : "Incomplete"
         }
-        .buttonStyle(DotPressStyle())
+        return StylePillButton(
+            title: pill.title,
+            dot: pill.isOn,
+            isSelected: isSelected
+        ) {
+            selectedStyle = pill.selection
+        }
         .accessibilityLabel(pill.title)
+        .accessibilityValue(state)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 
-    /// The borderless pill that adds a style, up to the count the catalogue
-    /// keeps.
+    /// The pill that adds a style, up to the count the catalogue keeps.
     private var addStylePill: some View {
-        Button {
+        StylePillButton(title: "+ Add style", dot: nil, isSelected: false) {
             addStyle()
-        } label: {
-            Text("+ Add style")
-                .font(DotType.font(12, .semibold))
-                .foregroundStyle(DotTheme.ink)
-                .padding(.horizontal, 10)
-                .frame(height: 26)
-                .background(
-                    Capsule(style: .circular)
-                        .fill(DotTheme.secondaryFill)
-                        .overlay(
-                            Capsule(style: .circular)
-                                .strokeBorder(DotTheme.secondaryBorder, lineWidth: 1)
-                        )
-                )
-                .contentShape(Capsule(style: .circular))
         }
-        .buttonStyle(DotPressStyle())
         .accessibilityLabel("Add a custom style")
     }
 
@@ -1535,12 +1531,12 @@ struct AssistantPage: View {
     /// Whether the Keychain holds a key for a service: the items a render was
     /// told about, otherwise the ones the Keychain reports without decrypting.
     private func hasKey(_ id: String) -> Bool {
-        (storedKeys ?? keyedProviders ?? []).contains(id)
+        (storedKeys ?? keyedProvidersOverride ?? keyedProviders ?? []).contains(id)
     }
 
     /// The page is on screen: read the stored keys, check the service and read
     /// the model list, once.
-    private func appeared() {
+    func appeared() {
         let keysReady = readStoredKeys()
         guard connectionPreview == nil else { return }
         apply(.availability(isUsable: isUsable))
@@ -1561,6 +1557,7 @@ struct AssistantPage: View {
     /// Reports a change to the status row.
     private func apply(_ event: AssistantConnectionEvent) {
         connection = event.applied(to: connection)
+        connectionBinding?.wrappedValue = connection
     }
 
     /// Asks the service whether it answers.
@@ -1572,22 +1569,48 @@ struct AssistantPage: View {
     ///
     /// - Parameter forced: whether a change the person just made is the reason,
     ///   in which case a cached answer is not reused.
-    private func check(forced: Bool) {
+    func check(forced: Bool, userInitiated: Bool = false) {
         addressChecks.cancel()
         checkTask?.cancel()
         guard !headless, connectionPreview == nil, isUsable else { return }
+        let serviceID = row.id
+        if userInitiated {
+            guard let request = credentialAccess?.request else {
+                performCheck(forced: forced, serviceID: serviceID)
+                return
+            }
+            let explained = request(serviceID) { allowed in
+                guard allowed else {
+                    self.apply(.checkDeferred)
+                    return
+                }
+                self.performCheck(forced: forced, serviceID: serviceID)
+            }
+            if !explained { performCheck(forced: forced, serviceID: serviceID) }
+            return
+        }
+        if let decision = credentialAccess?.decision,
+           decision(serviceID) == .explainFirst {
+            apply(.checkDeferred)
+            return
+        }
+        performCheck(forced: forced, serviceID: serviceID)
+    }
+
+    private func performCheck(forced: Bool, serviceID: String) {
+        checkObserver?()
         let settings = config.assistant.chat
         let service = AssistantConnectionCache.serviceKey(settings)
         let cache = AssistantConnectionCache.shared
-        let serviceID = row.id
         let needsKey = row.requiresKey
         checkTask = Task { @MainActor in
             if !forced, let fresh = await cache.result(for: service, now: Date()) {
                 connection = fresh.state
+                connectionBinding?.wrappedValue = connection
                 return
             }
             apply(.checkStarted)
-            let key = needsKey ? await AssistantCredentials.resolvedKey(for: serviceID) : nil
+            let key = needsKey ? await AssistantCredentials.resolvedKey(for: serviceID, cache: credentialCache) : nil
             guard !Task.isCancelled else { return }
             let result = await AssistantConnectionVerifier.verify(
                 settings: settings,
@@ -1607,9 +1630,10 @@ struct AssistantPage: View {
 
     @discardableResult
     private func readStoredKeys() -> Bool {
-        if let keyedProviders {
-            if storedKeys != keyedProviders {
-                storedKeys = keyedProviders
+        let known = keyedProvidersOverride ?? keyedProviders
+        if let known {
+            if storedKeys != known {
+                storedKeys = known
             }
             return true
         }
@@ -1760,7 +1784,7 @@ struct AssistantPage: View {
     /// still appears in the picker. A refusal empties the list, says so, and
     /// leaves the row that asks again; a render and a headless run never send
     /// the request.
-    private func loadModels() {
+    func loadModels(userInitiated: Bool = false) {
         modelsTask?.cancel()
         guard !headless,
               connectionPreview == nil,
@@ -1768,18 +1792,42 @@ struct AssistantPage: View {
               isUsable,
               config.assistant.rewrite.enabled
         else { return }
+        let serviceID = row.id
+        if userInitiated {
+            guard let request = credentialAccess?.request else {
+                performLoadModels()
+                return
+            }
+            let explained = request(serviceID) { allowed in
+                guard allowed else { return }
+                self.performLoadModels()
+            }
+            if !explained { performLoadModels() }
+            return
+        }
+        if let decision = credentialAccess?.decision,
+           decision(serviceID) == .explainFirst { return }
+        performLoadModels()
+    }
+
+    private func performLoadModels() {
         catalogState = .loading
         let settings = config.assistant.chat
         let service = row
         modelsTask = Task { @MainActor in
             let key = service.requiresKey
-                ? await AssistantCredentials.resolvedKey(for: service.id)
+                ? await AssistantCredentials.resolvedKey(for: service.id, cache: credentialCache)
                 : nil
-            let result = await AssistantModelCatalog.fetchCatalog(
-                settings: settings,
-                apiKey: key,
-                session: AssistantConnectionVerifier.sharedSession
-            )
+            let result: (models: [DiscoveredModel], succeeded: Bool, complete: Bool)
+            if let modelFetch {
+                result = await modelFetch(settings, key)
+            } else {
+                result = await AssistantModelCatalog.fetchCatalog(
+                    settings: settings,
+                    apiKey: key,
+                    session: AssistantConnectionVerifier.sharedSession
+                )
+            }
             guard !Task.isCancelled else { return }
             guard result.succeeded else {
                 discoveredModels = []
@@ -1984,6 +2032,92 @@ struct SettingsToggleRow: View {
                 .toggleStyle(DotToggleStyle())
                 .accessibilityLabel(title)
         }
+    }
+}
+
+/// One pill in the Styles row.
+///
+/// The selected pill is solid ink with paper type, the HUD rail's treatment of
+/// the same styles, so the choice reads by lightness at a glance. It changes by
+/// a short fade, never a slide: the row wraps, and a fill travelling between
+/// lines would sweep behind other labels.
+struct StylePillButton: View {
+    let title: String
+    /// Whether the style is on, or `nil` for a pill without a state dot.
+    let dot: Bool?
+    let isSelected: Bool
+    let action: () -> Void
+
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var reducesMotion: Bool {
+        reduceMotion || DotMotion.reducesMotion
+    }
+
+    private var fill: Color {
+        if isSelected { return DotTheme.stylePillSelectedFill }
+        return hovering ? DotTheme.secondaryFillHover : DotTheme.secondaryFill
+    }
+
+    private var border: Color {
+        if isSelected { return .clear }
+        return hovering ? DotTheme.secondaryBorderHover : DotTheme.secondaryBorder
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if let dot {
+                    StyleStateDot(isOn: dot, onSelectedPill: isSelected)
+                }
+                Text(title)
+                    .font(DotType.font(12, .semibold))
+                    .foregroundStyle(isSelected ? DotTheme.stylePillSelectedText : DotTheme.ink)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(
+                Capsule(style: .circular)
+                    .fill(fill)
+                    .overlay(Capsule(style: .circular).strokeBorder(border, lineWidth: 1))
+            )
+            .contentShape(Capsule(style: .circular))
+            .animation(reducesMotion ? nil : .easeOut(duration: 0.15), value: isSelected)
+            .animation(reducesMotion ? nil : .easeOut(duration: 0.14), value: hovering)
+        }
+        .buttonStyle(DotPressStyle())
+        .onHover { inside in
+            if DotScrollInteraction.isScrolling {
+                if hovering { hovering = false }
+                return
+            }
+            hovering = inside
+        }
+    }
+}
+
+/// The state mark on a style pill: a filled green dot when the style is on, a
+/// hollow ring when it is off, each held above three to one on its pill.
+struct StyleStateDot: View {
+    let isOn: Bool
+    let onSelectedPill: Bool
+
+    var body: some View {
+        Group {
+            if isOn {
+                Circle()
+                    .fill(onSelectedPill ? DotTheme.styleDotOnSelected : DotTheme.styleDotOn)
+            } else {
+                Circle()
+                    .strokeBorder(
+                        onSelectedPill ? DotTheme.styleDotOffSelected : DotTheme.styleDotOff,
+                        lineWidth: 1.25
+                    )
+            }
+        }
+        .frame(width: 6, height: 6)
+        .accessibilityHidden(true)
     }
 }
 

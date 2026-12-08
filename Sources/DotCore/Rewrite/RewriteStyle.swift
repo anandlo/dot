@@ -63,8 +63,8 @@ public enum RewriteStyleID: String, Codable, Sendable, CaseIterable {
 
     /// The instruction the model is given.
     ///
-    /// The shared cleanup sentence is not part of a template: Dot adds it once
-    /// to every system text.
+    /// The shared cleanup rules are not part of a template: Dot puts them once
+    /// before every template.
     public var template: String {
         switch self {
         case .prompt:
@@ -73,7 +73,7 @@ public enum RewriteStyleID: String, Codable, Sendable, CaseIterable {
             Rules:
             - Use only what the speaker said. Keep every name, file, path, library, version, command and constraint, and every meaningful number.
             - Add nothing the speaker did not say: no requirements, features, steps, checks, tools, libraries, rules, placeholders, questions or opinions.
-            - Where the speaker corrected themselves, keep only the final intent. Drop filler and repetition.
+            - Where the speaker corrected themselves, keep only the final intent. Drop filler and repetition. State each point once: do not split one request into several or repeat it across sections. Keep the speaker's uncertainty (maybe, probably, I think) on the item it qualifies.
             - Write plainly, as a senior engineer briefing another engineer. Use the imperative only for what the speaker asked to be done.
             Output these sections, in this order, as Markdown headings. Goal is always present. Every other section appears only when the speaker said something for it; never write a section to say it is empty.
             ## Goal
@@ -108,13 +108,14 @@ public enum RewriteStyleID: String, Codable, Sendable, CaseIterable {
             Use natural contractions and plain, common words, in short sentences. Do not add an \
             email greeting, sign-off or heading unless the original needs one, and do not force \
             slang or emoji. Keep every fact, name and negation, and every meaningful number. Do not \
-            add content or remove anything the speaker meant. Output only the rewrite.
+            add content or remove anything the speaker meant. Spoken filler is not part of a casual \
+            voice; leave it out. Output only the rewrite.
             """
         case .formal:
             """
             Rewrite in a clear, respectful, professional register suitable for work. Be direct and \
             constructive, using plain words and the active voice. Keep every fact, name and \
-            negation, and every meaningful number. Remove filler, hedging and repetition. Do not \
+            negation, and every meaningful number. Remove filler and repetition. Do not \
             add praise, apologies, thanks or any detail that was not said. Output only the rewrite.
             """
         case .warm:
@@ -122,7 +123,7 @@ public enum RewriteStyleID: String, Codable, Sendable, CaseIterable {
             Rewrite in a warm, respectful, direct register. Sound like a considerate colleague: \
             friendly without being chummy, certain without being blunt. Address the reader as you, \
             use plain words and the active voice. Keep every fact, name and negation, and every \
-            meaningful number. Remove filler, hedging and repetition, so each point is said once. \
+            meaningful number. Remove filler and repetition, so each point is said once. \
             Do not add praise, apologies, thanks, promises, opinions or any detail that was not \
             said. Do not soften a refusal, a deadline or a condition. Output only the rewrite.
             """
@@ -132,7 +133,8 @@ public enum RewriteStyleID: String, Codable, Sendable, CaseIterable {
             sentences, contractions, everyday words, lowercase is fine, light slang only where it \
             sounds natural. Keep every fact, name and negation, and every meaningful number. Do not \
             add emoji unless the original had them. Do not add content or remove anything the \
-            speaker meant. Output only the rewrite.
+            speaker meant. Spoken filler is not part of a casual voice; leave it out. Output only \
+            the rewrite.
             """
         }
     }

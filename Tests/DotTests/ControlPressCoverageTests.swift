@@ -52,11 +52,48 @@ final class ControlPressCoverageTests: XCTestCase {
         text.components(separatedBy: needle).count - 1
     }
 
+    /// A view that applies the shared press once and is drawn by several
+    /// controls: each call site counts as one control on its surface, and the
+    /// component's own application is not counted again.
+    private struct Component {
+        let name: String
+        let path: String
+    }
+
+    private static let components = [
+        Component(name: "StylePillButton", path: "Sources/Dot/Settings/AssistantPage.swift"),
+    ]
+
+    func testEverySharedComponentTakesTheSharedPress() throws {
+        for component in Self.components {
+            let text = try text(of: component.path)
+            let body = try XCTUnwrap(
+                text.components(separatedBy: "struct \(component.name): View {").dropFirst().first,
+                "\(component.name) is not declared in \(component.path)"
+            )
+            let declaration = body.components(separatedBy: "\n}\n").first ?? ""
+            XCTAssertEqual(
+                occurrences(of: "buttonStyle(DotPressStyle())", in: declaration),
+                1,
+                "\(component.name) must apply the shared press exactly once"
+            )
+        }
+    }
+
+    private func sharedPressControls(in text: String, path: String) -> Int {
+        var count = occurrences(of: "buttonStyle(DotPressStyle())", in: text)
+        for component in Self.components where component.path == path {
+            count -= 1
+            count += occurrences(of: "\(component.name)(", in: text)
+        }
+        return count
+    }
+
     func testEveryMappedControlTakesTheSharedPress() throws {
         for surface in Self.surfaces {
             let text = try text(of: surface.path)
             XCTAssertGreaterThanOrEqual(
-                occurrences(of: "buttonStyle(DotPressStyle())", in: text),
+                sharedPressControls(in: text, path: surface.path),
                 surface.controls,
                 "\(surface.path) has fewer controls on the shared press than the migration mapped"
             )
