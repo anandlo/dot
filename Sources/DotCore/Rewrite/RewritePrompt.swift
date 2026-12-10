@@ -12,15 +12,17 @@ public enum RewritePrompt {
     ///
     /// The first paragraph turns speech into writing: fillers, stutters, false
     /// starts and withdrawn words go, and each point is said once after the
-    /// whole transcript has been read. A request the speaker breaks off and
-    /// asks again later is asked once, after its background, with the details
-    /// of both versions; requests that differ in what, who, when or condition
-    /// stay apart. A thing is named in full once and then referred to, unless
-    /// the reference would be unclear. A no that answers or refuses is named as
-    /// content, because it reads like the start of a correction. The second
-    /// paragraph keeps the rewrite honest: a misrecognition is repaired only
-    /// when the context leaves no doubt, one misheard term is spelled the same
-    /// way throughout, and nothing the speaker meant is lost or added.
+    /// whole transcript has been read. A request the speaker breaks off is
+    /// dropped rather than finished with later words. A request asked again is
+    /// asked once, after its background, with the details of both versions,
+    /// while requests that differ in what, who, when or condition stay apart. A
+    /// thing is named in full once and then referred to, unless the reference
+    /// would be unclear, and a style with sections puts each point in one
+    /// section. A no that answers or refuses is named as content, because it
+    /// reads like the start of a correction. The second paragraph keeps the
+    /// rewrite honest: a misrecognition is repaired only when the context leaves
+    /// no doubt, one misheard term is spelled the same way throughout, and
+    /// nothing the speaker meant is lost or added.
     public static let cleanupInstruction = """
     Read the whole transcript first and work out what the speaker means: each distinct fact, \
     question and request, and what each one refers to. Then write it the way they would have \
