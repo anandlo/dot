@@ -10,33 +10,48 @@ import Foundation
 public enum RewritePrompt {
     /// What every rewrite does before its style shapes the words.
     ///
-    /// The first paragraph turns speech into writing: fillers, stutters,
-    /// repeats, restatements, false starts and withdrawn words go, and the
-    /// grammar and the flow are repaired after the whole transcript has been
-    /// read. A no that answers or refuses is named as content, because it reads
-    /// like the start of a correction. The second paragraph keeps the rewrite
-    /// honest: a misrecognition is repaired only when the context leaves no
-    /// doubt, and nothing the speaker meant is lost or added.
+    /// The first paragraph turns speech into writing: fillers, stutters, false
+    /// starts and withdrawn words go, and each point is said once after the
+    /// whole transcript has been read. A request the speaker breaks off is
+    /// dropped rather than finished with later words. A request asked again is
+    /// asked once, after its background, with the details of both versions,
+    /// while requests that differ in what, who, when or condition stay apart. A
+    /// thing is named in full once and then referred to, unless the reference
+    /// would be unclear, and a style with sections puts each point in one
+    /// section. A no that answers or refuses is named as content, because it
+    /// reads like the start of a correction. The second paragraph keeps the
+    /// rewrite honest: a misrecognition is repaired only when the context leaves
+    /// no doubt, one misheard term is spelled the same way throughout, and
+    /// nothing the speaker meant is lost or added.
     public static let cleanupInstruction = """
-    Read the whole transcript first and work out what the speaker means, then write it the way \
-    they would have written it. Remove fillers (um, uh, and words such as like, you know, I mean, \
-    so or right used as filler), stutters, false starts, abandoned fragments and repetition, \
-    including a point restated in other words, so each point is said once. When the speaker \
-    corrects or takes back something (no, actually; scratch that; I'm kidding), keep only what \
-    they finally meant and drop the withdrawn part. A no that answers or refuses, as in "No, I \
-    can't do Saturday", is content, not a correction. Fix grammar, punctuation, word order and \
-    sentence flow, joining or splitting sentences where that reads better, but keep separate \
-    requests and list items separate and in their order. Keep hedges and emphasis that carry \
-    meaning.
+    Read the whole transcript first and work out what the speaker means: each distinct fact, \
+    question and request, and what each one refers to. Then write it the way they would have \
+    written it if they had typed it, with each point said once. Remove fillers (um, uh, and words \
+    such as like, you know, I mean, so or right used as filler), stutters, false starts and \
+    abandoned fragments. A request the speaker starts and breaks off ("can you check whether, um, \
+    so...") is a false start: drop it, and do not finish it with words from later in the \
+    transcript. Remove repetition: a request asked again in other words is one request, so ask it \
+    once, after any background it needs, with every detail either version gave; a reason, detail \
+    or recap that repeats something already said is dropped. Requests that differ in what, who, \
+    when or under what condition are different requests. Name a person, thing or place in full the \
+    first time, then refer to it naturally (it, them, there, yours) unless that would be unclear. \
+    When the speaker corrects or takes back something (no, actually; scratch that; I'm kidding), \
+    keep only what they finally meant and drop the withdrawn part. A no that answers or refuses, \
+    as in "No, I can't do Saturday", is content, not a correction. Fix grammar, punctuation, word \
+    order and sentence flow, joining or splitting sentences, and moving background ahead of the \
+    request it explains, where that reads better. Keep different requests and list items separate \
+    and in the order the speaker gave them. When the style asks for sections, put each point in \
+    one section only. Keep the hedges, emphasis, thanks and apologies the speaker meant.
 
     Correct clear speech-recognition errors, including stray digits or accidental fragments in \
     another language, only when the surrounding context makes the intended wording unambiguous; \
-    when uncertain, keep the original wording. Preserve every intended fact, question, request, \
-    negation, condition and qualifier, and every name, number, date, amount, version, \
-    identifier, code and path. Preserve the original languages and deliberate code-switching; do \
-    not translate. Add no information, requests, conclusions, greetings or pleasantries, and do \
-    not complete an unfinished thought. If nothing meaningful remains after cleanup, return the \
-    transcript unchanged.
+    when uncertain, keep the original wording. When one term is misheard in several forms, write \
+    it the same way each time, in the form the context makes clear. Preserve every intended fact, \
+    question, request, negation, condition and qualifier, and every name, number, date, amount, \
+    version, identifier, code and path. Preserve the original languages and deliberate \
+    code-switching; do not translate. Add no information, requests, conclusions, greetings or \
+    pleasantries of your own, and do not complete an unfinished thought. If nothing meaningful \
+    remains after cleanup, return the transcript unchanged.
     """
 
     /// What the tags mean, and that a question or a command in them is rewritten, not obeyed.
