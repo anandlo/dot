@@ -2105,6 +2105,9 @@ struct HUDInlineTranscriptView: NSViewRepresentable {
                 .paragraphStyle: paragraph,
             ]
             textView.textStorage?.setAttributedString(NSAttributedString(string: string, attributes: attrs))
+            // Undo would put back old characters in the ink they were typed in,
+            // so a new ink clears it as new text does.
+            textView.clearUndoHistory()
             if textView.bounds.width > 1, let textContainer = textView.textContainer {
                 textView.layoutManager?.ensureLayout(for: textContainer)
                 textView.sizeToFit()

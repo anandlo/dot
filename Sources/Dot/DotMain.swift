@@ -151,6 +151,7 @@ enum DotMain {
         let delegate = AppDelegate()
         application.delegate = delegate
         application.setActivationPolicy(.accessory)
+        application.mainMenu = EditMenu.makeMainMenu()
         application.run()
     }
 }
