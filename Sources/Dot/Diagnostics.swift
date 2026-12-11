@@ -109,6 +109,9 @@ final class MainThreadHeartbeat {
         if shouldRun {
             guard timer == nil else { return }
             last = CACurrentMediaTime()
+            // The timer starts with each take, where a stall matters most, so
+            // the first stall needs a reading to measure from.
+            lastExecution = ExecutionSample.read()
             let source = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
             let nanos = max(1_000_000, Int((interval * 1_000_000_000).rounded()))
             source.schedule(
@@ -164,9 +167,19 @@ final class MainThreadHeartbeat {
         let now = CACurrentMediaTime()
         let milliseconds = (now - last) * 1000
         last = now
+        let execution = ExecutionSample.read()
+        defer { lastExecution = execution }
         guard !isSleeping, milliseconds > threshold else { return }
-        Log.shared.warn("thread.stall", ["ms": .double(milliseconds)])
+        var fields: [String: LogValue] = ["ms": .double(milliseconds)]
+        if let start = lastExecution, let execution {
+            fields.merge(ExecutionDelta(from: start, to: execution).fields) { $1 }
+        }
+        Log.shared.warn("thread.stall", fields)
     }
+
+    /// The reading taken at the previous tick, so a stall carries what the main
+    /// thread and the process did while it lasted.
+    private var lastExecution: ExecutionSample?
 }
 
 /// How long a press waited before this app was told about it.
@@ -226,6 +239,13 @@ final class InputLatency {
 /// HUD is rendering. Each late callback writes one `frame.drop` line with the
 /// frames missed and the animation sources that were active. A frame the
 /// render server drops after the main thread delivered it on time is not seen.
+///
+/// The line also says what filled the gap: the main thread's CPU time over it,
+/// the process's page faults, page-ins and wait for a core (see
+/// ``ExecutionSample``), and which changes of the island landed in it, so a
+/// drop Dot caused can be told from one the machine caused. A long block can
+/// also write a `thread.stall`, measured between heartbeat ticks instead of
+/// frames: the two lines describe overlapping time and are not to be added.
 @MainActor
 final class FrameDropMonitor: NSObject {
     static let shared = FrameDropMonitor()
@@ -267,6 +287,9 @@ final class FrameDropMonitor: NSObject {
     /// display's clock decides what counts as a missed frame.
     var hudScreen: @MainActor () -> NSScreen? = { nil }
     private var lastTimestamp: CFTimeInterval?
+    private var lastExecution: ExecutionSample?
+    /// The changes of the island since the previous callback.
+    private var gapEvents: Set<String> = []
     private var isStarted = false
     private var isAppActive = false
     private var isHUDActive = false
@@ -285,6 +308,12 @@ final class FrameDropMonitor: NSObject {
     func end(_ source: String) {
         guard let count = sources[source] else { return }
         sources[source] = count > 1 ? count - 1 : nil
+    }
+
+    /// Notes a change that lands between two frames, for the `events` field of
+    /// a drop: new live text, a new card size, a new mode, a placement.
+    func mark(_ event: String) {
+        gapEvents.insert(event)
     }
 
     var sourceLabel: String {
@@ -330,9 +359,23 @@ final class FrameDropMonitor: NSObject {
     }
 
     /// Counts a hitch and writes its line, within the per-minute budget.
-    func record(_ hitch: Hitch, at now: CFTimeInterval) {
+    ///
+    /// - Parameters:
+    ///   - now: the frame's timestamp, on the media clock.
+    ///   - execution: what the main thread and the process did over the gap.
+    ///   - events: the changes of the island that landed in the gap.
+    func record(
+        _ hitch: Hitch,
+        at now: CFTimeInterval,
+        execution: ExecutionDelta? = nil,
+        events: Set<String> = []
+    ) {
         totalHitches += 1
         totalDroppedFrames += hitch.dropped
+        #if DEBUG
+        if debugHitches.count >= 512 { debugHitches.removeFirst() }
+        debugHitches.append(DebugHitch(gapMS: hitch.gapMS, execution: execution, events: events))
+        #endif
         if now - budgetWindowStart >= 60 {
             if suppressedHitches > 0 {
                 Log.shared.warn("frame.drop.suppressed", [
@@ -351,7 +394,7 @@ final class FrameDropMonitor: NSObject {
             return
         }
         linesInWindow += 1
-        Log.shared.warn("frame.drop", [
+        var fields: [String: LogValue] = [
             "dropped": .int(hitch.dropped),
             "gap_ms": .double((hitch.gapMS * 10).rounded() / 10),
             "frame_ms": .double((hitch.frameMS * 10).rounded() / 10),
@@ -359,7 +402,14 @@ final class FrameDropMonitor: NSObject {
             "sources": .string(sourceLabel),
             "window": .string(Self.windowLabel(NSApplication.shared.keyWindow)),
             "clock": .string(linkFollowsHUD ? "hud-display" : "key-display"),
-        ])
+        ]
+        if let execution {
+            fields.merge(execution.fields) { $1 }
+        }
+        if !events.isEmpty {
+            fields["events"] = .string(events.sorted().joined(separator: ","))
+        }
+        Log.shared.warn("frame.drop", fields)
     }
 
     private static func windowLabel(_ window: NSWindow?) -> String {
@@ -387,6 +437,8 @@ final class FrameDropMonitor: NSObject {
         link?.invalidate()
         link = nil
         lastTimestamp = nil
+        lastExecution = nil
+        gapEvents.removeAll()
     }
 
     private func reconcile() {
@@ -411,22 +463,42 @@ final class FrameDropMonitor: NSObject {
         debugCallbacks += 1
         #endif
         let timestamp = link.timestamp
-        defer { lastTimestamp = timestamp }
+        let execution = ExecutionSample.read()
+        let events = gapEvents
+        gapEvents = []
+        defer {
+            lastTimestamp = timestamp
+            lastExecution = execution
+        }
         guard let previous = lastTimestamp,
               let hitch = Self.hitch(previous: previous, current: timestamp, frameDuration: link.duration)
         else { return }
-        record(hitch, at: timestamp)
+        let delta = lastExecution.flatMap { start in
+            execution.map { ExecutionDelta(from: start, to: $0) }
+        }
+        record(hitch, at: timestamp, execution: delta, events: events)
     }
 
     #if DEBUG
+    struct DebugHitch {
+        let gapMS: Double
+        let execution: ExecutionDelta?
+        let events: Set<String>
+    }
+
     private(set) var debugCallbacks = 0
+    /// Every hitch counted since the last reset, with what filled its gap.
+    private(set) var debugHitches: [DebugHitch] = []
     var debugIsLinked: Bool { link != nil }
     var debugLinesInWindow: Int { linesInWindow }
     var debugSuppressedHitches: Int { suppressedHitches }
+    var debugPendingEvents: Set<String> { gapEvents }
 
     func debugReset() {
         stop()
         sources.removeAll()
+        gapEvents.removeAll()
+        debugHitches.removeAll()
         totalDroppedFrames = 0
         totalHitches = 0
         debugCallbacks = 0

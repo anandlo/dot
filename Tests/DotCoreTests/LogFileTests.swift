@@ -80,6 +80,28 @@ final class LogFileTests: XCTestCase {
         XCTAssertTrue(lines[1].contains("the microphone is busy"))
     }
 
+    /// A dropped frame lasts tens of milliseconds, so the lines around it are
+    /// only in order if the stamp is finer than the second.
+    func testEveryLineIsStampedToTheMillisecond() throws {
+        let log = Log()
+        XCTAssertTrue(log.openFile(at: url))
+        let before = Date()
+        log.info("recording.started")
+        log.flush()
+
+        let line = try XCTUnwrap(
+            try String(contentsOf: url, encoding: .utf8).split(separator: "\n").first.map(String.init)
+        )
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        let stamp = try XCTUnwrap(object["ts"] as? String)
+        XCTAssertNotNil(
+            stamp.range(of: #"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$"#, options: .regularExpression),
+            "the stamp \(stamp) is not an ISO 8601 time to the millisecond"
+        )
+        let written = try Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(stamp)
+        XCTAssertEqual(written.timeIntervalSince(before), 0, accuracy: 5, "the stamp is not the time of writing")
+    }
+
     func testARegisteredSecretIsWrittenAsStars() throws {
         let log = Log()
         XCTAssertTrue(log.openFile(at: url))
