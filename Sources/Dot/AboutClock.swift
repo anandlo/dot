@@ -229,9 +229,33 @@ final class AboutMotionStore {
     private(set) var update: AboutUpdateTimeline = .idle
     private(set) var focus: AboutFocusTarget?
     private(set) var ripples: [AboutRippleAnchor] = []
+    /// The corner disc while it keeps the pointer company or returns home.
+    /// It is dropped once the return has parked the disc in its corner.
+    private(set) var companion: AboutCompanionTimeline? {
+        didSet {
+            let away = companion != nil
+            if companionAway != away { companionAway = away }
+        }
+    }
+    /// Whether the disc is out of its corner or on its way back. It changes
+    /// only when the disc leaves and when it parks, so a view that needs to
+    /// know whether the disc is parked is not invalidated by every move.
+    private(set) var companionAway = false
     /// Whether the person asked for stillness. Writing it settles the entrance
     /// and drops the pointer.
     private(set) var reduceMotion = false
+    /// Whether the person asked the system for more contrast. The disc then
+    /// stays in its corner, as it does with Reduce Motion.
+    private(set) var increaseContrast = false
+    /// The plate's size, reported by the tracking view with each event. The
+    /// disc's corner is measured from it; a resize while the disc is out
+    /// moves its home, and a returning disc retargets to the new corner.
+    @ObservationIgnored var plateSize = AboutMotion.Plate.referenceSize {
+        didSet {
+            if plateSize != oldValue { rehomeCompanion() }
+        }
+    }
+    @ObservationIgnored private var companionToken: AboutWakeToken?
     /// Whether the pause loop has found every effect still.
     private(set) var paused = true
     /// Bumped on every event. The matrix leaf observes it so a move, a result
@@ -253,6 +277,14 @@ final class AboutMotionStore {
     @ObservationIgnored private var attached = false
     @ObservationIgnored private var entranceFinished = false
     @ObservationIgnored private var entranceToken: AboutWakeToken?
+    /// The last frame reading, shared by every leaf drawn in the same frame.
+    @ObservationIgnored private var frameReading: Double?
+    /// Each About row's icon, in row order. Every icon is observed only by
+    /// its own leaf.
+    @ObservationIgnored let iconStates: [AboutIconState] = AboutRowIcon.allCases.map { _ in AboutIconState() }
+    @ObservationIgnored private var scrollObserver: UUID?
+    /// The scheduler the icons' dwell and end wait on.
+    var iconScheduler: AboutWakeScheduling { scheduler }
 
     init(
         now: @escaping @MainActor @Sendable () -> Double,
@@ -265,6 +297,29 @@ final class AboutMotionStore {
     /// The frame input at `time`, built from the one set of anchors.
     func input(at time: Double) -> AboutMotionInput {
         clock.input(at: time)
+    }
+
+    /// How close two readings must be to belong to the same frame, in ms.
+    ///
+    /// Half a 120 Hz frame: every leaf a frame redraws is evaluated within
+    /// microseconds of the first, and two frames are at least 8.3 ms apart.
+    static let frameWindow: Double = 4
+
+    /// One reading of the monotonic clock per frame.
+    ///
+    /// Every drawing leaf that ticks asks here: the matrix, the disc, the
+    /// ripples, the checking rim and the row icons. The first leaf drawn in
+    /// a frame takes the reading and the others are handed the same value, so
+    /// the disc and the hole the matrix cuts for it can never be drawn at two
+    /// different instants. The clock itself is always read, so a hosted
+    /// test's observable clock still subscribes the leaf that asks.
+    func frameNow() -> Double {
+        let reading = now()
+        if let frameReading, abs(reading - frameReading) < Self.frameWindow {
+            return frameReading
+        }
+        frameReading = reading
+        return reading
     }
 
     /// The entrance-only frame at `time`.
@@ -309,7 +364,8 @@ final class AboutMotionStore {
             update: update,
             focus: focus,
             ripples: ripples,
-            reduceMotion: reduceMotion
+            reduceMotion: reduceMotion,
+            companion: companion
         )
     }
 
@@ -330,6 +386,10 @@ final class AboutMotionStore {
             return
         }
         attached = true
+        scrollObserver = DotScrollInteraction.addObserver { [weak self] scrolling in
+            guard scrolling else { return }
+            MainActor.assumeIsolated { self?.leaveAllIcons() }
+        }
         startLoop()
         beginEntranceIfNeeded()
         syncLoop()
@@ -339,6 +399,11 @@ final class AboutMotionStore {
     func detach() {
         guard attached else { return }
         attached = false
+        if let scrollObserver {
+            DotScrollInteraction.removeObserver(scrollObserver)
+            self.scrollObserver = nil
+        }
+        stopAllIcons()
         loop?.cancel()
         loop = nil
         cancelEntranceToken()
@@ -346,6 +411,7 @@ final class AboutMotionStore {
         entranceRunning = false
         entranceFinished = true
         pointer = nil
+        companion = nil
         ripples.removeAll()
         bump()
         onEntranceChanged?(nil, false)
@@ -424,12 +490,27 @@ final class AboutMotionStore {
         reduceMotion = value
         if value {
             pointer = nil
+            companion = nil
             ripples.removeAll()
             settleEntrance()
+            stopAllIcons()
         }
         bump()
         syncLoop()
     }
+
+    /// Increase Contrast keeps the disc in its corner: a disc away from home
+    /// is parked at once, and later moves leave it there.
+    func setIncreaseContrast(_ value: Bool) {
+        guard increaseContrast != value else { return }
+        increaseContrast = value
+        if value { companion = nil }
+        bump()
+        syncLoop()
+    }
+
+    /// Whether the disc may leave its corner.
+    var companionAllowed: Bool { !reduceMotion && !increaseContrast }
 
     func setFocus(_ target: AboutFocusTarget?) {
         guard focus != target else { return }
@@ -453,14 +534,93 @@ final class AboutMotionStore {
         } else {
             pointer = AboutPointerTimeline(point: point, at: time)
         }
+        moveCompanion(to: point, at: time)
         bump()
         syncLoop()
     }
 
     func exitPointer(at time: Double) {
-        guard var current = pointer, current.amplitudeTo > 0 else { return }
+        let homeward = sendCompanionHome(at: time)
+        guard var current = pointer, current.amplitudeTo > 0 else {
+            if homeward {
+                bump()
+                syncLoop()
+            }
+            return
+        }
         current.exit(at: time)
         pointer = current
+        bump()
+        syncLoop()
+    }
+
+    /// The disc's corner centre on the plate the tracking view last reported.
+    var companionHome: CGPoint {
+        AboutMotion.Plate.discCentre(plateSize: plateSize)
+    }
+
+    /// Departs from the corner, or retargets from the presented state.
+    private func moveCompanion(to point: CGPoint, at time: Double) {
+        guard companionAllowed else { return }
+        if var current = companion {
+            current.home = companionHome
+            current.follow(point, at: time)
+            companion = current
+        } else {
+            companion = AboutCompanionTimeline(home: companionHome, toward: point, at: time)
+        }
+        scheduleCompanionPark()
+    }
+
+    /// Starts the return home. Answers whether anything changed.
+    private func sendCompanionHome(at time: Double) -> Bool {
+        guard var current = companion, current.phase != .returning else { return false }
+        current.home = companionHome
+        current.returnHome(at: time)
+        companion = current
+        scheduleCompanionPark()
+        return true
+    }
+
+    /// Moves a disc that is out to the current corner. A returning disc
+    /// retargets from its presented position and velocity, so it bends
+    /// toward the new corner instead of jumping there once parked.
+    private func rehomeCompanion() {
+        guard var current = companion else { return }
+        let home = companionHome
+        guard current.home != home else { return }
+        current.home = home
+        if current.phase == .returning {
+            current.returnHome(at: now())
+        }
+        companion = current
+        scheduleCompanionPark()
+        bump()
+        syncLoop()
+    }
+
+    /// Wakes at the return's deadline to drop the parked disc, so the
+    /// companion leaf leaves the tree and nothing ticks for it.
+    private func scheduleCompanionPark() {
+        if let companionToken {
+            scheduler.cancel(companionToken)
+            self.companionToken = nil
+        }
+        guard let current = companion, current.phase == .returning else { return }
+        let delay = max(0, current.settleDeadline() - now())
+        companionToken = scheduler.wake(afterMilliseconds: delay) { [weak self] in
+            self?.parkCompanion()
+        }
+    }
+
+    private func parkCompanion() {
+        companionToken = nil
+        guard let current = companion, current.phase == .returning else { return }
+        guard current.isParked(at: now()) else {
+            scheduleCompanionPark()
+            return
+        }
+        companion = nil
         bump()
         syncLoop()
     }
@@ -483,7 +643,8 @@ final class AboutMotionStore {
         syncLoop()
     }
 
-    /// Launches a damped concentric acoustic ripple from `point` at `time`.
+    /// Launches a click ripple from `point` at `time`. The oldest of more
+    /// than ``AboutMotion/Matrix/maxRipples`` live ripples is dropped.
     func emitRipple(at point: CGPoint, at time: Double) {
         guard !reduceMotion else { return }
         ripples.removeAll { time - $0.startedAt >= AboutMotion.Matrix.rippleDuration || time < $0.startedAt }
