@@ -384,7 +384,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let resources = Bundle.main.resourceURL {
             DotType.registerFonts(at: resources.appendingPathComponent("Fonts"))
         }
-        Log.shared.openFile()
+        Log.shared.openFile(at: Self.launchLogURL())
         // The device list is enumerated once, on the catalog's own queue, so the
         // launch card, the menu and the press only ever read the answer.
         MicrophoneCatalog.warm()
@@ -2616,6 +2616,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     #if DEBUG
+    /// Whether this delegate holds the global shortcuts or a mouse-button tap.
+    var debugHoldsGlobalInput: (shortcuts: Bool, mouse: Bool) {
+        (hotkeys != nil, mouseTrigger.debugIsListening)
+    }
+
     /// Runs the failed-take recovery path for a test.
     ///
     /// The recovery is private because no production caller may start it; the
@@ -3773,10 +3778,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func applyMouseTrigger() {
         // A tap that cannot be built yet (no Accessibility) retries on its own.
         appliedMouseButton = config.mouseTriggerButton
+        guard Self.claimsGlobalInput() else { return }
         mouseTrigger.start(button: config.mouseTriggerButton)
     }
 
+    /// The file a launch logs to.
+    ///
+    /// A test process that drives the launch gets a file of its own. It shares
+    /// the Mac with the person running it, and lines it wrote into their log
+    /// would read as their own app's frames, takes and stalls.
+    static func launchLogURL(underTest: Bool = SingleInstance.runsUnderXCTest()) -> URL {
+        guard underTest else { return Log.defaultURL() }
+        return FileManager.default.temporaryDirectory
+            .appendingPathComponent("DotTests-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+            .appendingPathComponent(Log.fileName)
+    }
+
+    /// Whether this process may claim the global shortcuts and the mouse
+    /// button that records.
+    ///
+    /// A test process must not: a shortcut or button it claimed would answer
+    /// the person's own press with a test's recorder.
+    static func claimsGlobalInput(underTest: Bool = SingleInstance.runsUnderXCTest()) -> Bool {
+        !underTest
+    }
+
     private func registerHotkeys() {
+        guard Self.claimsGlobalInput() else { return }
         hotkeys?.uninstall()
         let manager = GlobalHotkeyManager { [weak self] identifier in
             Task { @MainActor in

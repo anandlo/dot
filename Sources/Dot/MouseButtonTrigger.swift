@@ -122,6 +122,11 @@ final class MouseButtonTrigger {
         isPressActive = false
     }
 
+    #if DEBUG
+    /// Whether the trigger holds a tap or is waiting for the grant to build one.
+    var debugIsListening: Bool { context != nil || permissionObserver != nil }
+    #endif
+
     private func stopWaitingForPermission() {
         if let permissionObserver {
             DistributedNotificationCenter.default().removeObserver(permissionObserver)
