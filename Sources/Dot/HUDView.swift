@@ -2096,9 +2096,6 @@ struct HUDInlineTranscriptView: NSViewRepresentable {
         }
 
         func applyAttributedText(_ string: String, to textView: NSTextView) {
-            // A change of ink alone keeps every character where it was, so the
-            // typing stays undoable; new characters make it point at other words.
-            let replacesText = textView.string != string
             appliedUsesSystemInk = parent.usesSystemInk
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineSpacing = HUDTheme.transcriptLineSpacing
@@ -2108,9 +2105,9 @@ struct HUDInlineTranscriptView: NSViewRepresentable {
                 .paragraphStyle: paragraph,
             ]
             textView.textStorage?.setAttributedString(NSAttributedString(string: string, attributes: attrs))
-            if replacesText {
-                textView.clearUndoHistory()
-            }
+            // Undo would put back old characters in the ink they were typed in,
+            // so a new ink clears it as new text does.
+            textView.clearUndoHistory()
             if textView.bounds.width > 1, let textContainer = textView.textContainer {
                 textView.layoutManager?.ensureLayout(for: textContainer)
                 textView.sizeToFit()

@@ -154,6 +154,11 @@ final class EditMenuTests: XCTestCase {
         XCTAssertEqual(saved.text, "Original prompt", "the undone prompt was not saved")
 
         type(" again", into: textView)
+        let length = (textView.string as NSString).length
+        textView.setSelectedRange(NSRange(location: length - 3, length: 3))
+        textView.delete(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(saved.text, "Original prompt ag")
         let reset = "A much longer prompt that was reset from outside"
         saved.text = reset
         host.rootView = editor()
@@ -161,13 +166,56 @@ final class EditMenuTests: XCTestCase {
         XCTAssertEqual(textView.string, reset)
 
         NSApp.sendEvent(try commandKey("z", in: panel))
-        XCTAssertEqual(textView.string, reset, "Command-Z replayed earlier typing into the replaced prompt")
+        XCTAssertEqual(textView.string, reset, "Command-Z replayed earlier edits into the replaced prompt")
         XCTAssertEqual(saved.text, reset)
     }
 
-    /// Command-Z undoes typing in the island's editor, also after the ink alone
-    /// changes, and once another text replaces it, such as another version, it
-    /// never undoes into that text.
+    /// A prompt editor that takes another's place, as choosing another style
+    /// does, never undoes the typing made in the editor it replaced.
+    ///
+    /// That typing is registered with the window, and undoing it would write
+    /// the older text back into the first style's prompt.
+    func testCommandZInANewPromptEditorNeverUndoesTheEditorItReplaced() throws {
+        FontFixture.register()
+        let first = TextBox("The first style's prompt")
+        let second = TextBox("The second style's prompt")
+        let size = CGSize(width: 420, height: 160)
+        func editor(_ saved: TextBox, id: Int) -> AnyView {
+            AnyView(DotTextEditor(
+                text: Binding(get: { saved.text }, set: { saved.text = $0 }),
+                height: size.height,
+                accessibilityLabel: "Prompt"
+            ).id(id))
+        }
+        let host = NSHostingView(rootView: editor(first, id: 1))
+        host.frame = NSRect(origin: .zero, size: size)
+        let panel = keyPanel(size: size)
+        panel.contentView = host
+        settle(host)
+        let firstView = try XCTUnwrap(DotTextEditor.scrollView(in: host)?.documentView as? NSTextView)
+        XCTAssertTrue(panel.makeFirstResponder(firstView))
+        NSApp.mainMenu = EditMenu.makeMainMenu()
+        type(" edited", into: firstView)
+        XCTAssertEqual(first.text, "The first style's prompt edited")
+
+        host.rootView = editor(second, id: 2)
+        settle(host)
+        let secondView = try XCTUnwrap(DotTextEditor.scrollView(in: host)?.documentView as? NSTextView)
+        XCTAssertFalse(secondView === firstView, "the editor was kept, so the test proves nothing")
+        XCTAssertTrue(panel.makeFirstResponder(secondView))
+        XCTAssertEqual(panel.undoManager?.canUndo, false, "the replaced editor left its typing to undo")
+        NSApp.sendEvent(try commandKey("z", in: panel))
+
+        XCTAssertEqual(first.text, "The first style's prompt edited", "Command-Z undid typing in the replaced editor")
+        XCTAssertEqual(second.text, "The second style's prompt")
+        XCTAssertEqual(secondView.string, "The second style's prompt")
+    }
+
+    /// Command-Z undoes typing in the island's editor, and once Dot redraws the
+    /// text in a new ink or replaces it, as another version does, it never
+    /// undoes into what is shown.
+    ///
+    /// Undo after a new ink would put back old characters in the old ink.
     func testCommandZInTheIslandEditorNeverUndoesIntoReplacedText() throws {
         FontFixture.register()
         let shown = TextBox("The first version.")
@@ -198,12 +246,16 @@ final class EditMenuTests: XCTestCase {
 
         type(" Edited.", into: textView)
         XCTAssertEqual(shown.text, "The first version. Edited.")
+        NSApp.sendEvent(try commandKey("z", in: panel))
+        XCTAssertEqual(textView.string, "The first version.", "Command-Z did not undo the typing")
+
+        type(" Edited.", into: textView)
         host.rootView = island(systemInk: true)
         settle(host)
         NSApp.sendEvent(try commandKey("z", in: panel))
-        XCTAssertEqual(textView.string, "The first version.", "Command-Z did not undo the typing after the ink changed")
+        XCTAssertEqual(textView.string, "The first version. Edited.", "Command-Z undid typing made in the old ink")
 
-        type(" Edited.", into: textView)
+        type(" Again.", into: textView)
         let next = "A second version that is longer than the first."
         shown.text = next
         host.rootView = island()

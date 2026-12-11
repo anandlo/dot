@@ -1062,6 +1062,17 @@ final class DotTextEditorScrollView: NSScrollView {
     /// which it did, and the tests read that beside the page's own offset.
     private(set) var keptTheLastWheel = false
 
+    /// The typing the field could undo is registered with its window and stays
+    /// there after the field is gone, so it is dropped as the field leaves:
+    /// a later Command-Z in the window would otherwise act on a field no one
+    /// can see.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow !== window {
+            (documentView as? NSTextView)?.clearUndoHistory()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
     /// The layer the mask hangs on is built when the field reaches a window, so
     /// the fades are read again there as well as in `tile()`.
     override func viewDidMoveToWindow() {
