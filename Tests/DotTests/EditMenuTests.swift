@@ -121,6 +121,114 @@ final class EditMenuTests: XCTestCase {
         XCTAssertEqual(copied.texts, [entries[2]], "Command-C did not copy the selected transcript")
     }
 
+    /// Command-Z undoes typing in the prompt editor, and once the prompt is
+    /// replaced from outside, as Reset does, it never undoes into the new text.
+    ///
+    /// Undo replays each edit at the range it was typed at. Replayed against a
+    /// replaced prompt it would cut the new words apart, and the editor would
+    /// save the result as the prompt.
+    func testCommandZInThePromptEditorNeverUndoesIntoReplacedText() throws {
+        FontFixture.register()
+        let saved = TextBox("Original prompt")
+        let size = CGSize(width: 420, height: 160)
+        func editor() -> AnyView {
+            AnyView(DotTextEditor(
+                text: Binding(get: { saved.text }, set: { saved.text = $0 }),
+                height: size.height,
+                accessibilityLabel: "Prompt"
+            ))
+        }
+        let host = NSHostingView(rootView: editor())
+        host.frame = NSRect(origin: .zero, size: size)
+        let panel = keyPanel(size: size)
+        panel.contentView = host
+        settle(host)
+        let textView = try XCTUnwrap(DotTextEditor.scrollView(in: host)?.documentView as? NSTextView)
+        XCTAssertTrue(panel.makeFirstResponder(textView))
+        NSApp.mainMenu = EditMenu.makeMainMenu()
+
+        type(" edited", into: textView)
+        XCTAssertEqual(saved.text, "Original prompt edited")
+        NSApp.sendEvent(try commandKey("z", in: panel))
+        XCTAssertEqual(textView.string, "Original prompt", "Command-Z did not undo the typing")
+        XCTAssertEqual(saved.text, "Original prompt", "the undone prompt was not saved")
+
+        type(" again", into: textView)
+        let reset = "A much longer prompt that was reset from outside"
+        saved.text = reset
+        host.rootView = editor()
+        settle(host)
+        XCTAssertEqual(textView.string, reset)
+
+        NSApp.sendEvent(try commandKey("z", in: panel))
+        XCTAssertEqual(textView.string, reset, "Command-Z replayed earlier typing into the replaced prompt")
+        XCTAssertEqual(saved.text, reset)
+    }
+
+    /// Command-Z undoes typing in the island's editor, also after the ink alone
+    /// changes, and once another text replaces it, such as another version, it
+    /// never undoes into that text.
+    func testCommandZInTheIslandEditorNeverUndoesIntoReplacedText() throws {
+        FontFixture.register()
+        let shown = TextBox("The first version.")
+        let size = CGSize(width: 400, height: 120)
+        func island(systemInk: Bool = true) -> AnyView {
+            AnyView(HUDInlineTranscriptView(
+                target: .version(take: 1, id: 1),
+                text: shown.text,
+                isEditing: true,
+                usesSystemInk: systemInk,
+                onBeginEditing: { _ in true },
+                canEdit: { _ in true },
+                onEndEditing: { _ in },
+                onUpdateText: { _, text in shown.text = text }
+            ).frame(width: size.width, height: size.height))
+        }
+        let host = NSHostingView(rootView: island(systemInk: false))
+        host.frame = NSRect(origin: .zero, size: size)
+        let panel = keyPanel(size: size)
+        panel.contentView = host
+        settle(host)
+        let textView = try XCTUnwrap(
+            allViews(in: host).first { $0 is HUDTranscriptNSTextView } as? HUDTranscriptNSTextView,
+            "the island has no text view"
+        )
+        XCTAssertTrue(panel.makeFirstResponder(textView))
+        NSApp.mainMenu = EditMenu.makeMainMenu()
+
+        type(" Edited.", into: textView)
+        XCTAssertEqual(shown.text, "The first version. Edited.")
+        host.rootView = island(systemInk: true)
+        settle(host)
+        NSApp.sendEvent(try commandKey("z", in: panel))
+        XCTAssertEqual(textView.string, "The first version.", "Command-Z did not undo the typing after the ink changed")
+
+        type(" Edited.", into: textView)
+        let next = "A second version that is longer than the first."
+        shown.text = next
+        host.rootView = island()
+        settle(host)
+        XCTAssertEqual(textView.string, next)
+
+        NSApp.sendEvent(try commandKey("z", in: panel))
+        XCTAssertEqual(textView.string, next, "Command-Z replayed earlier typing into the replaced text")
+    }
+
+    /// Types at the end of the text the way a key press inserts it, then lets
+    /// the run loop close the undo group, as it does after each event.
+    private func type(_ text: String, into textView: NSTextView) {
+        textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
+        textView.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    }
+
+    private func settle(_ host: NSView) {
+        for _ in 0 ..< 3 {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+    }
+
     /// An off-screen panel that has the keyboard, the way a Settings window has it.
     private func keyPanel(size: CGSize, editor: RecordingFieldEditor? = nil) -> KeyPanel {
         let panel = KeyPanel(size: size, editor: editor)
@@ -167,6 +275,15 @@ final class EditMenuTests: XCTestCase {
 /// The transcripts History handed to its copy action.
 private final class CopyLog {
     var texts: [String] = []
+}
+
+/// The text a binding or a card holds outside the view that edits it.
+private final class TextBox {
+    var text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
 }
 
 /// A field editor that counts pastes instead of reading the pasteboard.

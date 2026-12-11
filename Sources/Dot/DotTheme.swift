@@ -1230,6 +1230,7 @@ private struct DotTextEditorRepresentable: NSViewRepresentable {
         if textView.string != text {
             let selection = textView.selectedRange()
             textView.string = text
+            textView.clearUndoHistory()
             let end = (text as NSString).length
             textView.setSelectedRange(
                 NSRange(location: min(selection.location, end), length: 0)
