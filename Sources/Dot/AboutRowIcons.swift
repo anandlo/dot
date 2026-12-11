@@ -21,6 +21,22 @@ enum AboutRowIcon: String, CaseIterable, Sendable {
 
     var symbol: String { rawValue }
 
+    /// The box the parts are drawn in: the symbol's layout box at 16 points
+    /// medium and 2x on macOS 27, the glyphs the parts are fitted to. The
+    /// leaf takes this fixed size rather than the symbol's, so a system that
+    /// draws the symbol in another box cannot move the parts within the row.
+    var layoutSize: CGSize {
+        switch self {
+        case .globe: CGSize(width: 19.5, height: 19.5)
+        case .code: CGSize(width: 26.5, height: 18.5)
+        case .issue: CGSize(width: 21.5, height: 19.5)
+        case .support: CGSize(width: 24.5, height: 18.5)
+        case .licence: CGSize(width: 17.5, height: 20)
+        case .welcome: CGSize(width: 18, height: 21)
+        case .log: CGSize(width: 17.5, height: 22.5)
+        }
+    }
+
     /// One drawing step. `clear` erases what is under it, for a part that
     /// sits in front of another with a gap around it.
     enum Ink {
@@ -706,8 +722,9 @@ extension AboutMotionStore {
 ///
 /// The parts are drawn at rest too, on every system, so nothing is swapped
 /// when a play starts or ends: the symbols draw differently from one macOS to
-/// the next, and the parts are fitted to one of them. The hidden symbol only
-/// sizes the slot. The leaf observes only its own icon's `drawingParts`,
+/// the next, and the parts are fitted to one of them. The leaf's size is that
+/// system's symbol box, fixed, so the row places it the same way everywhere.
+/// The leaf observes only its own icon's `drawingParts`,
 /// which flips twice per play; at rest it draws one static canvas, and it
 /// ticks inside its own `TimelineView` only while the parts move. A hover, a
 /// move or a frame of the play never evaluates the row or the page.
@@ -722,8 +739,7 @@ struct AboutRowIconLeaf: View {
 
     var body: some View {
         let drawing = state?.drawingParts ?? false
-        Image(systemName: icon.symbol)
-            .opacity(0)
+        Self.slot(icon)
             .overlay(alignment: .topLeading) {
                 if drawing, let state {
                     TimelineView(.animation) { _ in
@@ -753,11 +769,15 @@ struct AboutRowIconLeaf: View {
         .accessibilityHidden(true)
     }
 
-    /// The symbol hidden and its parts drawn in its place, as the leaf draws
-    /// a frame; for renders and tests that have no store.
+    /// The empty box the parts are laid out in.
+    static func slot(_ icon: AboutRowIcon) -> some View {
+        Color.clear.frame(width: icon.layoutSize.width, height: icon.layoutSize.height)
+    }
+
+    /// The parts at `pose` in the leaf's box, as the leaf draws a frame; for
+    /// renders and tests that have no store.
     static func posed(_ icon: AboutRowIcon, pose: AboutIconPose) -> some View {
-        Image(systemName: icon.symbol)
-            .opacity(0)
+        slot(icon)
             .overlay(alignment: .topLeading) {
                 parts(icon, pose: pose).padding(-margin)
             }

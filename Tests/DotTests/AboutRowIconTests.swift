@@ -73,6 +73,84 @@ final class AboutRowIconTests: XCTestCase {
         }
     }
 
+    /// A view drawn black at 2x with `pad` points around it: the render's size
+    /// in points and the box of its ink (alpha above 0.02), in the same
+    /// points, or nil when nothing is drawn.
+    private func inkBox<Content: View>(_ content: Content, pad: CGFloat) throws -> (size: CGSize, ink: CGRect?) {
+        let renderer = ImageRenderer(content: content
+            .font(DotType.font(16, .medium))
+            .foregroundStyle(Color.black)
+            .padding(pad))
+        renderer.scale = 2
+        let rep = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+        var minX = Int.max, minY = Int.max, maxX = -1, maxY = -1
+        for y in 0..<rep.pixelsHigh {
+            for x in 0..<rep.pixelsWide where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.02 {
+                minX = min(minX, x); maxX = max(maxX, x)
+                minY = min(minY, y); maxY = max(maxY, y)
+            }
+        }
+        let size = CGSize(width: CGFloat(rep.pixelsWide) / 2, height: CGFloat(rep.pixelsHigh) / 2)
+        guard maxX >= 0 else { return (size, nil) }
+        let ink = CGRect(
+            x: CGFloat(minX) / 2, y: CGFloat(minY) / 2,
+            width: CGFloat(maxX - minX + 1) / 2, height: CGFloat(maxY - minY + 1) / 2
+        )
+        return (size, ink)
+    }
+
+    /// Each icon's ink-centre offset from the centre of its box, measured
+    /// from the parts at 2x on macOS 27.2. A glyph's ink is not centred in
+    /// its box by design (the magnifier's handle hangs off the lens), so the
+    /// check is against these, not against zero.
+    private static let restingInkOffset: [AboutRowIcon: CGVector] = [
+        .globe: CGVector(dx: 0, dy: 0),
+        .code: CGVector(dx: 0, dy: -0.25),
+        .issue: CGVector(dx: 0, dy: 0.25),
+        .support: CGVector(dx: 0, dy: 0),
+        .licence: CGVector(dx: 0, dy: 0),
+        .welcome: CGVector(dx: -0.25, dy: 0),
+        .log: CGVector(dx: 0.5, dy: -0.5),
+    ]
+
+    /// The parts sit where they were fitted in the box the row lays out for
+    /// the icon, on every system: the row centres that box in the slot, so
+    /// parts that moved inside it would sit off the row's line. The box is the leaf's own size,
+    /// read from the render, so a leaf sized by the system's symbol would
+    /// move the box on a system whose glyph box differs. On macOS 27, whose
+    /// glyphs the parts are fitted to, the real symbol's ink sits within half
+    /// a point of the parts as well.
+    func testThePartsSitInTheLeafsBoxOnEverySystem() throws {
+        let pad = AboutRowIconLeaf.margin + 1
+        let onFittedSystem = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
+        for icon in AboutRowIcon.allCases {
+            let render = try inkBox(AboutRowIconLeaf(icon: icon, state: nil, now: { 0 }), pad: pad)
+            let ink = try XCTUnwrap(render.ink, "\(icon.symbol) drew nothing")
+            let box = CGRect(x: pad, y: pad, width: render.size.width - 2 * pad, height: render.size.height - 2 * pad)
+            let offset = CGVector(dx: ink.midX - box.midX, dy: ink.midY - box.midY)
+            print(String(
+                format: "ICON-PLACE %@ box %.2fx%.2f ink x %.2f-%.2f y %.2f-%.2f offset %+.3f,%+.3f",
+                icon.symbol, box.width, box.height, ink.minX - box.minX, ink.maxX - box.minX,
+                ink.minY - box.minY, ink.maxY - box.minY, offset.dx, offset.dy
+            ))
+            XCTAssertEqual(box.size.width, icon.layoutSize.width, "\(icon.symbol) box is not the leaf's fixed size")
+            XCTAssertEqual(box.size.height, icon.layoutSize.height, "\(icon.symbol) box is not the leaf's fixed size")
+            let room = box.insetBy(dx: -AboutRowIconLeaf.margin, dy: -AboutRowIconLeaf.margin)
+            XCTAssertTrue(room.contains(ink), "\(icon.symbol) parts leave the box and its margin")
+            let expected = try XCTUnwrap(Self.restingInkOffset[icon], "\(icon.symbol) has no measured offset")
+            XCTAssertLessThanOrEqual(abs(offset.dx - expected.dx), 0.25, "\(icon.symbol) parts moved across the row")
+            XCTAssertLessThanOrEqual(abs(offset.dy - expected.dy), 0.25, "\(icon.symbol) parts moved off the row's line")
+
+            guard onFittedSystem else { continue }
+            let symbol = try inkBox(Image(systemName: icon.symbol), pad: pad)
+            let glyph = try XCTUnwrap(symbol.ink)
+            let glyphBox = CGRect(x: pad, y: pad, width: symbol.size.width - 2 * pad, height: symbol.size.height - 2 * pad)
+            XCTAssertEqual(glyphBox.size, box.size, "\(icon.symbol) fixed box is not the macOS 27 symbol's box")
+            XCTAssertLessThanOrEqual(abs(glyph.midX - glyphBox.midX - offset.dx), 0.5, "\(icon.symbol) parts are not where the glyph sits")
+            XCTAssertLessThanOrEqual(abs(glyph.midY - glyphBox.midY - offset.dy), 0.5, "\(icon.symbol) parts are not where the glyph sits")
+        }
+    }
+
     /// The largest per-pixel alpha difference between two renders.
     private func largestDelta(_ a: [Double], _ b: [Double]) -> Double {
         zip(a, b).reduce(0) { max($0, abs($1.0 - $1.1)) }
