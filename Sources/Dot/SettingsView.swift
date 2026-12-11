@@ -1,6 +1,28 @@
 import AppKit
 import DotCore
+import Observation
 import SwiftUI
+
+/// Measurement-only channel used by the Settings replay probe. It is nil in
+/// the app and adds no work to a normal page change.
+@Observable
+@MainActor
+final class SettingsReplaySelection {
+    var page: SettingsView.Page = .general
+}
+
+#if DEBUG
+private struct SettingsReplaySelectionKey: EnvironmentKey {
+    static let defaultValue: SettingsReplaySelection? = nil
+}
+
+extension EnvironmentValues {
+    var settingsReplaySelection: SettingsReplaySelection? {
+        get { self[SettingsReplaySelectionKey.self] }
+        set { self[SettingsReplaySelectionKey.self] = newValue }
+    }
+}
+#endif
 
 /// The settings window.
 ///
@@ -83,6 +105,9 @@ struct SettingsView: View {
     @Environment(\.assistantConnectionPreview) private var assistantConnectionPreview
     @Environment(\.assistantDiscoveredModelsPreview) private var assistantDiscoveredModelsPreview
     @Environment(\.assistantStyleSelectionPreview) private var assistantStyleSelectionPreview
+    #if DEBUG
+    @Environment(\.settingsReplaySelection) private var replaySelection: SettingsReplaySelection?
+    #endif
 
     @State private var selected: Page
     @State private var pageSelection: SettingsPageSelection
@@ -206,6 +231,12 @@ struct SettingsView: View {
             guard let page = Page(rawValue: value)?.resolved, page != selected else { return }
             select(page)
         }
+        #if DEBUG
+        .onChange(of: replaySelection?.page) { _, value in
+            guard let value, value != selected else { return }
+            select(value)
+        }
+        #endif
         .onAppear {
             if headless {
                 accessibilityGranted = Paste.accessibilityGranted
@@ -3023,7 +3054,7 @@ enum VisualizerTile {
 /// and one shared by two tiles would let each of them advance the other's
 /// performance.
 @MainActor
-private enum VisualizerFeeds {
+enum VisualizerFeeds {
     /// The one moment every tile that is not running is frozen at.
     ///
     /// It is the demonstration advanced to ``VisualizerTile/stillTime`` once and
@@ -3261,73 +3292,6 @@ private struct VisualizerSwatch: View {
     }
 }
 
-@MainActor
-private enum VisualizerStillImageCache {
-    struct Key: Hashable {
-        let visualizer: HUDVisualizer
-        let material: HUDMaterial
-        let widthPx: Int
-        let heightPx: Int
-    }
-
-    private static var cache: [Key: CGImage] = [:]
-
-    static func image(
-        visualizer: HUDVisualizer,
-        material: HUDMaterial,
-        size: CGSize,
-        scale: CGFloat
-    ) -> CGImage? {
-        guard size.width > 1, size.height > 1 else { return nil }
-        let safeScale = max(1, scale)
-        let widthPx = max(1, Int((size.width * safeScale).rounded(.up)))
-        let heightPx = max(1, Int((size.height * safeScale).rounded(.up)))
-        let key = Key(
-            visualizer: visualizer,
-            material: material,
-            widthPx: widthPx,
-            heightPx: heightPx
-        )
-        if let existing = cache[key] {
-            return existing
-        }
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        guard let ctx = CGContext(
-            data: nil,
-            width: widthPx,
-            height: heightPx,
-            bitsPerComponent: 8,
-            bytesPerRow: widthPx * 4,
-            space: colorSpace,
-            bitmapInfo: bitmapInfo
-        ) else {
-            return nil
-        }
-        ctx.translateBy(x: 0, y: CGFloat(heightPx))
-        ctx.scaleBy(x: safeScale, y: -safeScale)
-        let feed = VisualizerFeeds.still
-        let frame = VisualizerFrame(
-            visualizer: visualizer,
-            material: material,
-            history: feed.history,
-            spectrumHistory: feed.ring,
-            time: feed.time,
-            level: 0.68,
-            phase: feed.phase,
-            pulse: 0.25,
-            ceiling: 1,
-            reveal: 1,
-            reduceMotion: false,
-            highlight: true
-        )
-        VisualizerCGRenderer.draw(frame, in: ctx, size: size)
-        guard let cgImage = ctx.makeImage() else { return nil }
-        cache[key] = cgImage
-        return cgImage
-    }
-}
-
 private struct VisualizerStillSwatchView: View {
     let visualizer: HUDVisualizer
     let material: HUDMaterial
@@ -3365,11 +3329,17 @@ private struct VisualizerStillSwatchRepresentable: NSViewRepresentable {
 }
 
 @MainActor
-private final class VisualizerStillSwatchNSView: NSView {
+final class VisualizerStillSwatchNSView: NSView {
     private var visualizer: HUDVisualizer
     private var material: HUDMaterial
     private var preferredScale: CGFloat
-    private var lastKey: VisualizerStillImageCache.Key?
+    private var requestedKey: VisualizerStillKey?
+    private var requestedScale: CGFloat = 1
+    #if DEBUG
+    static var debugReduceMotionOverride: Bool?
+    private(set) var debugContentsApplied = 0
+    private(set) var debugTransitionsApplied = 0
+    #endif
 
     init(visualizer: HUDVisualizer, material: HUDMaterial, preferredScale: CGFloat) {
         self.visualizer = visualizer
@@ -3396,47 +3366,76 @@ private final class VisualizerStillSwatchNSView: NSView {
         self.visualizer = visualizer
         self.material = material
         self.preferredScale = clampedScale
-        updateContents()
+        requestContents()
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil {
-            updateContents()
-        }
+        if window != nil { requestContents() }
     }
 
     override func layout() {
         super.layout()
-        updateContents()
+        requestContents()
     }
 
-    private func updateContents() {
+    private func requestContents() {
         let size = bounds.size
         guard size.width > 1, size.height > 1 else { return }
         let safeScale = max(1, window?.backingScaleFactor ?? preferredScale)
-        let widthPx = max(1, Int((size.width * safeScale).rounded(.up)))
-        let heightPx = max(1, Int((size.height * safeScale).rounded(.up)))
-        let key = VisualizerStillImageCache.Key(
-            visualizer: visualizer,
-            material: material,
-            widthPx: widthPx,
-            heightPx: heightPx
-        )
-        guard key != lastKey else { return }
-        guard let cgImage = VisualizerStillImageCache.image(
+        guard let key = VisualizerStillImageCache.key(
             visualizer: visualizer,
             material: material,
             size: size,
             scale: safeScale
-        ) else { return }
-        lastKey = key
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer?.contentsScale = safeScale
-        layer?.contents = cgImage
-        CATransaction.commit()
+        ), key != requestedKey else { return }
+        requestedKey = key
+        requestedScale = safeScale
+        if let cached = VisualizerStillImageCache.shared.cachedImage(for: key) {
+            apply(cached, animated: false)
+            return
+        }
+        VisualizerStillImageCache.shared.request(key: key, size: size, scale: safeScale) {
+            [weak self] image in
+            guard let self, self.requestedKey == key else { return }
+            self.apply(image, animated: !self.prefersReducedMotion)
+        }
     }
+
+    private var prefersReducedMotion: Bool {
+        #if DEBUG
+        if let override = Self.debugReduceMotionOverride { return override }
+        #endif
+        return NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    private func apply(_ image: CGImage, animated: Bool) {
+        CATransaction.begin()
+        if animated {
+            let transition = CATransition()
+            transition.type = .fade
+            transition.duration = 0.12
+            layer?.add(transition, forKey: "still-contents")
+            #if DEBUG
+            debugTransitionsApplied += 1
+            #endif
+        } else {
+            CATransaction.setDisableActions(true)
+        }
+        layer?.contentsScale = requestedScale
+        layer?.contents = image
+        CATransaction.commit()
+        #if DEBUG
+        debugContentsApplied += 1
+        VisualizerStillRenderer.debugNoteContentsSet()
+        #endif
+    }
+
+    #if DEBUG
+    func debugCurrentKey() -> VisualizerStillKey? { requestedKey }
+
+    func debugRequestContents() { requestContents() }
+    #endif
 }
 
 /// A miniature window that shows the paper and ink of one appearance choice.

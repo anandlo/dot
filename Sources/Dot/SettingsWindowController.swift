@@ -38,7 +38,8 @@ final class SettingsWindowController {
         onChangePaletteShortcut: @escaping () -> Void = {},
         onOpenWelcome: @escaping () -> Void = {},
         onClose: @escaping () -> Void = {},
-        credentialAccess: CredentialAccessControl? = nil
+        credentialAccess: CredentialAccessControl? = nil,
+        selectionBinding: SettingsReplaySelection? = nil
     ) {
         self.onClose = onClose
         let host = existingHost()
@@ -58,6 +59,9 @@ final class SettingsWindowController {
             )
             .environment(\.settingsHeadless, offscreen)
             .environment(\.credentialAccess, credentialAccess)
+            #if DEBUG
+            .environment(\.settingsReplaySelection, selectionBinding)
+            #endif
         }
     }
 
