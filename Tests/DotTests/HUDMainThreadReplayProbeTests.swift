@@ -74,6 +74,7 @@ final class HUDMainThreadReplayProbeTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         // The island logs as it opens and closes; those lines belong in the
         // report's directory, never in the log of the app on this Mac.
+        previousLogURL = Log.shared.url
         XCTAssertTrue(Log.shared.openFile(at: directory.appendingPathComponent("replay-log.jsonl")))
         redirectedLog = true
     }
@@ -82,13 +83,14 @@ final class HUDMainThreadReplayProbeTests: XCTestCase {
         // Later tests in this process must not write into the report.
         if redirectedLog {
             Log.shared.flush()
-            _ = Log.shared.openFile(at: AppDelegate.launchLogURL(underTest: true))
+            _ = Log.shared.openFile(at: previousLogURL ?? AppDelegate.launchLogURL(underTest: true))
             redirectedLog = false
         }
         try await super.tearDown()
     }
 
     private var redirectedLog = false
+    private var previousLogURL: URL?
 
     func testMainThreadStretchesAcrossVisualizerTextAndRaster() throws {
         let cells: [Cell] = [
