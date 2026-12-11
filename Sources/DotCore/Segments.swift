@@ -312,7 +312,7 @@ public enum Transcriber {
             "leading_ms": .int(trim.removedLeadingSamples * 1000 / WAVSpec.sampleRate),
             "trailing_ms": .int(trim.removedTrailingSamples * 1000 / WAVSpec.sampleRate),
             "floor_dbfs": .double(noiseFloorDBFS),
-            "threshold_dbfs": .double(SilenceTrim.thresholdDBFS(samples, noiseFloorDBFS: noiseFloorDBFS)),
+            "threshold_dbfs": .double(trim.thresholdDBFS ?? .nan),
             "samples": .int(trim.range.count),
         ])
         return Array(samples[trim.range])

@@ -223,6 +223,34 @@ final class SilenceTrimTests: XCTestCase {
         )
     }
 
+    /// A long pause and then a couple of words puts the loud part of the take
+    /// in the room. The bar still stays above the room, so the pause is cut
+    /// and the words are kept.
+    func testAShortReplyAfterALongPauseStillLosesThePause() {
+        let floor = -50.0
+        let clip = tone(milliseconds: 8_000, dbfs: floor)
+            + tone(milliseconds: 400, dbfs: -25)
+            + tone(milliseconds: 500, dbfs: floor)
+        let speechStart = WAVSpec.sampleRate * 8_000 / 1000
+        let speechEnd = WAVSpec.sampleRate * 8_400 / 1000
+        let trim = SilenceTrim.trim(clip, noiseFloorDBFS: floor)
+        XCTAssertEqual(trim.removedLeadingSamples, speechStart - SilenceTrim.preRollSamples, "the pause was not cut")
+        XCTAssertGreaterThanOrEqual(trim.range.upperBound, speechEnd, "the reply was cut")
+        XCTAssertEqual(trim.thresholdDBFS ?? .nan, floor + SilenceTrim.minimumAboveFloorDB, accuracy: 0.001)
+    }
+
+    /// The bar the trim reports is the bar it cut at: capped below the floor's
+    /// step for a quiet take.
+    func testTheReportedThresholdIsTheOneTheCutUsed() {
+        let floor = -50.0
+        let clip = tone(milliseconds: 2_000, dbfs: floor)
+            + tone(milliseconds: 3_000, dbfs: -34)
+            + tone(milliseconds: 1_000, dbfs: floor)
+        let trim = SilenceTrim.trim(clip, noiseFloorDBFS: floor)
+        XCTAssertEqual(trim.thresholdDBFS ?? .nan, -34 - SilenceTrim.thresholdBelowLoudDB, accuracy: 0.5)
+        XCTAssertLessThan(trim.thresholdDBFS ?? 0, floor + SilenceTrim.thresholdAboveFloorDB)
+    }
+
     /// The cap only lowers the bar, so on any clip the trim keeps everything
     /// the step above the floor alone would keep.
     func testTheCapNeverCutsMoreThanTheFloorAlone() {

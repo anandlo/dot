@@ -32,6 +32,9 @@ public enum SilenceTrim {
         public let removedLeadingSamples: Int
         /// How many samples were cut from the end.
         public let removedTrailingSamples: Int
+        /// The level a frame had to reach to count as sound, in dBFS, or `nil`
+        /// when the clip was left whole before any bar was set.
+        public let thresholdDBFS: Double?
 
         /// Creates a result.
         ///
@@ -39,10 +42,17 @@ public enum SilenceTrim {
         ///   - range: the samples to send.
         ///   - removedLeadingSamples: how many samples were cut from the head.
         ///   - removedTrailingSamples: how many samples were cut from the end.
-        public init(range: Range<Int>, removedLeadingSamples: Int, removedTrailingSamples: Int) {
+        ///   - thresholdDBFS: the bar the cut was made at, if one was set.
+        public init(
+            range: Range<Int>,
+            removedLeadingSamples: Int,
+            removedTrailingSamples: Int,
+            thresholdDBFS: Double? = nil
+        ) {
             self.range = range
             self.removedLeadingSamples = removedLeadingSamples
             self.removedTrailingSamples = removedTrailingSamples
+            self.thresholdDBFS = thresholdDBFS
         }
     }
 
@@ -72,6 +82,15 @@ public enum SilenceTrim {
     /// on a clip where the room's bar found sound, so the trim never cuts more
     /// than the step above the floor would.
     public static let thresholdBelowLoudDB: Double = 12
+
+    /// The least the bar may sit above the room floor, in decibels.
+    ///
+    /// A take that is nearly all room tone, a long pause and then two words,
+    /// puts its 95th percentile frame in the room, and a bar capped below that
+    /// would let the room count as sound and cut nothing. Three decibels keeps
+    /// the bar out of the room's own frame-to-frame wander while staying far
+    /// enough under a quiet voice to keep it.
+    public static let minimumAboveFloorDB: Double = 3
 
     /// The audio kept in front of the first frame of speech, in samples.
     ///
@@ -123,11 +142,14 @@ public enum SilenceTrim {
         // A clip with nothing over the room's bar is left whole, as it always
         // was: the cap only widens a cut the room's bar would make.
         guard levels.contains(where: { $0 >= floorBar }) else { return untouched(samples) }
-        return trim(samples, levels: levels, threshold: min(floorBar, loudLevelDBFS(levels) - thresholdBelowLoudDB))
+        let roomBar = floorBar - thresholdAboveFloorDB + minimumAboveFloorDB
+        let capped = min(floorBar, loudLevelDBFS(levels) - thresholdBelowLoudDB)
+        return trim(samples, levels: levels, threshold: max(roomBar, capped))
     }
 
     /// The samples to send when a frame has to reach `threshold` to count as
-    /// sound, with no cap from the clip's own loud level.
+    /// sound, with no cap from the clip's own loud level: the rule the capped
+    /// trim is checked against.
     static func trim(_ samples: [Int16], threshold: Double) -> Result {
         guard samples.count >= minimumClipSamples, threshold.isFinite else { return untouched(samples) }
         return trim(samples, levels: frameLevels(samples), threshold: threshold)
@@ -162,7 +184,8 @@ public enum SilenceTrim {
         return Result(
             range: head..<tail,
             removedLeadingSamples: head,
-            removedTrailingSamples: samples.count - tail
+            removedTrailingSamples: samples.count - tail,
+            thresholdDBFS: threshold
         )
     }
 
@@ -193,7 +216,7 @@ public enum SilenceTrim {
     ///
     /// The loudest frames of a take are its voice whenever the voice fills more
     /// than one frame in twenty. A take that is nearly all room tone puts this
-    /// level in the room, the cap then sits below the room, and nothing is cut.
+    /// level in the room; ``minimumAboveFloorDB`` then holds the bar above it.
     static func loudLevelDBFS(_ levels: [Double]) -> Double {
         guard !levels.isEmpty else { return .nan }
         let sorted = levels.sorted()
