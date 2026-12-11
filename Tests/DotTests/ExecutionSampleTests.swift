@@ -63,7 +63,14 @@ final class ExecutionSampleTests: XCTestCase {
             pages / 2,
             "touching \(pages) fresh pages left \(delta.faults) faults"
         )
-        XCTAssertEqual(delta.pageins, 0, "zero-filled pages were counted as read from disk")
+        // Page-ins are counted for the whole process, so another thread reading
+        // a page of code from disk can land one in this window. Pages counted
+        // as read from disk for every page touched would be a miscount.
+        XCTAssertLessThan(
+            delta.pageins,
+            pages / 10,
+            "zero-filled pages were counted as read from disk: \(delta.pageins) page-ins for \(pages) pages"
+        )
     }
 
     /// The process's time on the run queue includes its time running, so the
