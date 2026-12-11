@@ -3773,6 +3773,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func applyMouseTrigger() {
         // A tap that cannot be built yet (no Accessibility) retries on its own.
         appliedMouseButton = config.mouseTriggerButton
+        guard Self.claimsGlobalInput() else { return }
         mouseTrigger.start(button: config.mouseTriggerButton)
     }
 
@@ -3788,16 +3789,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .appendingPathComponent(Log.fileName)
     }
 
-    /// Whether this process may claim the global shortcuts.
+    /// Whether this process may claim the global shortcuts and the mouse
+    /// button that records.
     ///
-    /// A test process must not: a shortcut it registered would answer the
-    /// person's own key press with a test's recorder.
-    static func claimsGlobalShortcuts(underTest: Bool = SingleInstance.runsUnderXCTest()) -> Bool {
+    /// A test process must not: a shortcut or button it claimed would answer
+    /// the person's own press with a test's recorder.
+    static func claimsGlobalInput(underTest: Bool = SingleInstance.runsUnderXCTest()) -> Bool {
         !underTest
     }
 
     private func registerHotkeys() {
-        guard Self.claimsGlobalShortcuts() else { return }
+        guard Self.claimsGlobalInput() else { return }
         hotkeys?.uninstall()
         let manager = GlobalHotkeyManager { [weak self] identifier in
             Task { @MainActor in

@@ -154,6 +154,8 @@ final class CredentialAccessNoticeTests: XCTestCase {
         XCTAssertTrue(calls.allSatisfy(\.returnsAttributes))
 
         harness.delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        let launchLogDirectory = AppDelegate.launchLogURL().deletingLastPathComponent()
+        addTeardownBlock { try? FileManager.default.removeItem(at: launchLogDirectory) }
         XCTAssertEqual(harness.presenter.count, 0)
         XCTAssertEqual(harness.reads.value, 0)
         XCTAssertNil(harness.marker.read())
@@ -255,6 +257,8 @@ final class CredentialAccessNoticeTests: XCTestCase {
         defer { harness.cleanUp() }
 
         harness.delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        let launchLogDirectory = AppDelegate.launchLogURL().deletingLastPathComponent()
+        addTeardownBlock { try? FileManager.default.removeItem(at: launchLogDirectory) }
         try? await Task.sleep(for: .milliseconds(250))
         harness.delegate.recordPressed(from: .keyboard)
         XCTAssertEqual(harness.presenter.count, 0)

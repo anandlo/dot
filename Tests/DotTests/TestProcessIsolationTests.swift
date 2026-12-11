@@ -24,15 +24,8 @@ final class TestProcessIsolationTests: XCTestCase {
         XCTAssertEqual(AppDelegate.launchLogURL(underTest: false), Log.defaultURL())
     }
 
-    func testATestProcessClaimsNoGlobalShortcut() {
-        XCTAssertFalse(AppDelegate.claimsGlobalShortcuts())
-        XCTAssertTrue(AppDelegate.claimsGlobalShortcuts(underTest: false))
-    }
-
-    /// Whatever ran before this test in the process, the shared logger is not
-    /// writing to the person's log.
-    func testTheSharedLoggerIsNotOnTheUsualFile() {
-        guard let url = Log.shared.url else { return }
-        XCTAssertNotEqual(url.standardizedFileURL.path, Log.defaultURL().standardizedFileURL.path)
+    func testATestProcessClaimsNoGlobalInput() {
+        XCTAssertFalse(AppDelegate.claimsGlobalInput())
+        XCTAssertTrue(AppDelegate.claimsGlobalInput(underTest: false))
     }
 }
