@@ -1431,7 +1431,9 @@ final class HUD {
     /// visibility fallback; the app never does.
     func debugStopRenderLoop() {
         renderLoop.stop()
+        #if DEBUG
         debugTicksDriveFrames = true
+        #endif
     }
 
     /// Runs one frame of the rail's origin tracking without the render loop.
