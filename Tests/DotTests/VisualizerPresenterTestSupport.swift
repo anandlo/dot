@@ -197,3 +197,23 @@ func spinMainRunLoop(upTo seconds: TimeInterval, until condition: () -> Bool = {
     }
     return condition()
 }
+
+/// The Metal device the presenter tests draw with, or `nil` where there is
+/// none, as on a CI runner without a usable GPU.
+///
+/// `DOT_TEST_NO_METAL=1` makes it `nil` on any machine, so the tests' path
+/// without a device can be run where one exists.
+func presenterTestDevice() -> (any MTLDevice)? {
+    #if DEBUG
+    if ProcessInfo.processInfo.environment["DOT_TEST_NO_METAL"] == "1" { return nil }
+    #endif
+    return MTLCreateSystemDefaultDevice()
+}
+
+/// The Metal device for a test that cannot run without one; skips the test
+/// where there is none.
+func requirePresenterTestDevice() throws -> any MTLDevice {
+    let device = presenterTestDevice()
+    try XCTSkipUnless(device != nil, "no Metal device")
+    return device!
+}

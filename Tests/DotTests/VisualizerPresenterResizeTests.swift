@@ -82,12 +82,13 @@ final class VisualizerPresenterResizeTests: XCTestCase {
     /// Whether Core Animation changes a Metal layer's drawable size when the
     /// main thread sets its frame or its scale.
     func testTheMainThreadNeverRewritesTheDrawableSize() throws {
+        let device = try requirePresenterTestDevice()
         let window = OffscreenWindow(size: CGSize(width: 600, height: 80))
         defer { window.close() }
         let view = LiveVisualizerNSView(frame: CGRect(x: 10, y: 10, width: 316, height: 26))
         window.contentView?.addSubview(view)
         let layer = VisualizerPresenter.makeLayer()
-        layer.device = MTLCreateSystemDefaultDevice()
+        layer.device = device
         view.layer?.addSublayer(layer)
         layer.frame = view.bounds
         layer.contentsScale = 2
@@ -157,7 +158,7 @@ final class VisualizerPresenterResizeTests: XCTestCase {
     func testEveryFrameOfTheSpringIsPresentedAtItsWidth() throws {
         let (settled, widening, narrowing) = try springSizes()
         let sizes = [settled] + widening + narrowing
-        let device = MTLCreateSystemDefaultDevice()
+        let device = presenterTestDevice()
         for style in [HUDVisualizer.matrix, .stretch] {
             let channel = VisualizerPresenterChannel()
             let collected = SpringFrames()

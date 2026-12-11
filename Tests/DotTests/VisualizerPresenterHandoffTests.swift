@@ -53,7 +53,7 @@ final class VisualizerPresenterHandoffTests: XCTestCase {
                 clock: .manual,
                 delivery: nil,
                 reportsPresentation: { true },
-                makeDevice: { MTLCreateSystemDefaultDevice() }
+                makeDevice: { presenterTestDevice() }
             )
         )
         var config = VisualizerPresenterConfig()

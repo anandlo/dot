@@ -579,6 +579,15 @@ final class HUD {
         installVisualizerPresenter(VisualizerPresenter(reader: reader))
     }
 
+    /// Ends the visualizer's own thread for good, as the app quits: a live
+    /// take comes back to this thread, and the thread and its display link
+    /// stop. Safe to call more than once and when no take is live.
+    func shutDownVisualizerPresenter() {
+        endVisualizerTake(keepingHandoff: false)
+        visualizerPresenter?.shutdown()
+        visualizerPresenter = nil
+    }
+
     private func installVisualizerPresenter(_ presenter: VisualizerPresenter) {
         takeVisualizerBack()
         visualizerPresenter?.shutdown()
@@ -3174,11 +3183,14 @@ final class HUD {
     /// Ends a take the visualizer's thread drew: its frames go back to this
     /// thread and the take's frame line is written.
     ///
-    /// - Parameter keepingHandoff: whether this thread goes on from the take,
-    ///   as it does when the card settles; a new take or a demonstration
-    ///   starts from its own state and lets the rest of the old take go.
-    private func endVisualizerTake(keepingHandoff: Bool = true) {
-        takeVisualizerBack()
+    /// - Parameters:
+    ///   - keepingHandoff: whether this thread goes on from the take, as it
+    ///     does when the card settles; a new take or a demonstration starts
+    ///     from its own state and lets the rest of the old take go.
+    ///   - threadEnded: whether the thread is gone, so the rest of the take
+    ///     will never arrive.
+    private func endVisualizerTake(keepingHandoff: Bool = true, threadEnded: Bool = false) {
+        takeVisualizerBack(threadEnded: threadEnded)
         visualizerPresenter?.statistics.finishTake()
         if !keepingHandoff {
             presenterHandoffPending = false
@@ -3195,7 +3207,7 @@ final class HUD {
     /// follow as soon as the thread wakes (``collectPresenterHandoff()``), and
     /// until they do this thread holds that frame: the shape the person saw
     /// last is the shape the card goes on from.
-    private func takeVisualizerBack() {
+    private func takeVisualizerBack(threadEnded: Bool = false) {
         guard presenterDrivesTake, let presenter = visualizerPresenter else { return }
         presenterDrivesTake = false
         VisualizerPresenterStatistics.isDrivingTake = false
@@ -3211,6 +3223,14 @@ final class HUD {
             frameModel.ceiling = values.ceiling
             frameModel.speechTop = values.speechTop
             frameModel.visualizerSink.push(publication.frame)
+        }
+        // A thread that never started drew nothing and will not answer: the
+        // card goes on from its own meter, which the take reset, at once.
+        guard !(threadEnded && publication == nil) else {
+            presenterHeldFrame = nil
+            presenterHandoffPending = false
+            presenterHandoffSource = nil
+            return
         }
         presenterHandoffPending = true
         presenterHandoffRequestedAt = CACurrentMediaTime()
@@ -3366,7 +3386,7 @@ final class HUD {
             "consecutive": .int(Self.noPresentationStreak),
             "sticky": .bool(Self.presenterDisabled),
         ])
-        endVisualizerTake()
+        endVisualizerTake(threadEnded: reason == "start_failed")
         if Self.presenterDisabled {
             visualizerPresenter?.shutdown()
             visualizerPresenter = nil

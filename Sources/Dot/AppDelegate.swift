@@ -608,6 +608,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.appHideObserver = nil
         }
         hud.hide()
+        hud.shutDownVisualizerPresenter()
         triggerTimer?.invalidate()
         providerRefreshTimer?.invalidate()
         statusItem.tearDown()

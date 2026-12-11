@@ -71,7 +71,7 @@ final class VisualizerPresenterLifecycleTests: XCTestCase {
         presents: PresentationGate = PresentationGate(open: true),
         clock: VisualizerPresenterClock = .timer(interval: 1.0 / 120),
         scale: @escaping @MainActor (NSView) -> CGFloat? = { _ in 2 },
-        device: @escaping @Sendable () -> (any MTLDevice)? = { MTLCreateSystemDefaultDevice() }
+        device: @escaping @Sendable () -> (any MTLDevice)? = { presenterTestDevice() }
     ) -> VisualizerPresenter.Environment {
         var environment = VisualizerPresenter.Environment()
         environment.clock = clock
@@ -455,6 +455,84 @@ final class VisualizerPresenterLifecycleTests: XCTestCase {
         XCTAssertNil(hud.debugVisualizerPresenter)
         XCTAssertGreaterThanOrEqual(after.writtenSamples ?? -1, published.frame.writtenSamples ?? .max)
         XCTAssertFalse(after.history.isEmpty)
+    }
+
+    /// A thread that never started drew nothing and will not answer: the card
+    /// takes the take back at once, on its own path, and logs one line.
+    func testAThreadThatNeverStartedIsNotWaitedFor() throws {
+        let collector = DeliveredFrameCollector()
+        let presenter = makePresenter(environment(collector: collector))
+        // The thread is gone before any take, and says it could not start,
+        // as a thread whose run loop source could not be made does.
+        presenter.channel.requestExit()
+        XCTAssertTrue(
+            spinMainRunLoop(upTo: 2) { VisualizerPresenter.liveWorkerCount == workersAtStart },
+            "the thread did not end"
+        )
+        presenter.channel.state.withLock { $0.failure = "start_failed" }
+        let hud = makeRecordingHUD(presenter)
+        defer { hud.hide() }
+        let sink = hud.debugFrameModel.visualizerSink
+        hud.debugTick(now: CACurrentMediaTime())
+        let pendingAfterFallback = hud.debugPresenterHandoffPending
+        let pushes = sink.debugPushCount
+        for _ in 0..<10 {
+            hud.debugTick(now: CACurrentMediaTime())
+        }
+        let pushedOnItsOwnPath = sink.debugPushCount - pushes
+        // Long enough for a hold to have timed out and said so.
+        spinMainRunLoop(upTo: 1.3)
+        let lines = try log.lines("visualizer.presenter.fallback")
+        print(
+            "PRESENTER-START-FAILED pending after the fallback \(pendingAfterFallback),"
+                + " pushes on its own path in 10 ticks \(pushedOnItsOwnPath),"
+                + " fallback lines \(lines.map { $0["reason"] as? String ?? "?" })"
+        )
+        XCTAssertFalse(hud.debugPresenterDrivesTake)
+        XCTAssertFalse(pendingAfterFallback, "the card waited for a thread that never started")
+        XCTAssertEqual(pushedOnItsOwnPath, 10, "the card did not draw the take on its own path")
+        XCTAssertEqual(lines.map { $0["reason"] as? String }, ["start_failed"])
+        XCTAssertEqual(lines.first?["sticky"] as? Bool, true)
+    }
+
+    /// The quit path ends the thread: with no take, with a take live, and
+    /// when called again.
+    func testShuttingDownIsSafeAndIdempotent() throws {
+        let collector = DeliveredFrameCollector()
+        let idle = makePresenter(environment(collector: collector))
+        let idleHUD = HUD(offscreen: true)
+        idleHUD.debugInstallVisualizerPresenter(idle)
+        XCTAssertEqual(VisualizerPresenter.liveWorkerCount, workersAtStart + 1)
+        timed { idleHUD.shutDownVisualizerPresenter() }
+        timed { idleHUD.shutDownVisualizerPresenter() }
+        XCTAssertNil(idleHUD.debugVisualizerPresenter)
+        XCTAssertTrue(
+            spinMainRunLoop(upTo: 2) { VisualizerPresenter.liveWorkerCount == workersAtStart },
+            "the idle thread did not end"
+        )
+
+        let live = makePresenter(environment(collector: collector))
+        let hud = makeRecordingHUD(live)
+        XCTAssertTrue(spinMainRunLoop(upTo: 1) { collector.count >= 5 })
+        XCTAssertTrue(hud.debugPresenterDrivesTake)
+        timed { hud.shutDownVisualizerPresenter() }
+        XCTAssertFalse(hud.debugPresenterDrivesTake)
+        XCTAssertFalse(hud.debugPresenterHandoffPending, "the quit waited for the rest of a take")
+        XCTAssertNil(hud.debugVisualizerPresenter)
+        XCTAssertNil(live.debugMetalLayer)
+        timed { hud.shutDownVisualizerPresenter() }
+        timed { live.shutdown() }
+        XCTAssertTrue(
+            spinMainRunLoop(upTo: 2) { VisualizerPresenter.liveWorkerCount == workersAtStart },
+            "the live thread did not end"
+        )
+        let delivered = collector.count
+        spinMainRunLoop(upTo: 0.1)
+        XCTAssertEqual(collector.count, delivered, "frames were drawn after the quit")
+        hud.debugTick(now: CACurrentMediaTime())
+        XCTAssertEqual(try log.lines("visualizer.presenter.fallback").count, 0)
+        XCTAssertLessThan(longestCallMS, 1)
+        hud.hide()
     }
 
     /// A new backing scale restarts the thread's clock and every frame after

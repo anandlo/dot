@@ -199,7 +199,7 @@ final class VisualizerPresenterCompositeTests: XCTestCase {
     }
 
     func testThePresentedLayerCompositesLikeTheLiveLayer() throws {
-        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let device = try requirePresenterTestDevice()
         for style in [HUDVisualizer.matrix, .stretch] {
             try compareComposites(style: style, device: device)
         }
@@ -458,7 +458,7 @@ final class VisualizerPresenterCompositeTests: XCTestCase {
     /// the thread's frames moving; a pause shows the island's layer and no
     /// stale Metal frame, and a resume shows none until its first commit.
     func testTheLayersSwitchAtTheFirstCommitAndBackOnAPause() throws {
-        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let device = try requirePresenterTestDevice()
         let rig = try makeHandoverRig(style: .matrix, device: device)
         let preRoll = 60
         // Before the thread has a layer, the island mirrors its frames into
@@ -566,7 +566,7 @@ final class VisualizerPresenterCompositeTests: XCTestCase {
     /// before the main thread runs again has none of the island's last frame
     /// in it, because the thread hid that layer when it committed.
     func testABlockedMainThreadNeverShowsTheIslandsLastFrame() throws {
-        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let device = try requirePresenterTestDevice()
         HUD.debugResetPresenterFallback()
         defer { HUD.debugResetPresenterFallback() }
         let gate = ReaderGate()
@@ -639,7 +639,7 @@ final class VisualizerPresenterCompositeTests: XCTestCase {
     /// a swatch composites to the same pixels as a view whose backing layer
     /// draws, as the view did before.
     func testTheDrawingSublayerCompositesLikeTheBackingLayerDid() throws {
-        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let device = try requirePresenterTestDevice()
         final class BackingLayerView: NSView {
             override var isFlipped: Bool { true }
             override func makeBackingLayer() -> CALayer { LiveVisualizerLayer() }

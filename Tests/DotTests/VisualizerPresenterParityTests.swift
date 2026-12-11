@@ -30,7 +30,7 @@ final class VisualizerPresenterParityTests: XCTestCase {
     /// layer. Frames are drawn in order on both sides, so the styles that keep
     /// state between frames keep the same state.
     func testTheThreadDrawsTheBytesTheLiveLayerDraws() throws {
-        let device = MTLCreateSystemDefaultDevice()
+        let device = presenterTestDevice()
         let styles: [HUDVisualizer] = [.stretch, .filament, .silk, .matrix, .haloEdge]
         let widths: [CGFloat] = [316, 316.5, 520]
         let scales: [CGFloat] = [1, 2]

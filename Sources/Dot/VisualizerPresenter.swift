@@ -60,15 +60,25 @@ struct VisualizerPresenterReading: Sendable {
 /// `@unchecked Sendable`: the main thread makes the layer, configures it and
 /// places it in the view's layer tree before any other thread can see it, and
 /// the visualizer's thread then presents to it. Core Animation layers may be
-/// used from any thread, and the two threads set disjoint properties: the main
-/// thread the frame, the scale and the place in the tree; the visualizer's
-/// thread the device, the drawable size, the display link that vends the
-/// drawables, and which of the two layers is hidden while a take runs. The
-/// references never change.
+/// used from any thread. The main thread sets the Metal layer's frame, scale
+/// and place in the tree; the visualizer's thread its device, drawable size,
+/// the display link that vends the drawables, and which of the two layers is
+/// hidden while a take runs. The references never change.
+///
+/// `sinkLayer.isHidden` has two writers. The visualizer's thread hides it in
+/// `showThreadLayer(epoch:)` and shows it in `showMainLayer()`; the main
+/// thread shows it in ``VisualizerPresenter``'s `removeLayer()` when it takes
+/// the Metal layer away. If the thread's hide lands just after main's show,
+/// the island's layer stays hidden for at most one turn of the thread: the
+/// same call that removes the layer clears `running` and rings the thread,
+/// whose next `reconcile()` finds it not running, still holding this handle,
+/// and calls `showMainLayer()`, which shows the island's layer again before it
+/// lets the handle go.
 final class VisualizerMetalLayerHandle: @unchecked Sendable {
     let layer: CAMetalLayer
     /// The layer the main thread's frames are drawn in, beside the Metal
-    /// layer. The visualizer's thread only sets whether it is hidden.
+    /// layer. Hidden and shown by the visualizer's thread, and shown by the
+    /// main thread when it takes the Metal layer away.
     let sinkLayer: CALayer?
 
     init(_ layer: CAMetalLayer, sinkLayer: CALayer? = nil) {
