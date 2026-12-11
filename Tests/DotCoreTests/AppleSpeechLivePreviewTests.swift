@@ -587,6 +587,7 @@ final class AppleSpeechLivePreviewTests: XCTestCase {
             releaseGate.release()
         }
         let reserveEntered = ExpectationSignal(expectation(description: "reserve entered"))
+        let waiterEntered = ExpectationSignal(expectation(description: "waiter entered acquire"))
         let completionReached = ExpectationSignal(expectation(description: "reserve completion reached"))
         let releaseEntered = ExpectationSignal(expectation(description: "release entered"))
         let waiterStayedParked = expectation(description: "waiter did not return during release")
@@ -595,6 +596,7 @@ final class AppleSpeechLivePreviewTests: XCTestCase {
         let completedToken = Box<AppleSpeechAssets.Token?>(nil)
         let returnedToken = Box<AppleSpeechAssets.Token?>(nil)
         let counts = Box<(reserve: Int, release: Int)>((0, 0))
+        let acquires = Box<Int>(0)
         let assets = AppleSpeechAssets(
             inventory: AppleSpeechAssets.Inventory(
                 reserve: { _ in
@@ -610,7 +612,10 @@ final class AppleSpeechLivePreviewTests: XCTestCase {
                     return true
                 }
             ),
-            acquireObserver: {},
+            acquireObserver: {
+                acquires.set(acquires.get() + 1)
+                if acquires.get() == 2 { waiterEntered.fulfill() }
+            },
             reserveCompletionObserver: { token in
                 completedToken.set(token)
                 completionReached.fulfill()
@@ -625,6 +630,13 @@ final class AppleSpeechLivePreviewTests: XCTestCase {
             returnedToken.set(token)
             waiterReturned.fulfill()
         }
+        // The waiter has to be parked on the reservation in flight before that
+        // reservation completes. Started later, it finds the reservation done
+        // and joins it, which is correct and is not what this test is about.
+        // `acquire` runs on the actor and calls the observer before its first
+        // suspension, so once the observer has seen the waiter, the waiter is
+        // waiting on the reservation that the closed reserve gate holds open.
+        await fulfillment(of: [waiterEntered.expectation], timeout: 5)
         reserveGate.release()
         await fulfillment(of: [completionReached.expectation], timeout: 5)
         let firstToken = try XCTUnwrap(completedToken.get())
