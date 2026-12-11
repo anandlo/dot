@@ -221,6 +221,9 @@ struct AssistantPage: View {
                 }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .dotSettingsDidClose)) { _ in
+            keyField = ""
+        }
         .onReceive(NotificationCenter.default.publisher(for: .credentialAccessDidRead)) { _ in
             guard isActive, !headless, connectionPreview == nil, displayedConnection == .notChecked else { return }
             check(forced: false)

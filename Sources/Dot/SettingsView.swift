@@ -11,6 +11,41 @@ final class SettingsReplaySelection {
     var page: SettingsView.Page = .general
 }
 
+/// The tab a retained Settings window should show on the next presentation.
+/// The revision makes a repeated request for the same tab still take effect.
+@Observable
+@MainActor
+final class SettingsPageRequest {
+    var tab: Int
+    var providers: [MenuProvider]
+    var revision = 0
+
+    init(tab: Int, providers: [MenuProvider]) {
+        self.tab = tab
+        self.providers = providers
+    }
+}
+
+private struct SettingsPageRequestKey: EnvironmentKey {
+    static let defaultValue: SettingsPageRequest? = nil
+}
+
+private struct SettingsRetainedContentKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var settingsPageRequest: SettingsPageRequest? {
+        get { self[SettingsPageRequestKey.self] }
+        set { self[SettingsPageRequestKey.self] = newValue }
+    }
+
+    var settingsRetainedContent: Bool {
+        get { self[SettingsRetainedContentKey.self] }
+        set { self[SettingsRetainedContentKey.self] = newValue }
+    }
+}
+
 #if DEBUG
 private struct SettingsReplaySelectionKey: EnvironmentKey {
     static let defaultValue: SettingsReplaySelection? = nil
@@ -53,6 +88,10 @@ struct SettingsView: View {
     @ObservedObject private var store: ConfigStore
     /// The providers that can be chosen.
     private let providers: [MenuProvider]
+
+    private var effectiveProviders: [MenuProvider] {
+        pageRequest?.providers ?? providers
+    }
     /// The page the caller asked for. A later `show(tab:)` can move the
     /// already-open window to another page.
     private let requestedTab: Int
@@ -105,10 +144,12 @@ struct SettingsView: View {
     @Environment(\.assistantConnectionPreview) private var assistantConnectionPreview
     @Environment(\.assistantDiscoveredModelsPreview) private var assistantDiscoveredModelsPreview
     @Environment(\.assistantStyleSelectionPreview) private var assistantStyleSelectionPreview
+    @Environment(\.settingsPageRequest) private var pageRequest: SettingsPageRequest?
     #if DEBUG
     @Environment(\.settingsReplaySelection) private var replaySelection: SettingsReplaySelection?
     #endif
 
+    @State private var handledShowRevision = 0
     @State private var selected: Page
     @State private var pageSelection: SettingsPageSelection
     @State private var visitedPages: Set<Page>
@@ -237,29 +278,20 @@ struct SettingsView: View {
             select(value)
         }
         #endif
+        .onChange(of: pageRequest?.revision) { _, revision in
+            guard let pageRequest, let revision, revision != handledShowRevision else { return }
+            handledShowRevision = revision
+            performShowWork()
+            guard let page = Page(rawValue: pageRequest.tab)?.resolved, page != selected else { return }
+            select(page)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .dotSettingsDidClose)) { _ in
+            keyField.text = ""
+        }
         .onAppear {
-            if headless {
-                accessibilityGranted = Paste.accessibilityGranted
-            } else {
-                refreshAccessibilityStatusAsync()
-            }
-            // A render supplies the default input rather than enumerating the
-            // machine's audio devices; the real window asks the system.
-            if defaultInputUID == nil {
-                defaultInputUID = defaultInputUIDOverride
-                    ?? (headless ? nil : MicrophoneCatalog.recordingDeviceUID(configured: nil))
-            }
-            guard !headless else { return }
-            if microphoneDevices.isEmpty {
-                microphoneDevices = MicrophoneCatalog.devices()
-            }
-            Task.detached(priority: .utility) {
-                LaunchAtLogin.refresh()
-                let enabled = LaunchAtLogin.isEnabled
-                await MainActor.run {
-                    self.launchAtLogin = enabled
-                }
-            }
+            guard handledShowRevision == 0 || pageRequest == nil else { return }
+            handledShowRevision = pageRequest?.revision ?? 0
+            performShowWork()
         }
         .onChange(of: config.provider) { _, _ in
             availableModels = []
@@ -331,6 +363,7 @@ struct SettingsView: View {
         .shortcuts,
         .appearance,
         .assistant,
+        .about,
     ]
 
     private var effectiveColorScheme: ColorScheme {
@@ -355,6 +388,7 @@ struct SettingsView: View {
                     if visitedPages.contains(tabPage) {
                         SettingsCachedTab(
                             isVisible: selected == tabPage,
+                            surface: tabPage == .about ? "about" : nil,
                             colorScheme: effectiveColorScheme,
                             content: pagePaddedContent(for: tabPage)
                                 .environment(\.colorScheme, effectiveColorScheme)
@@ -367,14 +401,6 @@ struct SettingsView: View {
                                 .environment(\.assistantStyleSelectionPreview, assistantStyleSelectionPreview)
                         )
                     }
-                }
-                if selected == .about {
-                    DotPageScrollContainer(
-                        colorScheme: effectiveColorScheme,
-                        content: pagePaddedContent(for: .about)
-                            .environment(\.colorScheme, effectiveColorScheme)
-                    )
-                    .transition(.identity)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -452,6 +478,32 @@ struct SettingsView: View {
         if wasVisited && resolved == .provider {
             startCredentialCheck(immediate: true)
             refreshModels(userInitiated: false)
+        }
+    }
+
+    /// The work a real Settings presentation does on appear. A retained view
+    /// calls this again on each show because AppKit does not reappear a hosted
+    /// SwiftUI tree when its window is simply ordered back in.
+    private func performShowWork() {
+        if headless {
+            accessibilityGranted = Paste.accessibilityGranted
+        } else {
+            refreshAccessibilityStatusAsync()
+        }
+        if defaultInputUID == nil {
+            defaultInputUID = defaultInputUIDOverride
+                ?? (headless ? nil : MicrophoneCatalog.recordingDeviceUID(configured: nil))
+        }
+        guard !headless else { return }
+        if microphoneDevices.isEmpty {
+            microphoneDevices = MicrophoneCatalog.devices()
+        }
+        Task.detached(priority: .utility) {
+            LaunchAtLogin.refresh()
+            let enabled = LaunchAtLogin.isEnabled
+            await MainActor.run {
+                self.launchAtLogin = enabled
+            }
         }
     }
 
@@ -1011,7 +1063,7 @@ struct SettingsView: View {
     /// Whether the Keychain holds a key for a row.
     private func hasStoredKey(_ preset: ProviderPreset) -> Bool {
         savedProviders.contains(preset.providerID)
-            || providers.first { $0.providerID == preset.providerID }?.hasKey == true
+            || effectiveProviders.first { $0.providerID == preset.providerID }?.hasKey == true
     }
 
     /// Stores the key of the chosen service and selects it.
@@ -3862,7 +3914,11 @@ private struct DwellSliderRow: View {
 }
 
 private struct SettingsCachedTab<Content: View>: NSViewRepresentable {
+    @Environment(\.settingsRetainedContent) private var retainedContent
+    @Environment(\.settingsPageRequest) private var pageRequest
+
     let isVisible: Bool
+    let surface: String?
     let colorScheme: ColorScheme
     let content: Content
 
@@ -3878,6 +3934,7 @@ private struct SettingsCachedTab<Content: View>: NSViewRepresentable {
 
     func makeNSView(context: Context) -> ContainerView {
         let view = ContainerView(rootView: AnyView(content))
+        if let surface { view.scrollView.surface = surface }
         view.setColorScheme(colorScheme)
         view.isHidden = !isVisible
         return view
@@ -3896,7 +3953,11 @@ private struct SettingsCachedTab<Content: View>: NSViewRepresentable {
             nsView.isHidden = true
         } else {
             if isVisible {
-                nsView.hostingView.rootView = AnyView(content)
+                let revision = pageRequest?.revision ?? 0
+                if !retainedContent || nsView.rootRevision != revision {
+                    nsView.setRootView(AnyView(content))
+                    nsView.rootRevision = revision
+                }
                 nsView.scrollView.updateScrollMetrics()
             }
             if visibilityChanged {
