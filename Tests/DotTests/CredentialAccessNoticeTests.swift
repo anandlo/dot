@@ -1108,6 +1108,21 @@ final class CredentialAccessNoticeTests: XCTestCase {
         XCTFail(description())
     }
 
+    /// A test process that runs the launch with a recording mouse button
+    /// configured holds neither the shortcuts nor a mouse tap.
+    func testALaunchInATestProcessHoldsNoGlobalInput() throws {
+        var configuration = DotConfig.default
+        configuration.mouseTriggerButton = .back
+        let harness = try makeHarness(configuration: configuration) { _ in .key("a-stored-key") }
+        defer { harness.cleanUp() }
+        harness.delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        let launchLogDirectory = AppDelegate.launchLogURL().deletingLastPathComponent()
+        addTeardownBlock { try? FileManager.default.removeItem(at: launchLogDirectory) }
+        let held = harness.delegate.debugHoldsGlobalInput
+        XCTAssertFalse(held.shortcuts, "a test launch registered the global shortcuts")
+        XCTAssertFalse(held.mouse, "a test launch claimed the recording mouse button")
+    }
+
     private func makeHarness(
         recordedSignature: String? = nil,
         readsStoredConfiguration: Bool = false,

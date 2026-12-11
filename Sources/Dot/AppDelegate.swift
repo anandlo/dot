@@ -2616,6 +2616,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     #if DEBUG
+    /// Whether this delegate holds the global shortcuts or a mouse-button tap.
+    var debugHoldsGlobalInput: (shortcuts: Bool, mouse: Bool) {
+        (hotkeys != nil, mouseTrigger.debugIsListening)
+    }
+
     /// Runs the failed-take recovery path for a test.
     ///
     /// The recovery is private because no production caller may start it; the
