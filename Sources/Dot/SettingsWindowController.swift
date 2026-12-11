@@ -17,9 +17,11 @@ final class SettingsWindowController {
     private var pageRequest: SettingsPageRequest?
     private var keyField: KeyField?
     private let offscreen: Bool
+    private let headless: Bool
 
-    init(offscreen: Bool = false) {
+    init(offscreen: Bool = false, headless: Bool? = nil) {
         self.offscreen = offscreen
+        self.headless = headless ?? offscreen
     }
 
     var isVisible: Bool {
@@ -49,6 +51,8 @@ final class SettingsWindowController {
         let request = existingPageRequest(providers: providers)
         request.tab = tab
         request.providers = providers
+        request.microphoneDevices = headless ? [] : MicrophoneCatalog.devices()
+        request.defaultInputUID = headless ? nil : MicrophoneCatalog.recordingDeviceUID(configured: nil)
         request.revision += 1
         let host = existingHost()
         let field = keyField!
@@ -70,7 +74,7 @@ final class SettingsWindowController {
                     onOpenWelcome: onOpenWelcome,
                     keyField: field
                 )
-                .environment(\.settingsHeadless, offscreen)
+                .environment(\.settingsHeadless, headless)
                 .environment(\.credentialAccess, credentialAccess)
                 .environment(\.settingsPageRequest, request)
                 .environment(\.settingsRetainedContent, true)

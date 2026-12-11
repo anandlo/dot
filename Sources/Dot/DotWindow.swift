@@ -155,10 +155,10 @@ final class DotWindowHost: NSWindowController, NSWindowDelegate {
 
     private func prepareForClose(_ window: NSWindow) {
         guard !closeNotified else { return }
+        window.makeFirstResponder(nil)
         if retainsWindow {
             NotificationCenter.default.post(name: .dotSettingsDidClose, object: self)
         }
-        window.makeFirstResponder(nil)
         notifyClose()
     }
 

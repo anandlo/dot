@@ -72,6 +72,45 @@ final class SettingsWindowRetentionTests: XCTestCase {
                        "the retained view did not read the config written while closed")
     }
 
+    func testReopenRefreshesTheMicrophoneListAndDefaultInput() throws {
+        XCTAssertTrue(FontFixture.register())
+        let originalCache = MicrophoneCatalog.cache
+        defer { MicrophoneCatalog.cache = originalCache }
+        let answer = OSAllocatedUnfairLock(initialState: CatalogCache.Snapshot(
+            devices: [MicrophoneDevice(uid: "old-device", name: "Old Mic")],
+            defaultInputUID: "old-default"))
+        MicrophoneCatalog.cache = CatalogCache(discovery: { answer.withLock { $0 } })
+        pump(0.2)
+
+        let controller = SettingsWindowController(offscreen: true, headless: false)
+        let store = ConfigStore(config: .default)
+        let selection = SettingsReplaySelection()
+        show(controller, store: store, tab: 0, selection: selection)
+        pump(0.3)
+        XCTAssertEqual(selection.microphoneUIDs, ["old-device"])
+        XCTAssertEqual(selection.defaultInputUID, "old-default")
+
+        controller.close()
+        pump(0.1)
+        let next = CatalogCache.Snapshot(
+            devices: [MicrophoneDevice(uid: "new-device", name: "New Mic")],
+            defaultInputUID: "new-default")
+        answer.withLock { $0 = next }
+        MicrophoneCatalog.cache.debugSetSnapshot(next)
+        store.config.microphoneDeviceUID = "new-device"
+        pump(0.1)
+
+        show(controller, store: store, tab: 0, selection: selection)
+        pump(0.3)
+        XCTAssertEqual(selection.microphoneUIDs, ["new-device"],
+                       "the retained view kept the first microphone list")
+        XCTAssertEqual(selection.defaultInputUID, "new-default",
+                       "the retained view kept the first default input")
+        let microphone = selects(label: "Microphone", in: try settingsWindow().contentView).first
+        XCTAssertEqual(microphone?.accessibilityValue() as? String, "New Mic",
+                       "the reopened microphone picker did not offer the new device")
+    }
+
     func testReopenUsesTheRequestedTabAndClearsFocus() throws {
         XCTAssertTrue(FontFixture.register())
         let controller = SettingsWindowController(offscreen: true)
@@ -117,6 +156,37 @@ final class SettingsWindowRetentionTests: XCTestCase {
         XCTAssertEqual(DotPageScrollHostView.debugInitCount, hostsBefore,
                        "a revisit allocated a new page host")
         XCTAssertTrue(first === second, "the About page host was rebuilt on revisit")
+    }
+
+    func testHiddenAndOrderedOutAboutHasNoClockTicks() throws {
+        XCTAssertTrue(FontFixture.register())
+        let probe = AboutLiveProbe()
+        let selection = SettingsReplaySelection()
+        selection.aboutProbe = probe
+        let controller = SettingsWindowController(offscreen: true)
+        let store = ConfigStore(config: .default)
+        show(controller, store: store, tab: 4, selection: selection)
+        pump(0.25)
+        XCTAssertGreaterThan(aboutTicks(probe), 0, "the opening About page did not tick")
+
+        selection.page = .general
+        pump(0.3)
+        let hiddenBefore = aboutTicks(probe)
+        pump(2.0)
+        XCTAssertEqual(aboutTicks(probe) - hiddenBefore, 0,
+                       "a hidden About page kept ticking")
+
+        selection.page = .about
+        pump(0.3)
+        controller.close()
+        pump(0.3)
+        let closedBefore = aboutTicks(probe)
+        pump(2.0)
+        XCTAssertEqual(aboutTicks(probe) - closedBefore, 0,
+                       "an ordered-out About page kept ticking")
+
+        show(controller, store: store, tab: 4, selection: selection)
+        pump(0.3)
     }
 
     func testRetainedRevisitDoesNotReplaceCachedPageRoots() throws {
@@ -214,6 +284,75 @@ final class SettingsWindowRetentionTests: XCTestCase {
         XCTAssertEqual(notices.withLock { $0 }, 0, "closing a window other than Settings posted the Settings close notice")
     }
 
+    func testFocusedSpeechAndAssistantKeysAreEmptyAfterEveryClosePath() throws {
+        XCTAssertTrue(FontFixture.register())
+        enum ClosePath: String, CaseIterable {
+            case performClose
+            case closeButton
+            case dismiss
+            case windowClose
+        }
+
+        func run(_ path: ClosePath) throws {
+            let controller = SettingsWindowController(offscreen: true)
+            let store = ConfigStore(config: .default)
+            let keyField = KeyField()
+            let selection = SettingsReplaySelection()
+            store.config.assistant.serviceChosen = true
+            show(controller, store: store, tab: 1, keyField: keyField, selection: selection)
+            pump(0.3)
+
+            let window = try settingsWindow()
+            let speechField = try XCTUnwrap(visibleSecureFields(in: window.contentView).first,
+                                            "the speech key field was not visible")
+            let speechTyped = "speech-\(path.rawValue)"
+            try type(into: speechField, speechTyped)
+            XCTAssertEqual(keyField.text, speechTyped, "the field editor did not reach the speech key")
+
+            selection.page = .assistant
+            pump(0.3)
+            let assistantWindow = try settingsWindow()
+            let assistantField = try XCTUnwrap(visibleSecureFields(in: assistantWindow.contentView).first,
+                                               "the Assistant key field was not visible")
+            let assistantTyped = "assistant-\(path.rawValue)"
+            try type(into: assistantField, assistantTyped)
+            XCTAssertEqual(assistantField.stringValue, assistantTyped,
+                           "the field editor did not reach the Assistant key")
+
+            switch path {
+            case .performClose:
+                assistantWindow.performClose(nil)
+            case .closeButton:
+                assistantWindow.standardWindowButton(.closeButton)?.performClick(nil)
+            case .dismiss:
+                controller.close()
+            case .windowClose:
+                assistantWindow.close()
+            }
+            pump(0.4)
+
+            XCTAssertEqual(keyField.text, "", "\(path.rawValue) wrote the focused speech key back")
+            XCTAssertEqual(assistantField.stringValue, "",
+                           "\(path.rawValue) wrote the focused Assistant key back")
+
+            show(controller, store: store, tab: 1, keyField: keyField, selection: selection)
+            pump(0.3)
+            let speechReopened = try settingsWindow()
+            let speechValues = visibleSecureFields(in: speechReopened.contentView).map(\.stringValue)
+            XCTAssertTrue(speechValues.allSatisfy { ($0 as String).isEmpty },
+                          "\(path.rawValue) reopened with a speech key: \(speechValues)")
+
+            selection.page = .assistant
+            pump(0.3)
+            let assistantReopened = try settingsWindow()
+            let assistantValues = visibleSecureFields(in: assistantReopened.contentView).map(\.stringValue)
+            XCTAssertTrue(assistantValues.allSatisfy { ($0 as String).isEmpty },
+                          "\(path.rawValue) reopened with an Assistant key: \(assistantValues)")
+        }
+
+        for path in ClosePath.allCases { try run(path) }
+    }
+
     func testEveryClosePathClearsTheSecretAndNotifiesOnce() throws {
         XCTAssertTrue(FontFixture.register())
         enum ClosePath: String, CaseIterable {
@@ -227,14 +366,22 @@ final class SettingsWindowRetentionTests: XCTestCase {
             let controller = SettingsWindowController(offscreen: true)
             let store = ConfigStore(config: .default)
             let keyField = KeyField()
+            let selection = SettingsReplaySelection()
             var closes = 0
             let notices = OSAllocatedUnfairLock(initialState: 0)
-            show(controller, store: store, tab: 1, keyField: keyField,
+            store.config.assistant.serviceChosen = true
+            show(controller, store: store, tab: 1, keyField: keyField, selection: selection,
                  onClose: { closes += 1 })
             pump(0.2)
             let window = try settingsWindow()
             keyField.text = "sk-\(path.rawValue)"
             pump(0.1)
+            selection.page = .assistant
+            pump(0.3)
+            let assistantField = try XCTUnwrap(
+                visibleSecureFields(in: try settingsWindow().contentView).first,
+                "the Assistant key field was not visible")
+            try type(into: assistantField, "assistant-\(path.rawValue)")
 
             let token = NotificationCenter.default.addObserver(
                 forName: .dotSettingsDidClose, object: nil, queue: .main) { _ in
@@ -258,8 +405,10 @@ final class SettingsWindowRetentionTests: XCTestCase {
             XCTAssertEqual(noticeCount, 1, "\(path.rawValue) posted \(noticeCount) close notices")
             XCTAssertEqual(closes, 1, "\(path.rawValue) called onClose \(closes) times")
             XCTAssertEqual(keyField.text, "", "\(path.rawValue) left the typed key in state")
+            XCTAssertEqual(assistantField.stringValue, "",
+                           "\(path.rawValue) left the typed Assistant key in state")
 
-            show(controller, store: store, tab: 1, keyField: keyField,
+            show(controller, store: store, tab: 1, keyField: keyField, selection: selection,
                  onClose: { closes += 1 })
             pump(0.2)
             let reopened = try settingsWindow()
@@ -267,6 +416,12 @@ final class SettingsWindowRetentionTests: XCTestCase {
             let secure = secureFields(in: reopened.contentView)
             XCTAssertTrue(secure.allSatisfy { ($0.stringValue as String).isEmpty },
                           "\(path.rawValue) reopen showed the old key")
+
+            selection.page = .assistant
+            pump(0.3)
+            let assistantReopened = visibleSecureFields(in: try settingsWindow().contentView)
+            XCTAssertTrue(assistantReopened.allSatisfy { ($0.stringValue as String).isEmpty },
+                          "\(path.rawValue) reopen showed the old Assistant key")
         }
 
         for path in ClosePath.allCases { try run(path) }
@@ -339,6 +494,27 @@ final class SettingsWindowRetentionTests: XCTestCase {
         var found = (view as? NSSecureTextField).map { [$0] } ?? []
         for sub in view.subviews { found += secureFields(in: sub) }
         return found
+    }
+
+    private func visibleSecureFields(in view: NSView?) -> [NSSecureTextField] {
+        guard let view, !view.isHidden else { return [] }
+        var found = (view as? NSSecureTextField).map { [$0] } ?? []
+        for sub in view.subviews { found += visibleSecureFields(in: sub) }
+        return found
+    }
+
+    private func type(into field: NSSecureTextField, _ text: String) throws {
+        let window = try XCTUnwrap(field.window, "the key field had no window")
+        window.makeFirstResponder(field)
+        let editor = try XCTUnwrap(window.fieldEditor(true, for: field) as? NSTextView,
+                                   "the key field had no field editor")
+        XCTAssertTrue(window.firstResponder === editor, "the field editor was not first responder")
+        editor.insertText(text, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+        pump(0.05)
+    }
+
+    private func aboutTicks(_ probe: AboutLiveProbe) -> Int {
+        probe.rootSamples + probe.matrixSamples + probe.companionSamples + probe.iconSamples
     }
 
     private func aboutHost(in view: NSView?) -> DotPageScrollHostView? {

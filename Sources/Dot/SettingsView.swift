@@ -9,6 +9,9 @@ import SwiftUI
 @MainActor
 final class SettingsReplaySelection {
     var page: SettingsView.Page = .general
+    var microphoneUIDs: [String] = []
+    var defaultInputUID: String?
+    var aboutProbe: AboutLiveProbe?
 }
 
 /// The tab a retained Settings window should show on the next presentation.
@@ -19,6 +22,8 @@ final class SettingsPageRequest {
     var tab: Int
     var providers: [MenuProvider]
     var revision = 0
+    var microphoneDevices: [MicrophoneDevice] = []
+    var defaultInputUID: String?
 
     init(tab: Int, providers: [MenuProvider]) {
         self.tab = tab
@@ -91,6 +96,17 @@ struct SettingsView: View {
 
     private var effectiveProviders: [MenuProvider] {
         pageRequest?.providers ?? providers
+    }
+
+    private var effectiveMicrophoneDevices: [MicrophoneDevice] {
+        if let pageRequest, !pageRequest.microphoneDevices.isEmpty {
+            return pageRequest.microphoneDevices
+        }
+        return microphoneDevices
+    }
+
+    private var effectiveDefaultInputUID: String? {
+        pageRequest?.defaultInputUID ?? defaultInputUID
     }
     /// The page the caller asked for. A later `show(tab:)` can move the
     /// already-open window to another page.
@@ -173,6 +189,9 @@ struct SettingsView: View {
     @State private var isLoadingModels = false
     @State private var isCustomModelSelected = false
     @FocusState private var focusedField: Field?
+    /// Forces the secure field to rebuild after a close, so a field editor
+    /// cannot put typed text back into the cleared binding.
+    @State private var keyFieldClearRevision = 0
 
     /// Creates the settings.
     ///
@@ -287,6 +306,7 @@ struct SettingsView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .dotSettingsDidClose)) { _ in
             keyField.text = ""
+            keyFieldClearRevision &+= 1
         }
         .onAppear {
             guard handledShowRevision == 0 || pageRequest == nil else { return }
@@ -490,14 +510,20 @@ struct SettingsView: View {
         } else {
             refreshAccessibilityStatusAsync()
         }
-        if defaultInputUID == nil {
-            defaultInputUID = defaultInputUIDOverride
-                ?? (headless ? nil : MicrophoneCatalog.recordingDeviceUID(configured: nil))
-        }
-        guard !headless else { return }
-        if microphoneDevices.isEmpty {
+        defaultInputUID = defaultInputUIDOverride
+            ?? (headless ? nil : MicrophoneCatalog.recordingDeviceUID(configured: nil))
+        if !headless {
             microphoneDevices = MicrophoneCatalog.devices()
         }
+        if let pageRequest {
+            pageRequest.microphoneDevices = microphoneDevices
+            pageRequest.defaultInputUID = defaultInputUID
+        }
+        #if DEBUG
+        replaySelection?.microphoneUIDs = microphoneDevices.map(\.uid)
+        replaySelection?.defaultInputUID = defaultInputUID
+        #endif
+        guard !headless else { return }
         Task.detached(priority: .utility) {
             LaunchAtLogin.refresh()
             let enabled = LaunchAtLogin.isEnabled
@@ -743,7 +769,7 @@ struct SettingsView: View {
     /// The device the calibration row is about: the chosen one, or the one the
     /// system default resolves to.
     private var calibrationDeviceUID: String? {
-        configurationDeviceUID ?? defaultInputUID
+        configurationDeviceUID ?? effectiveDefaultInputUID
     }
 
     private var configurationDeviceUID: String? {
@@ -765,7 +791,7 @@ struct SettingsView: View {
     /// surfaces cannot disagree about what is a microphone.
     private var microphoneOptions: [DotSelectOption<String>] {
         MicrophoneDirectory.options(
-            devices: microphoneDevices,
+            devices: effectiveMicrophoneDevices,
             configuredUID: config.microphoneDeviceUID
         ).map { option in
             DotSelectOption(value: option.uid, title: option.name)
@@ -935,6 +961,7 @@ struct SettingsView: View {
             SettingsRow("API key") {
                 HStack(spacing: 8) {
                     SecureField(keyPlaceholder, text: $keyField.text)
+                        .id(keyFieldClearRevision)
                         .modifier(DotFieldStyle(focused: focusedField == .apiKey))
                         .focused($focusedField, equals: .apiKey)
                         .disabled(selectedPreset.key == ProviderPreset.KeyRequirement.none)
@@ -2427,13 +2454,22 @@ struct SettingsView: View {
 
     // MARK: - About
 
+    private var aboutProbe: AboutLiveProbe? {
+        #if DEBUG
+        return replaySelection?.aboutProbe
+        #else
+        return nil
+        #endif
+    }
+
     private var aboutPage: some View {
         AboutPage(
             version: version,
             build: buildNumber,
             previewUpdate: aboutUpdatePreview,
             onOpenWelcome: onOpenWelcome,
-            onOpenLog: { SystemAction.revealLog() }
+            onOpenLog: { SystemAction.revealLog() },
+            probe: aboutProbe
         )
     }
 
