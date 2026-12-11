@@ -368,6 +368,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var firstUseWarmUpRan = false
     private var firstUseWarmUpObservers: [NotificationObserverBox] = []
 
+#if DEBUG
+    /// Lets one test enable launch scheduling inside XCTest, where the app's
+    /// normal test isolation keeps every launch side effect off.
+    static var firstUseWarmUpSchedulingOverride = false
+    /// Lets a test supply window state without ordering a window on screen.
+    static var firstUseWarmUpWindowStatesOverride: [HUDWarmUpGate.WindowState]?
+#endif
+
     /// The state of the app.
     enum State {
         case idle
@@ -1211,21 +1219,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// After the launch card has gone and the app has been idle for a second,
     /// build the card shapes the first take will need. Test processes do not
     /// start one; their probe calls the warm-up directly when its arm asks for it.
+    private static var warmUpWindowStatesAllowed: Bool {
+        #if DEBUG
+        if let override = firstUseWarmUpWindowStatesOverride {
+            return HUDWarmUpGate.permitsStart(states: override)
+        }
+        #endif
+        return HUDWarmUpGate.permitsStart(windows: NSApp.windows)
+    }
+
     private func scheduleFirstUseWarmUp() {
-        guard !SingleInstance.runsUnderXCTest(), !firstUseWarmUpRan else { return }
+        let schedulingAllowed: Bool
+        #if DEBUG
+        schedulingAllowed = Self.firstUseWarmUpSchedulingOverride || !SingleInstance.runsUnderXCTest()
+        #else
+        schedulingAllowed = !SingleInstance.runsUnderXCTest()
+        #endif
+        guard schedulingAllowed, !firstUseWarmUpRan else { return }
         installFirstUseWarmUpObservers()
-        guard state == .idle, !hud.isVisible,
-              HUDWarmUpGate.permitsStart(windows: NSApp.windows) else { return }
+        // HUD.hide() calls onHide before it clears model.isVisible. The delayed
+        // task is the first point where visibility can be trusted, so only the
+        // app state and the window gate are checked here.
+        guard state == .idle, Self.warmUpWindowStatesAllowed else { return }
         firstUseWarmUpTask?.cancel()
         firstUseWarmUpTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(1))
             guard let self else { return }
+            guard !Task.isCancelled else { return }
             guard self.state == .idle else {
                 self.stopFirstUseWarmUpObservers()
                 return
             }
-            guard !self.hud.isVisible,
-                  HUDWarmUpGate.permitsStart(windows: NSApp.windows) else { return }
+            guard !self.hud.isVisible, Self.warmUpWindowStatesAllowed else { return }
             self.firstUseWarmUpRan = true
             self.stopFirstUseWarmUpObservers()
             self.hud.warmUpFirstUse()
@@ -1256,6 +1281,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NotificationCenter.default.removeObserver(observer.value)
         }
     }
+
+    /// The take builds the same cards the warm-up would have built, and a
+    /// take started over the launch card ends without that card's hide.
+    private func endFirstUseWarmUpForTake() {
+        stopFirstUseWarmUpObservers()
+        firstUseWarmUpTask?.cancel()
+        firstUseWarmUpRan = true
+        launchCardShown = false
+    }
+
+#if DEBUG
+    func debugMarkLaunchCardShown() {
+        launchCardShown = true
+    }
+
+    var debugFirstUseWarmUpRan: Bool { firstUseWarmUpRan }
+
+    /// Runs what `beginRecording()` runs for the warm-up when a take really
+    /// starts, without opening the microphone in a test.
+    func debugNoteTakeStarted() {
+        endFirstUseWarmUpForTake()
+    }
+#endif
 
     /// Tells the ready card which service dictation goes to, and a masked hint
     /// of the key in use. The key is served from the credential cache, so this
@@ -1708,12 +1756,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         startedFromHotkey = false
         startedFromMouse = false
-        // The take builds the same cards the warm-up would have built, and a
-        // take started over the launch card ends without that card's hide.
-        stopFirstUseWarmUpObservers()
-        firstUseWarmUpTask?.cancel()
-        firstUseWarmUpRan = true
-        launchCardShown = false
+        endFirstUseWarmUpForTake()
         // A take that actually starts clears the previous rewrite layer. A
         // press that ended early leaves the visible transcript and its edit
         // session alone.
