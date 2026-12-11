@@ -455,6 +455,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hud.setSpectrumProvider { [weak self] in
             self?.recorder.spectrum ?? .zero
         }
+        hud.setVisualizerAudioReader(recorder.visualizerReader)
         FrameDropMonitor.shared.hudScreen = { [weak hud] in hud?.panelScreen }
         hud.onRenderActivityChange = { [weak self] active in
             self?.heartbeat.setHUDActive(active)
