@@ -157,8 +157,8 @@ final class EditMenuTests: XCTestCase {
         let length = (textView.string as NSString).length
         textView.setSelectedRange(NSRange(location: length - 3, length: 3))
         textView.delete(nil)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         XCTAssertEqual(saved.text, "Original prompt ag")
+        endEvent()
         let reset = "A much longer prompt that was reset from outside"
         saved.text = reset
         host.rootView = editor()
@@ -171,10 +171,11 @@ final class EditMenuTests: XCTestCase {
     }
 
     /// A prompt editor that takes another's place, as choosing another style
-    /// does, never undoes the typing made in the editor it replaced.
+    /// does, starts with nothing to undo.
     ///
-    /// That typing is registered with the window, and undoing it would write
-    /// the older text back into the first style's prompt.
+    /// Typing is registered with the window, so the window would otherwise keep
+    /// the replaced editor's edits, and Command-Z in the new editor would act
+    /// on a field that is gone.
     func testCommandZInANewPromptEditorNeverUndoesTheEditorItReplaced() throws {
         FontFixture.register()
         let first = TextBox("The first style's prompt")
@@ -271,6 +272,13 @@ final class EditMenuTests: XCTestCase {
     private func type(_ text: String, into textView: NSTextView) {
         textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
         textView.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        endEvent()
+    }
+
+    /// Lets the run loop close the open undo group, as it does after each
+    /// event. Both editors write their text back before the edit returns, so
+    /// only the undo group waits on this pass.
+    private func endEvent() {
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
     }
 
