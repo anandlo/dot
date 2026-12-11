@@ -105,8 +105,13 @@ struct AboutMarkPointerRegion: NSViewRepresentable {
     let enabled: Bool
     let onMove: (CGPoint?) -> Void
     var onClick: (CGPoint) -> Void = { _ in }
+    /// Reports the plate's size before each point, so the disc's corner is
+    /// measured on the plate the point belongs to.
+    var onSize: (CGSize) -> Void = { _ in }
 
-    func makeCoordinator() -> Coordinator { Coordinator(onMove: onMove, onClick: onClick) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onMove: onMove, onClick: onClick, onSize: onSize)
+    }
 
     func makeNSView(context: Context) -> AboutMarkTrackingView {
         let view = AboutMarkTrackingView()
@@ -117,6 +122,7 @@ struct AboutMarkPointerRegion: NSViewRepresentable {
     func updateNSView(_ nsView: AboutMarkTrackingView, context: Context) {
         context.coordinator.onMove = onMove
         context.coordinator.onClick = onClick
+        context.coordinator.onSize = onSize
         context.coordinator.setEnabled(enabled, in: nsView)
     }
 
@@ -128,6 +134,7 @@ struct AboutMarkPointerRegion: NSViewRepresentable {
     final class Coordinator {
         var onMove: (CGPoint?) -> Void
         var onClick: (CGPoint) -> Void
+        var onSize: (CGSize) -> Void
         private var area: NSTrackingArea?
         private var clickMonitor: Any?
         /// The owner's identity, not a weak window. AppKit can hand back a
@@ -137,9 +144,14 @@ struct AboutMarkPointerRegion: NSViewRepresentable {
         private weak var view: AboutMarkTrackingView?
         private var observers: [NSObjectProtocol] = []
 
-        init(onMove: @escaping (CGPoint?) -> Void, onClick: @escaping (CGPoint) -> Void = { _ in }) {
+        init(
+            onMove: @escaping (CGPoint?) -> Void,
+            onClick: @escaping (CGPoint) -> Void = { _ in },
+            onSize: @escaping (CGSize) -> Void = { _ in }
+        ) {
             self.onMove = onMove
             self.onClick = onClick
+            self.onSize = onSize
         }
 
         func setEnabled(_ enabled: Bool, in view: AboutMarkTrackingView) {
@@ -150,7 +162,9 @@ struct AboutMarkPointerRegion: NSViewRepresentable {
             self.view = view
             view.onMove = { [weak self] point in self?.onMove(point) }
             view.onClick = { [weak self] point in self?.onClick(point) }
+            view.onSize = { [weak self] size in self?.onSize(size) }
             view.onWindowChange = { [weak self] window in self?.watch(window) }
+            if view.bounds.width > 0, view.bounds.height > 0 { onSize(view.bounds.size) }
             install(in: view)
             watch(view.window)
         }
@@ -226,6 +240,7 @@ struct AboutMarkPointerRegion: NSViewRepresentable {
             clickMonitor = nil
             view.onMove = nil
             view.onClick = nil
+            view.onSize = nil
             view.onWindowChange = nil
         }
     }
@@ -237,6 +252,8 @@ struct AboutMarkPointerRegion: NSViewRepresentable {
 final class AboutMarkTrackingView: NSView {
     var onMove: ((CGPoint?) -> Void)?
     var onClick: ((CGPoint) -> Void)?
+    /// The view's size, reported before each point and after each resize.
+    var onSize: ((CGSize) -> Void)?
     var onWindowChange: ((NSWindow?) -> Void)?
     var isActiveProvider: () -> Bool = { NSApp.isActive }
     lazy var isKeyWindowProvider: () -> Bool = { [weak self] in self?.window?.isKeyWindow ?? false }
@@ -253,6 +270,11 @@ final class AboutMarkTrackingView: NSView {
         onWindowChange?(window)
     }
 
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if newSize.width > 0, newSize.height > 0 { onSize?(newSize) }
+    }
+
     override func mouseEntered(with event: NSEvent) { report(event) }
     override func mouseMoved(with event: NSEvent) { report(event) }
     override func mouseExited(with event: NSEvent) { onMove?(nil) }
@@ -264,6 +286,7 @@ final class AboutMarkTrackingView: NSView {
         else { return }
         let point = convert(locationInWindow, from: nil)
         guard bounds.contains(point) else { return }
+        onSize?(bounds.size)
         onClick?(CGPoint(x: point.x, y: bounds.height - point.y))
     }
 
@@ -274,6 +297,7 @@ final class AboutMarkTrackingView: NSView {
         }
         let point = window == nil ? event.locationInWindow : convert(event.locationInWindow, from: nil)
         guard bounds.width > 0, bounds.height > 0 else { return }
+        onSize?(bounds.size)
         // AppKit's view origin is the bottom-left; the plate's is the top-left.
         onMove?(CGPoint(x: point.x, y: bounds.height - point.y))
     }
@@ -381,6 +405,10 @@ final class AboutLiveProbe: ObservableObject {
     var freezeRootClock = false
     /// How many times the matrix leaf evaluated its canvas.
     var matrixSamples = 0
+    /// How many times the companion leaf evaluated its canvas.
+    var companionSamples = 0
+    /// How many times a row's icon leaf evaluated its body.
+    var iconSamples = 0
     /// The store this page created, held weakly so a teardown test can prove
     /// it was released.
     weak var store: AboutMotionStore?
@@ -438,6 +466,19 @@ extension EnvironmentValues {
     }
 }
 
+/// An Increase Contrast answer a host can set in addition to the system
+/// setting, for the same reason as ``AboutReduceMotionKey``.
+struct AboutIncreaseContrastKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var aboutIncreaseContrast: Bool {
+        get { self[AboutIncreaseContrastKey.self] }
+        set { self[AboutIncreaseContrastKey.self] = newValue }
+    }
+}
+
 @MainActor
 struct AboutPage: View {
     /// The version to show, exactly as the bundle declares it.
@@ -486,6 +527,8 @@ struct AboutPage: View {
 
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.aboutReduceMotion) private var forcedReduceMotion
+    @Environment(\.aboutIncreaseContrast) private var forcedIncreaseContrast
+    @State private var systemIncreaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
     @FocusState private var controlFocused: Bool
     @FocusState private var copyFocused: Bool
     @FocusState private var internalFocusedRow: Int?
@@ -526,6 +569,11 @@ struct AboutPage: View {
 
     private var reducesMotion: Bool {
         forcedReduceMotion || systemReduceMotion || DotMotion.reducesMotion
+    }
+
+    /// Increase Contrast keeps the disc parked in its corner.
+    private var increasesContrast: Bool {
+        forcedIncreaseContrast || systemIncreaseContrast
     }
 
     private var shouldReportMotionFrames: Bool {
@@ -610,6 +658,17 @@ struct AboutPage: View {
             focusChanged(target)
         }
         .onChange(of: reducesMotion) { resetMotion() }
+        .onChange(of: increasesContrast) { _, value in
+            store?.setIncreaseContrast(value)
+        }
+        .onReceive(
+            NSWorkspace.shared.notificationCenter.publisher(
+                for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
+            )
+        ) { _ in
+            let value = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            if systemIncreaseContrast != value { systemIncreaseContrast = value }
+        }
     }
 
     // MARK: The drawn page
@@ -665,10 +724,13 @@ struct AboutPage: View {
 
     /// The matte plate carries the name, the update control and the colophon.
     ///
-    /// The white disc and the lattice are one matrix leaf behind the text, so
-    /// the hole and the disc can never disagree: both are placed from the same
-    /// presented offset. Each content group reads the same store clock through
-    /// its own entrance wrapper.
+    /// The porcelain disc and the lattice are one matrix leaf behind the
+    /// text, so the hole and the disc can never disagree: both are placed from
+    /// the same presented pose. Away from its corner the disc becomes a white
+    /// dot drawn above everything on the plate with a difference blend; the
+    /// plate is one compositing group over its opaque fill, so the dot inverts
+    /// exactly the plate's own pixels and nothing outside it. Each content
+    /// group reads the same store clock through its own entrance wrapper.
     private func plate(context: AboutMotionContext) -> some View {
         ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: DotTheme.cardCorner, style: .continuous)
@@ -682,10 +744,12 @@ struct AboutPage: View {
                     .aboutFrame("rule")
                 colophon(context: context)
             }
+            companionLayer(context: context)
             markReporter(context: context)
         }
         .frame(maxWidth: .infinity)
         .coordinateSpace(name: Self.plateSpace)
+        .compositingGroup()
         .clipShape(
             RoundedRectangle(cornerRadius: DotTheme.cardCorner, style: .continuous)
         )
@@ -707,7 +771,8 @@ struct AboutPage: View {
         AboutMarkPointerRegion(
             enabled: !reducesMotion,
             onMove: { point in handlePointer(point) },
-            onClick: { point in handlePlateClick(point) }
+            onClick: { point in handlePlateClick(point) },
+            onSize: { size in store?.plateSize = size }
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .aboutFrame("markRegion")
@@ -766,8 +831,23 @@ struct AboutPage: View {
             previewClock: context.clock,
             previewTime: context.time,
             frames: knockoutFrames,
-            now: context.now,
+            now: context.frameNow,
             onCanvasDraw: onCanvasDraw
+        )
+    }
+
+    /// The white dot the disc becomes away from its corner, composited with
+    /// a difference blend over everything on the plate. It is never a hit
+    /// target: clicks keep their real event coordinates.
+    private func companionLayer(context: AboutMotionContext) -> some View {
+        AboutCompanionLeaf(
+            store: context.store,
+            entranceTime: context.entranceTime,
+            probe: probe,
+            preview: context.clock == nil ? context.sample : nil,
+            previewClock: context.clock,
+            previewTime: context.time,
+            now: context.frameNow
         )
     }
 
@@ -826,7 +906,9 @@ struct AboutPage: View {
                             if currentUpdate == .checking {
                                 AboutUpdateCheckingRim(
                                     reduceMotion: reducesMotion,
-                                    isStaticPreview: previewUpdate != nil
+                                    isStaticPreview: previewUpdate != nil,
+                                    store: context.store,
+                                    now: context.frameNow
                                 )
                             }
                         }
@@ -1153,7 +1235,7 @@ struct AboutPage: View {
                 highlightNamespace: destinationsHighlight,
                 onEngaged: { engaged in probe?.rowEngaged?(index, engaged) }
             ) { values in
-                SettingsRow(title, symbol: symbol) {
+                SettingsRow(title, symbol: symbol, symbolView: rowIcon(symbol, index: index, context: context)) {
                     HStack(spacing: 8) {
                         if let detail {
                             Text(detail)
@@ -1175,6 +1257,7 @@ struct AboutPage: View {
         .focused($internalFocusedRow, equals: index)
         .onHover { inside in
             if DotScrollInteraction.isScrolling {
+                store?.leaveIcon(index)
                 if hoveredRow == index { hoveredRow = nil }
                 return
             }
@@ -1246,7 +1329,7 @@ struct AboutPage: View {
                 highlightNamespace: actionsHighlight,
                 onEngaged: { engaged in probe?.rowEngaged?(index, engaged) }
             ) { values in
-                SettingsRow(title, symbol: symbol) {
+                SettingsRow(title, symbol: symbol, symbolView: rowIcon(symbol, index: index, context: context)) {
                     Image(systemName: "chevron.right")
                         .font(DotType.font(10, .semibold))
                         .foregroundStyle(DotTheme.ink3)
@@ -1259,6 +1342,7 @@ struct AboutPage: View {
         .focused($internalFocusedRow, equals: index)
         .onHover { inside in
             if DotScrollInteraction.isScrolling {
+                store?.leaveIcon(index)
                 if hoveredRow == index { hoveredRow = nil }
                 return
             }
@@ -1272,6 +1356,18 @@ struct AboutPage: View {
             guard !DotScrollInteraction.isScrolling else { return }
             handleRowHover(index, phase)
         }
+    }
+
+    /// The row's symbol as a leaf that can play its icon, or `nil` for a
+    /// symbol without one.
+    private func rowIcon(_ symbol: String, index: Int, context: AboutMotionContext) -> AnyView? {
+        guard let icon = AboutRowIcon(rawValue: symbol) else { return nil }
+        return AnyView(AboutRowIconLeaf(
+            icon: icon,
+            state: context.sample == nil && context.clock == nil ? context.store?.iconState(index) : nil,
+            now: context.frameNow,
+            probe: context.probe
+        ))
     }
 
     // MARK: Row feedback
@@ -1305,10 +1401,22 @@ struct AboutPage: View {
         }
     }
 
+    /// The rim that runs around the control while a check is in flight.
+    ///
+    /// Its head turns 290 degrees a second from the moment the check began.
+    /// The time is the store's: the check's start is the store's anchor and
+    /// every frame's reading is the one the matrix and the disc draw at, so
+    /// the rim and the checking fronts it accompanies share one clock. Its
+    /// tick lasts as long as the request, which can outlive the fronts by
+    /// seconds, so the rim keeps a schedule of its own rather than holding
+    /// the matrix's pause loop awake.
     private struct AboutUpdateCheckingRim: View {
         let reduceMotion: Bool
         let isStaticPreview: Bool
-        @State private var startedAt = Date()
+        let store: AboutMotionStore?
+        let now: @MainActor @Sendable () -> Double
+
+        static let degreesPerSecond: Double = 290
 
         var body: some View {
             if reduceMotion {
@@ -1318,12 +1426,15 @@ struct AboutPage: View {
                 )
             } else if isStaticPreview {
                 rim(head: 35, trail: 110)
-            } else {
-                TimelineView(.animation) { timeline in
-                    let elapsed = max(0, timeline.date.timeIntervalSince(startedAt))
-                    let head = (elapsed * 290).truncatingRemainder(dividingBy: 360)
+            } else if let store {
+                TimelineView(.animation) { _ in
+                    let elapsed = store.checkingElapsed(at: now()) ?? 0
+                    let head = (elapsed / 1000 * Self.degreesPerSecond)
+                        .truncatingRemainder(dividingBy: 360)
                     rim(head: head, trail: 110)
                 }
+            } else {
+                rim(head: 0, trail: 110)
             }
         }
 
@@ -1459,6 +1570,7 @@ struct AboutPage: View {
     private func handleRowHover(_ row: Int, _ phase: HoverPhase) {
         switch phase {
         case .active(let point):
+            store?.enterIcon(row)
             if store?.lastHoverPoint != point {
                 store?.lastHoverPoint = point
                 if lastRowInput != .pointer { lastRowInput = .pointer }
@@ -1472,6 +1584,7 @@ struct AboutPage: View {
     /// A late end from a row that is no longer hovered changes nothing: the
     /// pointer has already moved to another row, and that row keeps the intent.
     private func rowHoverEnded(_ row: Int) {
+        store?.leaveIcon(row)
         guard hoveredRow == row else { return }
         hoveredRow = nil
         store?.lastHoverPoint = nil
@@ -1589,6 +1702,7 @@ struct AboutPage: View {
 
     private func attach(_ store: AboutMotionStore) {
         store.setReduceMotion(reducesMotion)
+        store.setIncreaseContrast(increasesContrast)
         store.attach()
         installProbe()
         probe?.store = store
@@ -1767,7 +1881,11 @@ private struct AboutMatrixLeaf: View {
             drawGrazingSheen(&context, size: size, input: input)
             drawDots(&context, motion: motion)
             drawPacket(&context, size: size, motion: motion)
-            drawDisc(&context, size: size, input: input)
+            // Parked, the porcelain disc is part of the plate. Once it has
+            // left, the companion leaf draws it over the white dot instead.
+            if input.reduceMotion || input.companion == nil {
+                drawDisc(&context, size: size, input: input)
+            }
             onCanvasDraw?((CFAbsoluteTimeGetCurrent() - start) * 1000)
         }
     }
@@ -1804,28 +1922,29 @@ private struct AboutMatrixLeaf: View {
         )
     }
 
+    /// Every dot at its own radius and place, filled in sixteen opacity
+    /// buckets so a frame is sixteen fills however many dots are lit.
     private func drawDots(_ context: inout GraphicsContext, motion: AboutMatrixMotion) {
         let bucketCount = 16
-        var buckets = [Path](repeating: Path(), count: bucketCount)
+        let buckets = (0..<bucketCount).map { _ in CGMutablePath() }
         var hasBucket = [Bool](repeating: false, count: bucketCount)
         for dot in motion.dots {
             let energy = min(1, max(0, dot.energy))
             let bucket = min(bucketCount - 1, Int((energy * Double(bucketCount - 1)).rounded()))
-            let diameter = AboutMotion.Matrix.dotDiameter
-                + AboutMotion.Matrix.dotGrowth * energy
-            let rect = CGRect(
-                x: dot.x - diameter / 2,
-                y: dot.y - diameter / 2,
-                width: diameter,
-                height: diameter
-            )
-            buckets[bucket].addEllipse(in: rect)
+            let radius = max(0, dot.radius)
+            guard radius > 0 else { continue }
+            buckets[bucket].addEllipse(in: CGRect(
+                x: dot.x + dot.offsetX - radius,
+                y: dot.y + dot.offsetY - radius,
+                width: radius * 2,
+                height: radius * 2
+            ))
             hasBucket[bucket] = true
         }
         for bucket in 0..<bucketCount where hasBucket[bucket] {
             let energy = Double(bucket) / Double(bucketCount - 1)
             context.fill(
-                buckets[bucket],
+                Path(buckets[bucket]),
                 with: .color(
                     AboutDialInk.value.opacity(AboutMotion.Matrix.dotOpacity * energy)
                 )
@@ -1862,17 +1981,33 @@ private struct AboutMatrixLeaf: View {
         }
     }
 
-    /// The sculpted porcelain resonator dome, drawn from the same offset as
-    /// the lattice hole so the two stay locked together.
+    /// The parked porcelain disc, the plate's own mark.
     private func drawDisc(
         _ context: inout GraphicsContext,
         size: CGSize,
         input: AboutMotionInput
     ) {
-        let offset = AboutMotion.Matrix.discOffset(input)
-        let centre = AboutMotion.Plate.discCentre(plateSize: size)
-        let movedCentre = CGPoint(x: centre.x + offset.x, y: centre.y + offset.y)
-        let radius = AboutMotion.Plate.discDiameter / 2
+        AboutDiscDrawing.porcelain(&context, size: size, input: input, opacity: 1)
+    }
+}
+
+/// The corner disc's porcelain face, shared by the plate and the companion.
+enum AboutDiscDrawing {
+    /// The sculpted porcelain resonator dome, drawn from the same pose as the
+    /// lattice hole so the two stay locked together. Parked it is drawn
+    /// exactly as it always was.
+    static func porcelain(
+        _ context: inout GraphicsContext,
+        size: CGSize,
+        input: AboutMotionInput,
+        opacity: Double
+    ) {
+        let pose = AboutMotion.companionPose(input: input, plateSize: size)
+        guard opacity > 0.001 else { return }
+        var disc = context
+        if opacity < 1 { disc.opacity = opacity }
+        let movedCentre = pose.centre
+        let radius = pose.diameter / 2
         let rect = CGRect(
             x: movedCentre.x - radius,
             y: movedCentre.y - radius,
@@ -1893,7 +2028,7 @@ private struct AboutMatrixLeaf: View {
             highlightCentre = CGPoint(x: movedCentre.x - 4.5, y: movedCentre.y - 4.5)
         }
         let shape = Path(ellipseIn: rect)
-        context.fill(
+        disc.fill(
             shape,
             with: .radialGradient(
                 Gradient(stops: [
@@ -1907,11 +2042,80 @@ private struct AboutMatrixLeaf: View {
                 endRadius: radius * 1.15
             )
         )
-        context.stroke(
+        disc.stroke(
             shape,
             with: .color(AboutDialInk.edge.opacity(0.10)),
             lineWidth: 0.75
         )
+    }
+}
+
+/// The white dot the disc becomes once it leaves its corner.
+///
+/// It is drawn above everything on the plate with a difference blend, inside
+/// the plate's compositing group, so the title, the tagline, the cells, the
+/// controls and the lattice under it are inverted and nothing outside it is
+/// touched. It reads the same store, the same frame reading and the same
+/// pause state as the matrix leaf, which cuts its hole from the same pose, so
+/// the dot and the hole are always drawn at one instant. Parked, the leaf
+/// draws nothing and the porcelain disc in the matrix leaf is the whole mark.
+private struct AboutCompanionLeaf: View {
+    let store: AboutMotionStore?
+    let entranceTime: Double?
+    let probe: AboutLiveProbe?
+    let preview: AboutMotionInput?
+    let previewClock: AboutMotionClock?
+    let previewTime: Double?
+    let now: @MainActor @Sendable () -> Double
+
+    var body: some View {
+        Group {
+            if let preview {
+                canvas(input: preview)
+            } else if let previewClock, let previewTime {
+                canvas(input: previewClock.input(at: previewTime))
+            } else if let entranceTime, let store {
+                canvas(input: store.input(at: entranceTime))
+            } else if let store {
+                let _ = store.revision
+                if store.paused {
+                    canvas(input: store.input(at: now()))
+                } else {
+                    running(store)
+                }
+            } else {
+                canvas(input: AboutMotionInput())
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func running(_ store: AboutMotionStore) -> some View {
+        let _ = now()
+        return TimelineView(.animation) { _ in
+            canvas(input: store.input(at: now()))
+        }
+    }
+
+    /// The white dot at full strength under the porcelain face, which fades
+    /// out over the first 24 points alone. Crossfading two half-opaque layers,
+    /// one of them a difference, would pass through a grey disc.
+    private func canvas(input: AboutMotionInput) -> some View {
+        probe?.companionSamples += 1
+        return ZStack {
+            Canvas { context, size in
+                guard !input.reduceMotion, input.companion != nil else { return }
+                let pose = AboutMotion.companionPose(input: input, plateSize: size)
+                context.fill(Path(pose.cgPath), with: .color(.white))
+            }
+            .blendMode(.difference)
+            Canvas { context, size in
+                guard !input.reduceMotion, input.companion != nil else { return }
+                let pose = AboutMotion.companionPose(input: input, plateSize: size)
+                AboutDiscDrawing.porcelain(&context, size: size, input: input, opacity: 1 - pose.inversion)
+            }
+        }
     }
 }
 
@@ -1940,6 +2144,13 @@ private struct AboutMotionContext {
     /// its full input at this time; the root never reads pointer, update,
     /// focus or revision state. `nil` outside the entrance.
     var entranceTime: Double? = nil
+
+    /// The reading every leaf that ticks in a frame shares: the store's one
+    /// sample per frame, or the plain clock when there is no store.
+    var frameNow: @MainActor @Sendable () -> Double {
+        if let store { return { store.frameNow() } }
+        return now
+    }
 }
 
 /// The plate's one entrance clock.

@@ -70,6 +70,13 @@ struct AboutRippleAnchor: Equatable, Sendable {
     var startedAt: Double
 }
 
+/// The corner disc's sprung centre and velocity while it keeps the pointer
+/// company, in plate-local points and points per second.
+struct AboutCompanionState: Equatable, Sendable {
+    var centre: CGPoint
+    var velocity: CGVector
+}
+
 /// Everything the plate's motion is a function of.
 ///
 /// The struct holds no clock, no pointer and no window: a render and the live
@@ -103,10 +110,15 @@ struct AboutMotionInput: Equatable, Sendable {
     var focusedControl: AboutFocusTarget?
     /// The update check's phase and elapsed time.
     var update: AboutUpdatePhase
-    /// Active damped acoustic ripples on the plate.
+    /// Live click ripples on the plate.
     var ripples: [AboutRipple]
     /// Whether the person asked for stillness.
     var reduceMotion: Bool
+    /// The corner disc's sprung state while it is away from its corner, or
+    /// `nil` while it is parked.
+    var companion: AboutCompanionState?
+    /// Whether the companion's spring has finished travelling.
+    var companionSettled: Bool
 
     init(
         entranceElapsed: Double? = nil,
@@ -121,7 +133,9 @@ struct AboutMotionInput: Equatable, Sendable {
         focusedControl: AboutFocusTarget? = nil,
         update: AboutUpdatePhase = .idle,
         ripples: [AboutRipple] = [],
-        reduceMotion: Bool = false
+        reduceMotion: Bool = false,
+        companion: AboutCompanionState? = nil,
+        companionSettled: Bool = true
     ) {
         self.entranceElapsed = entranceElapsed
         self.pointer = pointer
@@ -136,6 +150,8 @@ struct AboutMotionInput: Equatable, Sendable {
         self.update = update
         self.ripples = ripples
         self.reduceMotion = reduceMotion
+        self.companion = companion
+        self.companionSettled = companionSettled
     }
 }
 
@@ -171,10 +187,21 @@ struct AboutRowMotion: Equatable, Sendable {
 
 /// One lit point of the matrix lattice.
 struct AboutMatrixDot: Equatable, Sendable {
+    /// The lattice point the dot belongs to.
     var x: Double
     var y: Double
     /// Zero through one, after every contribution and the text knockout.
     var energy: Double
+    /// How far the ripples carry the dot from its lattice point, in points.
+    var offsetX: Double = 0
+    var offsetY: Double = 0
+    /// How much the ripples grow or shrink the dot's radius, in points.
+    var radiusDelta: Double = 0
+
+    /// The radius the dot is drawn at: the energy's growth plus the ripples'.
+    var radius: Double {
+        (AboutMotion.Matrix.dotDiameter + AboutMotion.Matrix.dotGrowth * energy) / 2 + radiusDelta
+    }
 }
 
 /// The matrix direction's dots and its update packet.
@@ -194,8 +221,58 @@ struct AboutMotionPresentation: Equatable, Sendable {
     var colophon: AboutContentMotion
     var rows: [AboutRowMotion]
     var matrix: AboutMatrixMotion
+    /// The corner disc, parked or keeping the pointer company.
+    var companion: AboutCompanionPose
 
     static let rowCount = 7
+}
+
+/// The corner disc as it is drawn in one frame.
+///
+/// Parked, it is the 66 point porcelain disc in its corner. Away from the
+/// corner it shrinks with distance, stretches along its velocity while it is
+/// small, and crossfades into a white dot that is composited with a
+/// difference blend over everything on the plate. The matrix cuts its hole
+/// from the same pose, so the hole and the disc cannot disagree.
+struct AboutCompanionPose: Equatable, Sendable {
+    /// The centre, in plate-local points.
+    var centre: CGPoint
+    /// The diameter of the circle whose area the stretched ellipse keeps.
+    var diameter: CGFloat
+    /// The ellipse's major over minor axis, one or more.
+    var stretch: CGFloat
+    /// The direction of the major axis, in radians.
+    var angle: CGFloat
+    /// Zero draws the porcelain disc, one the white difference dot.
+    var inversion: Double
+
+    var majorAxis: CGFloat { diameter * stretch.squareRoot() }
+    var minorAxis: CGFloat { diameter / stretch.squareRoot() }
+
+    /// Whether a plate point lies inside the ellipse.
+    func contains(_ point: CGPoint) -> Bool {
+        let a = majorAxis / 2
+        let b = minorAxis / 2
+        guard a > 0, b > 0 else { return false }
+        let dx = point.x - centre.x
+        let dy = point.y - centre.y
+        let u = dx * cos(angle) + dy * sin(angle)
+        let v = -dx * sin(angle) + dy * cos(angle)
+        return (u * u) / (a * a) + (v * v) / (b * b) < 1
+    }
+
+    /// The ellipse as a path in plate-local points.
+    var cgPath: CGPath {
+        let rect = CGRect(
+            x: -majorAxis / 2,
+            y: -minorAxis / 2,
+            width: majorAxis,
+            height: minorAxis
+        )
+        var transform = CGAffineTransform(translationX: centre.x, y: centre.y)
+            .rotated(by: angle)
+        return CGPath(ellipseIn: rect, transform: &transform)
+    }
 }
 
 /// The part of the page outside the matrix leaf.
@@ -373,6 +450,233 @@ struct AboutSpring: Equatable, Sendable {
         // deadline aims at half the speed threshold to stay conservative.
         let velocityTime = log(max(velocityEnvelope, 0.5) / 0.5) / decay
         return max(positionTime, velocityTime) + 0.02
+    }
+
+    /// A time after which a two-axis state stays within `distance` points of
+    /// its target and below `speed` points per second, in seconds from the
+    /// anchor.
+    ///
+    /// The bound holds for every damping. An underdamped axis is bounded by
+    /// its whole amplitude, `sqrt(a^2 + b^2) e^(-zeta omega t)`; a critically
+    /// damped one by `(|a| + |b| t) e^(-omega t)`, whose polynomial factor the
+    /// envelope in ``settleTime(distance:speed:)`` leaves out, so a critically
+    /// damped spring would otherwise be called settled while it still moves;
+    /// an overdamped one by its two terms on the slower root.
+    func boundedSettleTime(
+        position: CGPoint,
+        velocity: CGVector,
+        target: CGPoint,
+        distance: Double = 0.25,
+        speed: Double = 1
+    ) -> Double {
+        guard response > 0 else { return 0 }
+        let x0 = (Double(position.x - target.x), Double(position.y - target.y))
+        let v0 = (Double(velocity.dx), Double(velocity.dy))
+        let omega = 2 * Double.pi / response
+        let zeta = max(dampingFraction, 0.0001)
+        func norm(_ a: Double, _ b: Double) -> Double { (a * a + b * b).squareRoot() }
+
+        if zeta < 1 {
+            let damped = omega * (1 - zeta * zeta).squareRoot()
+            let bx = (v0.0 + zeta * omega * x0.0) / damped
+            let by = (v0.1 + zeta * omega * x0.1) / damped
+            let dx = -(zeta * omega * v0.0 + omega * omega * x0.0) / damped
+            let dy = -(zeta * omega * v0.1 + omega * omega * x0.1) / damped
+            let positionAmplitude = (x0.0 * x0.0 + bx * bx + x0.1 * x0.1 + by * by).squareRoot()
+            let velocityAmplitude = (v0.0 * v0.0 + dx * dx + v0.1 * v0.1 + dy * dy).squareRoot()
+            let rate = zeta * omega
+            let positionTime = max(0, log(max(positionAmplitude, distance) / distance) / rate)
+            let velocityTime = max(0, log(max(velocityAmplitude, speed) / speed) / rate)
+            return max(positionTime, velocityTime)
+        }
+
+        if zeta == 1 {
+            // x(t) = (a + b t) e^(-wt), v(t) = (c + d t) e^(-wt).
+            let a = norm(x0.0, x0.1)
+            let b = norm(v0.0 + omega * x0.0, v0.1 + omega * x0.1)
+            let c = norm(v0.0, v0.1)
+            let d = omega * b
+            return max(
+                Self.lastCrossing(p: a, q: b, rate: omega, threshold: distance),
+                Self.lastCrossing(p: c, q: d, rate: omega, threshold: speed)
+            )
+        }
+
+        let root = omega * (zeta * zeta - 1).squareRoot()
+        let slow = -zeta * omega + root
+        let fast = -zeta * omega - root
+        func terms(_ x: Double, _ v: Double) -> (Double, Double) {
+            let c1 = (v - fast * x) / (slow - fast)
+            return (c1, x - c1)
+        }
+        let tx = terms(x0.0, v0.0)
+        let ty = terms(x0.1, v0.1)
+        let positionAmplitude = norm(abs(tx.0) + abs(tx.1), abs(ty.0) + abs(ty.1))
+        let velocityAmplitude = norm(
+            abs(tx.0 * slow) + abs(tx.1 * fast),
+            abs(ty.0 * slow) + abs(ty.1 * fast)
+        )
+        let rate = -slow
+        let positionTime = max(0, log(max(positionAmplitude, distance) / distance) / rate)
+        let velocityTime = max(0, log(max(velocityAmplitude, speed) / speed) / rate)
+        return max(positionTime, velocityTime)
+    }
+
+    /// The last time `(p + q t) e^(-rate t)` equals `threshold`, or zero when
+    /// it never exceeds it after the start.
+    ///
+    /// The function rises until `1 / rate - p / q` and falls after it, so the
+    /// answer is a bisection on the falling side.
+    private static func lastCrossing(p: Double, q: Double, rate: Double, threshold: Double) -> Double {
+        func value(_ t: Double) -> Double { (p + q * t) * exp(-rate * t) }
+        let peak = q > 0 ? max(0, 1 / rate - p / q) : 0
+        guard value(peak) > threshold else { return 0 }
+        var low = peak
+        var high = max(peak, 1 / rate) + 1 / rate
+        while value(high) > threshold { high *= 2 }
+        for _ in 0..<48 {
+            let middle = (low + high) / 2
+            if value(middle) > threshold { low = middle } else { high = middle }
+        }
+        return high
+    }
+}
+
+// MARK: - Companion timeline
+
+/// The corner disc leaving its corner to keep the pointer company.
+///
+/// The disc departs on the travel spring, critically damped so the trip from
+/// the corner never swings past the pointer it is heading for. Once it has
+/// reached the pointer it follows on the tighter follow spring. When the
+/// pointer leaves, the window resigns key or the page goes, it returns on the
+/// critically damped return spring. Every change re-anchors from the presented
+/// position and velocity, so a retarget never jumps and never loses speed;
+/// the one exception is the return, which limits the speed that would carry
+/// the disc past its corner (see ``returnHome(at:)``).
+struct AboutCompanionTimeline: Equatable, Sendable {
+    enum Phase: Equatable, Sendable {
+        case travel
+        case follow
+        case returning
+    }
+
+    static let travelSpring = AboutSpring(response: 0.30, dampingFraction: 1.0)
+    static let followSpring = AboutSpring(response: 0.18, dampingFraction: 0.90)
+    static let returnSpring = AboutSpring(response: 0.36, dampingFraction: 1.0)
+    /// The travel ends once the disc's centre is this close to the pointer:
+    /// the hotspot is then inside the 14 point dot.
+    static let arrivalRadius: CGFloat = 7
+
+    /// The parked centre the disc leaves from and returns to.
+    var home: CGPoint
+    var position: CGPoint
+    var velocity: CGVector
+    var target: CGPoint
+    var anchorTime: Double
+    var phase: Phase
+    /// The moment the current anchor is within 0.25 points and 1 point per
+    /// second of its target, from ``AboutSpring/boundedSettleTime(position:velocity:target:distance:speed:)``.
+    private(set) var deadline: Double
+
+    /// Leaves the corner for `point` at `time`.
+    init(home: CGPoint, toward point: CGPoint, at time: Double) {
+        self.home = home
+        position = home
+        velocity = .zero
+        target = point
+        anchorTime = time
+        phase = .travel
+        deadline = time
+        deadline = settleDeadline(from: time)
+    }
+
+    var spring: AboutSpring {
+        switch phase {
+        case .travel: Self.travelSpring
+        case .follow: Self.followSpring
+        case .returning: Self.returnSpring
+        }
+    }
+
+    /// The presented centre and velocity at `time`. From the deadline on the
+    /// disc sits exactly on its target.
+    func sprung(at time: Double) -> (position: CGPoint, velocity: CGVector) {
+        guard time < deadline else { return (target, .zero) }
+        return spring.value(
+            at: max(0, time - anchorTime) / 1000,
+            position: position,
+            velocity: velocity,
+            target: target
+        )
+    }
+
+    /// Whether the disc has stopped moving.
+    func isSettled(at time: Double) -> Bool { time >= deadline }
+
+    /// Whether the disc is back in its corner and still.
+    func isParked(at time: Double) -> Bool {
+        phase == .returning && time >= deadline
+    }
+
+    /// The deadline the pause loop sleeps to.
+    func settleDeadline() -> Double { deadline }
+
+    /// Retargets to the pointer from the presented state.
+    ///
+    /// A disc on its way home turns back on the travel spring; a travelling
+    /// disc that has reached the pointer switches to the follow spring.
+    mutating func follow(_ point: CGPoint, at time: Double) {
+        let state = sprung(at: time)
+        switch phase {
+        case .returning:
+            phase = .travel
+        case .travel:
+            let fromOld = hypot(state.position.x - target.x, state.position.y - target.y)
+            let fromNew = hypot(state.position.x - point.x, state.position.y - point.y)
+            if min(fromOld, fromNew) <= Self.arrivalRadius { phase = .follow }
+        case .follow:
+            break
+        }
+        position = state.position
+        velocity = state.velocity
+        target = point
+        anchorTime = time
+        deadline = settleDeadline(from: time)
+    }
+
+    /// Sends the disc home from the presented state.
+    ///
+    /// The velocity is kept, except the part of it on either axis that is
+    /// heading home faster than the return spring's own rate. A critically
+    /// damped spring whose velocity points at its target faster than `omega`
+    /// times the remaining distance crosses the target before it settles; at
+    /// exactly that speed it only decays, so the disc never passes its corner
+    /// and swells back with no overshoot.
+    mutating func returnHome(at time: Double) {
+        let state = sprung(at: time)
+        let omega = 2 * Double.pi / Self.returnSpring.response
+        func limited(_ velocity: Double, offset: Double) -> Double {
+            guard offset * velocity < 0, abs(velocity) > omega * abs(offset) else { return velocity }
+            return -omega * offset
+        }
+        position = state.position
+        velocity = CGVector(
+            dx: limited(state.velocity.dx, offset: state.position.x - home.x),
+            dy: limited(state.velocity.dy, offset: state.position.y - home.y)
+        )
+        target = home
+        phase = .returning
+        anchorTime = time
+        deadline = settleDeadline(from: time)
+    }
+
+    private func settleDeadline(from time: Double) -> Double {
+        time + spring.boundedSettleTime(
+            position: position,
+            velocity: velocity,
+            target: target
+        ) * 1000
     }
 }
 
@@ -555,6 +859,8 @@ struct AboutMotionClock: Equatable, Sendable {
     var focus: AboutFocusTarget?
     var ripples: [AboutRippleAnchor]
     var reduceMotion: Bool
+    /// The corner disc while it is away from its corner or on its way back.
+    var companion: AboutCompanionTimeline?
 
     init(
         entranceStartedAt: Double? = nil,
@@ -562,7 +868,8 @@ struct AboutMotionClock: Equatable, Sendable {
         update: AboutUpdateTimeline = .idle,
         focus: AboutFocusTarget? = nil,
         ripples: [AboutRippleAnchor] = [],
-        reduceMotion: Bool = false
+        reduceMotion: Bool = false,
+        companion: AboutCompanionTimeline? = nil
     ) {
         self.entranceStartedAt = entranceStartedAt
         self.pointer = pointer
@@ -570,6 +877,7 @@ struct AboutMotionClock: Equatable, Sendable {
         self.focus = focus
         self.ripples = ripples
         self.reduceMotion = reduceMotion
+        self.companion = companion
     }
 
     /// The frame input at `time` in milliseconds.
@@ -591,6 +899,13 @@ struct AboutMotionClock: Equatable, Sendable {
             guard delta >= 0, delta < AboutMotion.Matrix.rippleDuration else { return nil }
             return AboutRipple(origin: anchor.origin, elapsed: delta)
         }
+        var companionState: AboutCompanionState?
+        var companionSettled = true
+        if let companion, !reduceMotion, !companion.isParked(at: time) {
+            let state = companion.sprung(at: time)
+            companionState = AboutCompanionState(centre: state.position, velocity: state.velocity)
+            companionSettled = companion.isSettled(at: time)
+        }
         return AboutMotionInput(
             entranceElapsed: elapsed,
             pointer: point,
@@ -599,7 +914,9 @@ struct AboutMotionClock: Equatable, Sendable {
             focusedControl: focus,
             update: update.phase(at: time),
             ripples: activeRipples,
-            reduceMotion: reduceMotion
+            reduceMotion: reduceMotion,
+            companion: companionState,
+            companionSettled: companionSettled
         )
     }
 
@@ -624,6 +941,9 @@ struct AboutMotionClock: Equatable, Sendable {
         }
         for ripple in ripples {
             deadlines.append(ripple.startedAt + AboutMotion.Matrix.rippleDuration)
+        }
+        if let companion {
+            deadlines.append(companion.settleDeadline())
         }
         return deadlines.max()
     }
@@ -679,6 +999,9 @@ enum AboutMotion {
         static let controlHeight: CGFloat = 28
         static let controlTrailingInset: CGFloat = 16
         static let controlTop: CGFloat = 6
+        /// The plate the 820 by 600 settings window lays out, used until the
+        /// tracking view has reported the real one.
+        static let referenceSize = CGSize(width: 565, height: 118)
 
         static func discCentre(plateSize: CGSize) -> CGPoint {
             CGPoint(
@@ -789,7 +1112,80 @@ enum AboutMotion {
                 input: input,
                 plateSize: plateSize,
                 knockoutFrames: knockoutFrames
+            ),
+            companion: companionPose(input: input, plateSize: plateSize)
+        )
+    }
+
+    // MARK: The companion
+
+    /// The companion's geometry: how far it shrinks, when it stretches and
+    /// over which distance it turns from porcelain into the inverting dot.
+    enum Companion {
+        /// The dot's diameter once it has left the corner.
+        static let dotDiameter: CGFloat = 14
+        /// The distance from the corner over which the disc shrinks to the dot.
+        static let shrinkDistance: Double = 90
+        /// The distance from the corner over which the porcelain disc
+        /// crossfades into the white difference dot.
+        static let inversionDistance: Double = 24
+        /// The stretch only applies below this diameter.
+        static let stretchCeiling: CGFloat = 30
+        /// Below this diameter the stretch has its full strength; between it
+        /// and the ceiling it fades in, so crossing the ceiling never jumps.
+        static let stretchFull: CGFloat = 22
+        /// The speed at which the ellipse is one quarter longer than wide.
+        static let stretchSpeed: Double = 2400
+        /// The largest major over minor axis.
+        static let maxStretch: Double = 0.25
+    }
+
+    /// The disc in one frame: parked in its corner, or the dot the pointer
+    /// carries.
+    ///
+    /// Size follows position both ways, so the dot shrinks as it leaves and
+    /// swells back into the disc on the way home with no state of its own.
+    /// A parked disc keeps the entrance offset; a dot away from the corner
+    /// sheds it as it leaves, so a pointer arriving during the entrance is
+    /// still the dot's centre.
+    static func companionPose(input: AboutMotionInput, plateSize: CGSize) -> AboutCompanionPose {
+        let home = Plate.discCentre(plateSize: plateSize)
+        let entrance = Matrix.discOffset(input)
+        guard !input.reduceMotion, let companion = input.companion else {
+            return AboutCompanionPose(
+                centre: CGPoint(x: home.x + entrance.x, y: home.y + entrance.y),
+                diameter: Plate.discDiameter,
+                stretch: 1,
+                angle: 0,
+                inversion: 0
             )
+        }
+        let dx = Double(companion.centre.x - home.x)
+        let dy = Double(companion.centre.y - home.y)
+        let distance = (dx * dx + dy * dy).squareRoot()
+        let departure = AboutEasing.smoothstep(0, Companion.shrinkDistance, distance)
+        let diameter = Plate.discDiameter
+            + (Companion.dotDiameter - Plate.discDiameter) * CGFloat(departure)
+        let speed = hypot(Double(companion.velocity.dx), Double(companion.velocity.dy))
+        let small = 1 - AboutEasing.smoothstep(
+            Double(Companion.stretchFull),
+            Double(Companion.stretchCeiling),
+            Double(diameter)
+        )
+        let stretch = 1 + min(Companion.maxStretch, speed / Companion.stretchSpeed) * small
+        let angle = speed > 0.001
+            ? atan2(Double(companion.velocity.dy), Double(companion.velocity.dx))
+            : 0
+        let kept = CGFloat(1 - departure)
+        return AboutCompanionPose(
+            centre: CGPoint(
+                x: companion.centre.x + entrance.x * kept,
+                y: companion.centre.y + entrance.y * kept
+            ),
+            diameter: diameter,
+            stretch: CGFloat(stretch),
+            angle: CGFloat(angle),
+            inversion: AboutEasing.smoothstep(0, Companion.inversionDistance, distance)
         )
     }
 
@@ -822,6 +1218,9 @@ enum AboutMotion {
             if let exit = input.pointerExitElapsed, exit < Matrix.exitFade { return false }
         }
         if input.ripples.contains(where: { $0.elapsed >= 0 && $0.elapsed < Matrix.rippleDuration }) {
+            return false
+        }
+        if input.companion != nil, !input.companionSettled {
             return false
         }
         switch input.update {
@@ -1015,11 +1414,40 @@ enum AboutMotion {
         static let packetRise: Double = 200
         static let packetFadeIn: Double = 160
         static let failureFade: Double = 120
-        static let rippleDuration: Double = 1100
-        static let rippleSpeed: Double = 0.28
-        static let rippleWavelength: Double = 38
-        static let rippleBandWidth: Double = 46
-        static let maxRipples = 3
+
+        // The click ripple: a capillary wave with a sharp leading edge and
+        // wavelets trailing behind it. At age t and distance r from the
+        // click, with xi = r - c t, the surface is
+        // exp(-(max(xi, 0) / lead)^2 - (min(xi, 0) / trail)^2)
+        //   * cos(2 pi xi / wavelength) * exp(-t / decay) / sqrt(1 + r / spread).
+        /// The front's speed, in points per millisecond.
+        static let rippleSpeed: Double = 0.36
+        /// The distance between crests, in points.
+        static let rippleWavelength: Double = 22
+        /// The width of the leading edge ahead of the front.
+        static let rippleLead: Double = 10
+        /// The width of the wavelets behind the front.
+        static let rippleTrail: Double = 42
+        /// The time constant of the ripple's decay, in milliseconds.
+        static let rippleDecay: Double = 260
+        /// The distance over which the ring thins as it spreads.
+        static let rippleSpread: Double = 40
+        /// A ripple is over once its decay falls below this fraction.
+        static let rippleFloor: Double = 0.02
+        /// The ripple's lifetime: `decay * ln(1 / floor)`, about 1017 ms.
+        static let rippleDuration: Double = rippleDecay * log(1 / rippleFloor)
+        /// Energy a crest adds to a dot, per unit of surface height.
+        static let rippleEnergyGain: Double = 1.1
+        /// Radius a crest adds to a dot, in points per unit of height.
+        static let rippleRadiusGain: Double = 0.9
+        /// The most a trough may shrink a dot, in points.
+        static let rippleShrinkLimit: Double = 0.6
+        /// Radial travel per unit of the sine wave, in points.
+        static let rippleDisplacementGain: Double = 1.4
+        /// The most the ripples may move a dot from its lattice point.
+        static let rippleDisplacementLimit: Double = 1.6
+        /// How many ripples can be alive at once.
+        static let maxRipples = 5
 
         private struct LatticeKey: Hashable {
             let cols: Int
@@ -1065,17 +1493,6 @@ enum AboutMotion {
             }
         }
 
-        static func isInsideDisc(
-            _ point: CGPoint,
-            plateSize: CGSize,
-            offset: CGPoint
-        ) -> Bool {
-            let centre = Plate.discCentre(plateSize: plateSize)
-            let dx = point.x - (centre.x + offset.x)
-            let dy = point.y - (centre.y + offset.y)
-            return dx * dx + dy * dy < discRadius * discRadius
-        }
-
         /// The entrance front's radius at an elapsed time.
         static func frontRadius(entranceElapsed: Double) -> Double {
             frontReach * AboutEasing.linear(
@@ -1100,110 +1517,255 @@ enum AboutMotion {
             )
         }
 
-        /// The energy at one point, before the text knockout.
+        /// The energy at one point, after the text knockout.
         ///
-        /// Every source is a Gaussian contribution summed and capped at one:
-        /// the entrance front, the held pointer patch (fading after an exit)
-        /// and the checking fronts, which continue from the elapsed time they
-        /// had when a result arrived. `knockoutFrames` are plate-local.
+        /// Every source is summed and capped at one before the knockout: the
+        /// entrance front, the held pointer patch (fading after an exit), the
+        /// checking fronts, which continue from the elapsed time they had when
+        /// a result arrived, and the crests of the click ripples.
+        /// `knockoutFrames` are plate-local. The disc's hole is not applied
+        /// here; ``motion(input:plateSize:knockoutFrames:)`` cuts it.
         static func energy(
             at point: CGPoint,
             input: AboutMotionInput,
             plateSize: CGSize,
             knockoutFrames: [CGRect] = []
         ) -> Double {
-            energy(
-                at: point,
-                input: input,
-                plateSize: plateSize,
-                knockoutFrames: knockoutFrames,
-                disc: Matrix.discOffset(input),
-                pointer: resolvedPointer(input, plateSize: plateSize)
-            )
+            guard !input.reduceMotion else { return 0 }
+            let field = Field(input: input, plateSize: plateSize, frames: knockoutFrames, weights: nil)
+            return field.sample(at: point, index: nil)?.energy ?? 0
         }
 
-        private static func energy(
+        /// One point's share of a frame: its energy after the knockout and
+        /// what the ripples do to its radius and its place.
+        static func sample(
             at point: CGPoint,
             input: AboutMotionInput,
             plateSize: CGSize,
-            knockoutFrames: [CGRect],
-            disc: CGPoint,
-            pointer: CGPoint?
-        ) -> Double {
-            guard !input.reduceMotion else { return 0 }
-            let centre = Plate.discCentre(plateSize: plateSize)
-            let centreDistance = hypot(
-                point.x - (centre.x + disc.x),
-                point.y - (centre.y + disc.y)
-            )
-            var total: Double = 0
+            knockoutFrames: [CGRect] = []
+        ) -> AboutMatrixDot? {
+            guard !input.reduceMotion else { return nil }
+            let field = Field(input: input, plateSize: plateSize, frames: knockoutFrames, weights: nil)
+            return field.sample(at: point, index: nil)
+        }
 
-            if let elapsed = input.entranceElapsed {
-                let radius = frontRadius(entranceElapsed: elapsed)
-                let amplitude = frontAmplitude(entranceElapsed: elapsed)
-                if amplitude > 0 {
-                    total += amplitude * gaussian(
-                        distance: centreDistance,
-                        radius: radius,
-                        sigma: frontSigma
-                    )
-                }
+        /// One ripple's surface at a distance from its click and an age.
+        ///
+        /// `height` is the cosine wave that lifts and grows a dot, `shear` the
+        /// sine wave that carries it along the radius. Both share the sharp
+        /// leading edge, the trailing wavelets, the decay and the thinning of
+        /// the ring as it spreads.
+        static func rippleWave(distance: Double, elapsed: Double) -> (height: Double, shear: Double) {
+            let xi = distance - rippleSpeed * elapsed
+            let lead = max(xi, 0) / rippleLead
+            let trail = min(xi, 0) / rippleTrail
+            let amplitude = exp(-(lead * lead) - (trail * trail))
+                * exp(-elapsed / rippleDecay)
+                / (1 + distance / rippleSpread).squareRoot()
+            let phase = 2 * Double.pi * xi / rippleWavelength
+            return (amplitude * cos(phase), amplitude * sin(phase))
+        }
+
+        /// Beyond two and a half widths ahead of the front or behind its
+        /// wavelets the envelope is below 0.002: under a tenth of the minimum
+        /// dot energy and a five-hundredth of a point of radius or travel, so
+        /// points there are not evaluated.
+        private static let rippleLeadCut: Double = 2.5 * rippleLead
+        private static let rippleTrailCut: Double = 2.5 * rippleTrail
+
+        /// The front's profile depends only on `xi`, so its envelope times the
+        /// cosine and the sine is tabulated once at an eighth of a point and
+        /// interpolated; the error is under 0.001 of a crest. The table is
+        /// built once and never freed, so the lattice loop reads it without
+        /// copies or bounds checks.
+        private static let profileStep: Double = 0.125
+        private static let profileCount = Int(((rippleLeadCut + rippleTrailCut) / profileStep).rounded(.up)) + 2
+        nonisolated(unsafe) private static let rippleProfile: UnsafeMutablePointer<Double> = {
+            let table = UnsafeMutablePointer<Double>.allocate(capacity: profileCount * 2)
+            for index in 0..<profileCount {
+                let xi = -rippleTrailCut + Double(index) * profileStep
+                let lead = max(xi, 0) / rippleLead
+                let trail = min(xi, 0) / rippleTrail
+                let envelope = exp(-(lead * lead) - (trail * trail))
+                let phase = 2 * Double.pi * xi / rippleWavelength
+                table[2 * index] = envelope * cos(phase)
+                table[2 * index + 1] = envelope * sin(phase)
+            }
+            return table
+        }()
+
+        /// Everything in a frame that does not depend on the point.
+        ///
+        /// Built once per frame, so the lattice loop is arithmetic: no
+        /// dictionary, no clock read and no allocation per point.
+        private struct Field {
+            struct Wave {
+                let x: Double
+                let y: Double
+                let elapsed: Double
+                let front: Double
+                let decay: Double
+                let nearSquared: Double
+                let farSquared: Double
             }
 
-            if let pointer {
-                let exit = input.pointerExitElapsed
-                if exit.map({ $0 < exitFade }) ?? true {
-                    let fade = exit.map { 1 - $0 / exitFade } ?? 1
-                    let life = input.pointerAmplitude * fade
-                    if life > 0 {
-                        let pointerDistance = hypot(point.x - pointer.x, point.y - pointer.y)
-                        total += life * gaussian(
-                            distance: pointerDistance,
-                            radius: 0,
-                            sigma: pointerSigma
+            let frontX: Double
+            let frontY: Double
+            let entrance: (radius: Double, amplitude: Double)?
+            let pointer: (x: Double, y: Double, life: Double)?
+            let checking: [(radius: Double, amplitude: Double)]
+            let waves: [Wave]
+            let frames: [CGRect]
+            /// The knockout weight of every lattice point, when the frames are
+            /// still and the weights could be cached.
+            let weights: [Double]?
+
+            init(input: AboutMotionInput, plateSize: CGSize, frames: [CGRect], weights: [Double]?) {
+                let centre = Plate.discCentre(plateSize: plateSize)
+                let disc = Matrix.discOffset(input)
+                frontX = Double(centre.x + disc.x)
+                frontY = Double(centre.y + disc.y)
+
+                if let elapsed = input.entranceElapsed {
+                    let amplitude = frontAmplitude(entranceElapsed: elapsed)
+                    entrance = amplitude > 0
+                        ? (frontRadius(entranceElapsed: elapsed), amplitude)
+                        : nil
+                } else {
+                    entrance = nil
+                }
+
+                var pointerSource: (x: Double, y: Double, life: Double)?
+                if let point = resolvedPointer(input, plateSize: plateSize) {
+                    let exit = input.pointerExitElapsed
+                    if exit.map({ $0 < exitFade }) ?? true {
+                        let fade = exit.map { 1 - $0 / exitFade } ?? 1
+                        let life = input.pointerAmplitude * fade
+                        if life > 0 {
+                            pointerSource = (Double(point.x), Double(point.y), life)
+                        }
+                    }
+                }
+                pointer = pointerSource
+                checking = Matrix.checkingFronts(input.update)
+
+                waves = input.ripples.compactMap { ripple in
+                    guard ripple.elapsed >= 0, ripple.elapsed < rippleDuration else { return nil }
+                    let front = rippleSpeed * ripple.elapsed
+                    let near = max(0, front - rippleTrailCut)
+                    let far = front + rippleLeadCut
+                    return Wave(
+                        x: Double(ripple.origin.x),
+                        y: Double(ripple.origin.y),
+                        elapsed: ripple.elapsed,
+                        front: front,
+                        decay: exp(-ripple.elapsed / rippleDecay),
+                        nearSquared: near * near,
+                        farSquared: far * far
+                    )
+                }
+                self.frames = frames
+                self.weights = weights
+            }
+
+            func sample(at point: CGPoint, index: Int?) -> AboutMatrixDot? {
+                let px = Double(point.x)
+                let py = Double(point.y)
+                var total = 0.0
+
+                if entrance != nil || !checking.isEmpty {
+                    let dx = px - frontX
+                    let dy = py - frontY
+                    let centreDistance = (dx * dx + dy * dy).squareRoot()
+                    if let entrance {
+                        total += entrance.amplitude * gaussian(
+                            distance: centreDistance,
+                            radius: entrance.radius,
+                            sigma: frontSigma
+                        )
+                    }
+                    for front in checking {
+                        total += front.amplitude * gaussian(
+                            distance: centreDistance,
+                            radius: front.radius,
+                            sigma: checkingSigma
                         )
                     }
                 }
-            }
 
-            let fronts = checkingFronts(
-                at: centreDistance,
-                update: input.update
-            )
-            // A failure fades the checking fronts out; it must not take the
-            // held pointer patch or a still-running entrance with it.
-            if case .unreachable(let elapsed, _) = input.update {
-                total += fronts * (1 - AboutEasing.linear(elapsed / failureFade))
-            } else {
-                total += fronts
+                if let pointer {
+                    let dx = px - pointer.x
+                    let dy = py - pointer.y
+                    let squared = dx * dx + dy * dy
+                    let reach = 4 * pointerSigma
+                    if squared < reach * reach {
+                        total += pointer.life * exp(-squared / (2 * pointerSigma * pointerSigma))
+                    }
+                }
+
+                var height = 0.0
+                var shearX = 0.0
+                var shearY = 0.0
+                for wave in waves {
+                    let dx = px - wave.x
+                    let dy = py - wave.y
+                    let squared = dx * dx + dy * dy
+                    guard squared >= wave.nearSquared, squared <= wave.farSquared else { continue }
+                    let distance = squared.squareRoot()
+                    let position = (distance - wave.front + rippleTrailCut) / profileStep
+                    let slot = min(max(Int(position), 0), profileCount - 2)
+                    let fraction = position - Double(slot)
+                    let table = rippleProfile + 2 * slot
+                    let cosine = table[0] + (table[2] - table[0]) * fraction
+                    let sine = table[1] + (table[3] - table[1]) * fraction
+                    let amplitude = wave.decay / (1 + distance / rippleSpread).squareRoot()
+                    height += amplitude * cosine
+                    if distance > 1e-9 {
+                        let shear = amplitude * sine / distance
+                        shearX += shear * dx
+                        shearY += shear * dy
+                    }
+                }
+                let lift = min(max(height, -1), 1)
+                total += rippleEnergyGain * max(lift, 0)
+
+                guard total > 0 else { return nil }
+                let weight: Double
+                if let weights, let index {
+                    weight = weights[index]
+                } else {
+                    weight = knockoutWeight(at: point, frames: frames)
+                }
+                let energy = min(1, total) * weight
+                guard energy > 0 else { return nil }
+
+                let radiusDelta = min(
+                    max(rippleRadiusGain * lift, -rippleShrinkLimit),
+                    rippleRadiusGain
+                ) * weight
+                var offsetX = rippleDisplacementGain * shearX
+                var offsetY = rippleDisplacementGain * shearY
+                let travel = (offsetX * offsetX + offsetY * offsetY).squareRoot()
+                if travel > rippleDisplacementLimit {
+                    offsetX *= rippleDisplacementLimit / travel
+                    offsetY *= rippleDisplacementLimit / travel
+                }
+                return AboutMatrixDot(
+                    x: px,
+                    y: py,
+                    energy: energy,
+                    offsetX: offsetX * weight,
+                    offsetY: offsetY * weight,
+                    radiusDelta: radiusDelta
+                )
             }
-            if !input.ripples.isEmpty {
-                total += rippleEnergy(at: point, ripples: input.ripples)
-            }
-            return knocked(total, point, knockoutFrames)
         }
 
-        private static func rippleEnergy(at point: CGPoint, ripples: [AboutRipple]) -> Double {
-            var total = 0.0
-            for ripple in ripples {
-                guard ripple.elapsed >= 0, ripple.elapsed < rippleDuration else { continue }
-                let life = 1 - AboutEasing.easeOut(ripple.elapsed / rippleDuration)
-                guard life > 0.001 else { continue }
-                let front = rippleSpeed * ripple.elapsed
-                let distance = hypot(point.x - ripple.origin.x, point.y - ripple.origin.y)
-                let envelope = gaussian(distance: distance, radius: front, sigma: rippleBandWidth)
-                guard envelope > 0.001 else { continue }
-                let phase = 2 * Double.pi * (distance - front) / rippleWavelength
-                let harmonic = 0.58 + 0.42 * cos(phase)
-                total += life * envelope * harmonic * 0.92
-            }
-            return total
-        }
-
+        /// The two checking fronts' radius and amplitude at the update's
+        /// elapsed time, already faded when the check failed.
         private static func checkingFronts(
-            at distance: Double,
-            update: AboutUpdatePhase
-        ) -> Double {
+            _ update: AboutUpdatePhase
+        ) -> [(radius: Double, amplitude: Double)] {
             let elapsed: Double
             switch update {
             case .checking(let value):
@@ -1211,12 +1773,18 @@ enum AboutMotion {
             case .upToDate(let value, let fronts),
                  .available(let value, let fronts),
                  .unreachable(let value, let fronts):
-                guard let fronts else { return 0 }
+                guard let fronts else { return [] }
                 elapsed = fronts + value
             case .idle:
-                return 0
+                return []
             }
-            var total: Double = 0
+            // A failure fades the checking fronts out; it must not take the
+            // held pointer patch or a still-running entrance with it.
+            var failure = 1.0
+            if case .unreachable(let failed, _) = update {
+                failure = 1 - AboutEasing.linear(failed / failureFade)
+            }
+            var fronts: [(radius: Double, amplitude: Double)] = []
             for index in 0..<2 {
                 let local = elapsed - checkingDelay * Double(index)
                 guard local > 0 else { continue }
@@ -1228,33 +1796,58 @@ enum AboutMotion {
                 } else {
                     amplitude = 1 - AboutEasing.linear((local - fadeStart) / checkingFade)
                 }
-                guard amplitude > 0 else { continue }
-                total += amplitude * gaussian(
-                    distance: distance,
-                    radius: radius,
-                    sigma: checkingSigma
-                )
+                let faded = amplitude * failure
+                guard faded > 0 else { continue }
+                fronts.append((radius, faded))
             }
-            return total
+            return fronts
         }
 
-        private static func knocked(
-            _ total: Double,
-            _ point: CGPoint,
-            _ knockoutFrames: [CGRect]
-        ) -> Double {
-            guard total > 0 else { return 0 }
-            var value = min(1, total)
-            if !knockoutFrames.isEmpty {
-                var nearest = CGFloat.greatestFiniteMagnitude
-                for frame in knockoutFrames {
-                    nearest = min(nearest, distance(from: point, to: frame))
-                }
-                // Zero through one point clear of the text, then the feather
-                // reaches full strength at six points.
-                value *= AboutEasing.smoothstep(1, 6, Double(nearest))
+        /// Zero through one point clear of the text, then the feather reaches
+        /// full strength at six points.
+        private static func knockoutWeight(at point: CGPoint, frames: [CGRect]) -> Double {
+            guard !frames.isEmpty else { return 1 }
+            var nearest = CGFloat.greatestFiniteMagnitude
+            for frame in frames {
+                nearest = min(nearest, distance(from: point, to: frame))
             }
-            return value
+            return AboutEasing.smoothstep(1, 6, Double(nearest))
+        }
+
+        private struct KnockoutKey: Equatable, Sendable {
+            let cols: Int
+            let rows: Int
+            let frames: [CGRect]
+        }
+
+        private static let knockoutCache = OSAllocatedUnfairLock<[(key: KnockoutKey, weights: [Double])]>(
+            initialState: []
+        )
+
+        /// The knockout weight of every lattice point for frames that are not
+        /// moving, computed once per set of frames.
+        ///
+        /// The frames only move during the entrance and when the status line
+        /// changes; on every other frame the lattice reads its weights from
+        /// here instead of measuring each point against each rectangle.
+        static func knockoutWeights(plateSize: CGSize, frames: [CGRect]) -> [Double] {
+            let points = lattice(plateSize: plateSize)
+            let sorted = frames.sorted {
+                ($0.minX, $0.minY, $0.width, $0.height) < ($1.minX, $1.minY, $1.width, $1.height)
+            }
+            let cols = Int(((plateSize.width - pitch) / pitch).rounded(.down)) + 1
+            let key = KnockoutKey(cols: cols, rows: points.count / max(cols, 1), frames: sorted)
+            if let cached = knockoutCache.withLock({ cache in
+                cache.first(where: { $0.key == key })?.weights
+            }) {
+                return cached
+            }
+            let weights = points.map { knockoutWeight(at: $0, frames: sorted) }
+            knockoutCache.withLock { cache in
+                if cache.count >= 8 { cache.removeFirst() }
+                cache.append((key, weights))
+            }
+            return weights
         }
 
         private static func gaussian(distance: Double, radius: Double, sigma: Double) -> Double {
@@ -1295,38 +1888,63 @@ enum AboutMotion {
             }
         }
 
+        /// The disc's hole as an ellipse test with its trigonometry done once.
+        private struct Hole {
+            let x: Double
+            let y: Double
+            let cosine: Double
+            let sine: Double
+            let inverseMajor: Double
+            let inverseMinor: Double
+            let reachSquared: Double
+
+            init(_ pose: AboutCompanionPose) {
+                x = Double(pose.centre.x)
+                y = Double(pose.centre.y)
+                cosine = cos(Double(pose.angle))
+                sine = sin(Double(pose.angle))
+                let a = Double(pose.majorAxis) / 2
+                let b = Double(pose.minorAxis) / 2
+                inverseMajor = a > 0 ? 1 / (a * a) : 0
+                inverseMinor = b > 0 ? 1 / (b * b) : 0
+                reachSquared = a * a
+            }
+
+            func contains(_ point: CGPoint) -> Bool {
+                let dx = Double(point.x) - x
+                let dy = Double(point.y) - y
+                let squared = dx * dx + dy * dy
+                guard squared < reachSquared else { return false }
+                let u = dx * cosine + dy * sine
+                let v = -dx * sine + dy * cosine
+                return u * u * inverseMajor + v * v * inverseMinor < 1
+            }
+        }
+
         static func motion(
             input: AboutMotionInput,
             plateSize: CGSize,
             knockoutFrames: [String: CGRect]
         ) -> AboutMatrixMotion {
             guard !input.reduceMotion else { return .resting }
-            let disc = Matrix.discOffset(input)
-            let discCentre = Plate.discCentre(plateSize: plateSize)
-            let discCentreX = discCentre.x + disc.x
-            let discCentreY = discCentre.y + disc.y
-            let discRadiusSq = discRadius * discRadius
-            let pointer = resolvedPointer(input, plateSize: plateSize)
             let frames = presentedKnockoutFrames(knockoutFrames, input: input)
+            // During the entrance the frames move every frame, so their
+            // weights are measured point by point instead of cached.
+            let weights = input.entranceElapsed == nil
+                ? knockoutWeights(plateSize: plateSize, frames: frames)
+                : nil
+            let field = Field(input: input, plateSize: plateSize, frames: frames, weights: weights)
+            let hole = Hole(AboutMotion.companionPose(input: input, plateSize: plateSize))
             let points = lattice(plateSize: plateSize)
             var dots: [AboutMatrixDot] = []
             dots.reserveCapacity(points.count / 2)
-            for point in points {
-                let dx = point.x - discCentreX
-                let dy = point.y - discCentreY
-                guard dx * dx + dy * dy >= discRadiusSq else { continue }
-                let energy = energy(
-                    at: point,
-                    input: input,
-                    plateSize: plateSize,
-                    knockoutFrames: frames,
-                    disc: disc,
-                    pointer: pointer
-                )
-                guard energy >= minimumEnergy else { continue }
-                dots.append(
-                    AboutMatrixDot(x: point.x, y: point.y, energy: energy)
-                )
+            for index in points.indices {
+                let point = points[index]
+                if hole.contains(point) { continue }
+                guard let dot = field.sample(at: point, index: index),
+                      dot.energy >= minimumEnergy
+                else { continue }
+                dots.append(dot)
             }
             return AboutMatrixMotion(
                 dots: dots,
