@@ -24,6 +24,18 @@ private func probeMachNanos() -> UInt64 {
     return mach_absolute_time() * UInt64(info.numer) / UInt64(info.denom)
 }
 
+/// The process's retired instructions and cycles, every thread together.
+private func probeInstructions() -> (instructions: UInt64, cycles: UInt64)? {
+    var usage = rusage_info_v4()
+    let status = withUnsafeMutablePointer(to: &usage) {
+        $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+            proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0)
+        }
+    }
+    guard status == 0 else { return nil }
+    return (usage.ri_instructions, usage.ri_cycles)
+}
+
 @testable import Dot
 
 /// Main-thread busy time of the island during a replayed take.
@@ -39,8 +51,18 @@ private func probeMachNanos() -> UInt64 {
 /// every second, as Apple's partial results replace it with a longer string,
 /// or stays one sentence; and whether the visualizer layer redraws every frame
 /// or holds its last bitmap.
+///
+/// The take replay reads three more switches. `DOT_REPLAY_ONE_HUD=1` keeps one
+/// island for every take, as the app does. `DOT_REPLAY_CHIPS=1` offers the
+/// rewrite styles with the transcript, as the app does when a chat service is
+/// set. `DOT_REPLAY_ONSCREEN=1` places the island at the real notch and counts
+/// the frames the field detector reports dropped in each phase.
 @MainActor
 final class HUDMainThreadReplayProbeTests: XCTestCase {
+    /// Marks each phase's begin in a trace, so a profile can be cut at the
+    /// probe's own stretches.
+    private static let signposter = OSSignposter(subsystem: "com.dot.replay", category: .pointsOfInterest)
+
     private nonisolated static var reportDirectory: String? {
         ProcessInfo.processInfo.environment["DOT_MAIN_REPLAY_DIR"]
     }
@@ -166,9 +188,22 @@ final class HUDMainThreadReplayProbeTests: XCTestCase {
             ]
             warmHUD.hide()
         }
+        let onscreen = environment["DOT_REPLAY_ONSCREEN"] == "1"
+        let sharedHUD = environment["DOT_REPLAY_ONE_HUD"] == "1" ? makeTakeHUD(onscreen: onscreen) : nil
+        if onscreen {
+            FrameDropMonitor.shared.start()
+        }
+        defer {
+            sharedHUD?.hide()
+            if onscreen {
+                FrameDropMonitor.shared.setHUDActive(false)
+                FrameDropMonitor.shared.stop()
+            }
+        }
         var phases: [PhaseReport] = []
         for take in 1 ... finalTake {
-            phases += takePhases(take: take, seed: UInt64(runIndex * 10 + take))
+            let hud = sharedHUD ?? makeTakeHUD(onscreen: onscreen)
+            phases += takePhases(take: take, seed: UInt64(runIndex * 10 + take), hud: hud, onscreen: onscreen)
             runMainLoop(seconds: 0.5)
         }
         for phase in phases {
@@ -194,12 +229,25 @@ final class HUDMainThreadReplayProbeTests: XCTestCase {
 
     private typealias Step = (delay: TimeInterval, action: @MainActor @Sendable () -> Void)
 
-    private func takePhases(take: Int, seed: UInt64) -> [PhaseReport] {
-        let runIndex = Int(ProcessInfo.processInfo.environment["DOT_TAKE_RUN"] ?? "") ?? 0
-        let hud = HUD(offscreen: true)
+    /// An island for the take replay, off the screens unless the run asks for
+    /// the real notch, with the field detector following its render activity.
+    private func makeTakeHUD(onscreen: Bool) -> HUD {
+        let hud = HUD(offscreen: !onscreen)
         hud.visualizer = .matrix
         hud.material = .black
         hud.debugSetReduceMotion(false)
+        if onscreen {
+            FrameDropMonitor.shared.hudScreen = { [weak hud] in hud?.panelScreen }
+            hud.onRenderActivityChange = { active in
+                FrameDropMonitor.shared.setHUDActive(active)
+            }
+        }
+        return hud
+    }
+
+    private func takePhases(take: Int, seed: UInt64, hud: HUD, onscreen: Bool) -> [PhaseReport] {
+        let runIndex = Int(ProcessInfo.processInfo.environment["DOT_TAKE_RUN"] ?? "") ?? 0
+        let offersChips = ProcessInfo.processInfo.environment["DOT_REPLAY_CHIPS"] == "1"
         var speechPhase = Double(seed)
         hud.setLevelProvider {
             speechPhase += 0.09
@@ -225,9 +273,14 @@ final class HUDMainThreadReplayProbeTests: XCTestCase {
         func phase(_ name: String, seconds: TimeInterval, _ steps: [Step]) {
             let before = hud.debugFrameStatistics.current()
             let start = ExecutionSample.read()
+            let startCounters = probeInstructions()
+            let droppedBefore = FrameDropMonitor.shared.totalDroppedFrames
+            let hitchesBefore = FrameDropMonitor.shared.totalHitches
+            let mountsBefore = HUDDebugMounts.recordingHeader
             recorder.begin()
             let started = CACurrentMediaTime()
             let beginMach = probeMachNanos()
+            Self.signposter.emitEvent("phase", "run \(runIndex) take \(take) \(name, privacy: .public) mach \(beginMach)")
             print("PROBE_MARK run=\(runIndex) take=\(take) phase=\(name) kind=begin ca=\(started) mach_ns=\(beginMach)")
             Self.writeMark(["kind": "phase_begin", "run": runIndex, "take": take, "phase": name,
                             "ca": started, "mach_ns": beginMach])
@@ -244,6 +297,7 @@ final class HUDMainThreadReplayProbeTests: XCTestCase {
             let wall = CACurrentMediaTime() - started
             let endMach = probeMachNanos()
             let end = ExecutionSample.read()
+            let endCounters = probeInstructions()
             let after = hud.debugFrameStatistics.current()
             print("PROBE_MARK run=\(runIndex) take=\(take) phase=\(name) kind=end ca=\(started + wall) mach_ns=\(endMach)")
             Self.writeMark(["kind": "phase_end", "run": runIndex, "take": take, "phase": name,
@@ -260,14 +314,24 @@ final class HUDMainThreadReplayProbeTests: XCTestCase {
                                 "wall_ms": stretch.wallMS, "cpu_ms": stretch.cpuMS,
                                 "text_updates": stretch.textUpdates])
             }
-            reports.append(PhaseReport(
+            var report = PhaseReport(
                 take: take,
                 phase: name,
                 seconds: wall,
                 stretches: recorder.stretches,
                 execution: start.flatMap { first in end.map { ExecutionDelta(from: first, to: $0) } },
                 tickOver33: after.over33ms - before.over33ms
-            ))
+            )
+            if let first = startCounters, let last = endCounters {
+                report.instructions = last.instructions &- first.instructions
+                report.cycles = last.cycles &- first.cycles
+            }
+            report.recordingHeaderMounts = HUDDebugMounts.recordingHeader - mountsBefore
+            if onscreen {
+                report.droppedFrames = FrameDropMonitor.shared.totalDroppedFrames - droppedBefore
+                report.hitches = FrameDropMonitor.shared.totalHitches - hitchesBefore
+            }
+            reports.append(report)
         }
 
         phase("record", seconds: 0.5, [(0, { hud.showRecording(elapsed: "0:00") })])
@@ -278,12 +342,22 @@ final class HUDMainThreadReplayProbeTests: XCTestCase {
         ])
         phase("transcribing", seconds: 0.5, [(0, { hud.showTranscribing() })])
         phase("transcript", seconds: 1.0, [(0, {
+            let words = state.script.next()
             hud.showTranscript(
-                text: state.script.next(),
+                text: words,
                 delivery: .pasted,
                 elapsed: "0:04",
                 destination: "Notes"
             )
+            // The app offers the styles in the same turn as the card, through
+            // the runner's change callback.
+            if offersChips {
+                hud.setRewrite(RewriteCard(
+                    original: words,
+                    choices: RewriteStyle.builtIns,
+                    destination: "Notes"
+                ))
+            }
         })])
         phase("hide", seconds: 0.5, [(0, { hud.hide() })])
         return reports
@@ -680,8 +754,12 @@ private struct PhaseReport: Encodable {
     let phase: String
     let seconds: Double
     let stretches: Int
-    let longestWallMS: Double
-    let longestCPUMS: Double
+    /// The largest main-thread CPU time of any stretch in the phase.
+    let maxCPUMS: Double
+    /// The largest wall time of any stretch in the phase.
+    let maxWallMS: Double
+    /// The CPU time of the stretch with the largest wall time.
+    let cpuOfLongestWallMS: Double
     let over16: Int
     let over33: Int
     let busyMS: Double
@@ -689,6 +767,14 @@ private struct PhaseReport: Encodable {
     let procPageins: Int?
     let mainSystemMS: Double?
     let tickOver33: Int
+    /// Retired instructions and cycles of the whole process over the phase.
+    var instructions: UInt64?
+    var cycles: UInt64?
+    /// Frames and hitches the field detector counted, on screen only.
+    var droppedFrames: Int?
+    var hitches: Int?
+    /// How many times the recording header row was put on screen.
+    var recordingHeaderMounts: Int?
 
     init(take: Int, phase: String, seconds: Double, stretches: [Stretch], execution: ExecutionDelta?, tickOver33: Int) {
         self.take = take
@@ -696,8 +782,9 @@ private struct PhaseReport: Encodable {
         self.seconds = seconds
         self.stretches = stretches.count
         let longest = stretches.max { $0.wallMS < $1.wallMS }
-        longestWallMS = longest?.wallMS ?? 0
-        longestCPUMS = longest?.cpuMS ?? 0
+        maxWallMS = longest?.wallMS ?? 0
+        cpuOfLongestWallMS = longest?.cpuMS ?? 0
+        maxCPUMS = stretches.map(\.cpuMS).max() ?? 0
         over16 = stretches.filter { $0.wallMS > 1000.0 / 60 }.count
         over33 = stretches.filter { $0.wallMS > 2000.0 / 60 }.count
         busyMS = stretches.map(\.wallMS).reduce(0, +)
@@ -709,8 +796,8 @@ private struct PhaseReport: Encodable {
 
     func line(run: Int) -> String {
         String(
-            format: "TAKE run=%d take=%d phase=%@ longest=%.2fms cpu=%.2fms over16=%d over33=%d busy=%.1fms faults=%d pageins=%d sys=%.2fms tick_over33=%d",
-            run, take, phase, longestWallMS, longestCPUMS, over16, over33, busyMS,
+            format: "TAKE run=%d take=%d phase=%@ max_wall=%.2fms max_cpu=%.2fms cpu_of_longest_wall=%.2fms over16=%d over33=%d busy=%.1fms faults=%d pageins=%d sys=%.2fms tick_over33=%d",
+            run, take, phase, maxWallMS, maxCPUMS, cpuOfLongestWallMS, over16, over33, busyMS,
             procFaults ?? -1, procPageins ?? -1, mainSystemMS ?? -1, tickOver33
         )
     }
