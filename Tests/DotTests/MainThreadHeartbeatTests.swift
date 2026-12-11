@@ -9,8 +9,8 @@ import XCTest
 final class MainThreadHeartbeatTests: XCTestCase {
     private var directory: URL!
 
-    override func setUpWithError() throws {
-        try super.setUpWithError()
+    override func setUp() async throws {
+        try await super.setUp()
         _ = NSApplication.shared
         directory = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("dot-heartbeat-\(UUID().uuidString)", isDirectory: true)
@@ -20,9 +20,9 @@ final class MainThreadHeartbeatTests: XCTestCase {
         XCTAssertTrue(Log.shared.openFile(at: directory.appendingPathComponent(Log.fileName)))
     }
 
-    override func tearDownWithError() throws {
+    override func tearDown() async throws {
         try? FileManager.default.removeItem(at: directory)
-        try super.tearDownWithError()
+        try await super.tearDown()
     }
 
     /// The `thread.stall` lines written so far, as (stall, main-thread CPU).
