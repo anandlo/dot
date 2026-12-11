@@ -746,6 +746,7 @@ final class HUDScrollTests: XCTestCase {
         hud.setRewrite(card)
         hud.debugPointer(inside: true)
         defer {
+            hud.debugHoldAppearance(false)
             hud.hide()
             spin(for: 0.4)
         }
@@ -834,7 +835,7 @@ final class HUDScrollTests: XCTestCase {
         )
         XCTAssertFalse(
             hud.debugAppearanceAtRest,
-            "the card settled before the rail was placed, so the choice did not meet the appearance"
+            "the appearance hold did not keep the card short of rest while the rail was placed"
         )
         hud.debugHoldAppearance(false)
 
