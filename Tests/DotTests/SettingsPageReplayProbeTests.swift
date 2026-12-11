@@ -28,10 +28,11 @@ final class SettingsPageReplayProbeTests: XCTestCase {
     }
 
     private static let dwell: TimeInterval = 1.5
+    private var previousLogURL: URL?
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         try XCTSkipIf(Self.reportDirectory == nil, "DOT_SETTINGS_REPLAY_DIR is not set")
-        try super.setUpWithError()
+        try await super.setUp()
         let registered = FontFixture.register()
         XCTAssertTrue(registered, "Satoshi must be registered for Settings layout cost to be real")
         let root = URL(fileURLWithPath: Self.reportDirectory!, isDirectory: true)
@@ -40,7 +41,14 @@ final class SettingsPageReplayProbeTests: XCTestCase {
         if !FileManager.default.fileExists(atPath: root.appendingPathComponent("history.json").path) {
             try Data("[]\n".utf8).write(to: root.appendingPathComponent("history.json"))
         }
+        previousLogURL = Log.shared.url
         XCTAssertTrue(Log.shared.openFile(at: root.appendingPathComponent("replay-log.jsonl")))
+    }
+
+    override func tearDown() async throws {
+        if let previousLogURL { _ = Log.shared.openFile(at: previousLogURL) }
+        previousLogURL = nil
+        try await super.tearDown()
     }
 
     func testOpenVisitRevisitCloseReopenReplay() throws {

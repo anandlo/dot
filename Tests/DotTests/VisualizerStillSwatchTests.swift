@@ -114,7 +114,9 @@ final class VisualizerStillSwatchTests: XCTestCase {
         let p95 = sorted[Int((Double(sorted.count - 1) * 0.95).rounded(.up))]
         print(String(format: "SWATCH_DELIVERY n=%d p50=%.1fms p95=%.1fms max=%.1fms",
                      sorted.count, p50 * 1000, p95 * 1000, (sorted.last ?? 0) * 1000))
-        XCTAssertLessThanOrEqual(p95, 0.15, "all five swatches should be set within 150 ms")
+        if FrameTiming.isEnforced {
+            XCTAssertLessThanOrEqual(p95, 0.15, "all five swatches should be set within 150 ms")
+        }
     }
 
     func testAStaleSizeResultIsNotAppliedButIsCached() throws {

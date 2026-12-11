@@ -34,9 +34,6 @@ enum VisualizerStillRenderer {
         counters.withLock { $0.contentsSet.append(CACurrentMediaTime()) }
     }
 
-    static func debugNoteMainRender() {
-        counters.withLock { $0.mainRenders += 1 }
-    }
     #endif
 
     /// The entry the worker queue calls. `dispatchPrecondition` keeps a future
@@ -59,6 +56,9 @@ enum VisualizerStillRenderer {
         size: CGSize,
         scale: CGFloat
     ) -> CGImage? {
+        #if DEBUG
+        if Thread.isMainThread { counters.withLock { $0.mainRenders += 1 } }
+        #endif
         guard size.width > 1, size.height > 1 else { return nil }
         let safeScale = max(1, scale)
         let widthPx = max(1, Int((size.width * safeScale).rounded(.up)))
@@ -102,7 +102,7 @@ final class VisualizerStillImageCache {
     private var recency: [VisualizerStillKey] = []
     private var totalBytes = 0
     private var inFlight: Set<VisualizerStillKey> = []
-    private var completions: [VisualizerStillKey: [@MainActor (CGImage) -> Void]] = [:]
+    private var completions: [VisualizerStillKey: [@MainActor (CGImage?) -> Void]] = [:]
     private let worker = DispatchQueue(label: "dot.swatch.still", qos: .userInitiated)
     #if DEBUG
     private var workerSuspended = false
@@ -140,7 +140,7 @@ final class VisualizerStillImageCache {
         key: VisualizerStillKey,
         size: CGSize,
         scale: CGFloat,
-        completion: @escaping @MainActor (CGImage) -> Void
+        completion: @escaping @MainActor (CGImage?) -> Void
     ) -> CGImage? {
         if let image = cachedImage(for: key) { return image }
         completions[key, default: []].append(completion)
@@ -176,7 +176,7 @@ final class VisualizerStillImageCache {
                 frame.visualizer = visualizer
                 return frame
             }()
-            worker.async(qos: .background) { [weak self] in
+            worker.async { [weak self] in
                 let image = VisualizerStillRenderer.renderOnWorker(
                     frame: siblingFrame, size: size, scale: scale)
                 DispatchQueue.main.async { [weak self] in
@@ -208,7 +208,6 @@ final class VisualizerStillImageCache {
         inFlight.remove(key)
         if let image { store(key: key, image: image) }
         let waiting = completions.removeValue(forKey: key) ?? []
-        guard let image else { return }
         for completion in waiting { completion(image) }
     }
 

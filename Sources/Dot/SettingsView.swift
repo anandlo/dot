@@ -3398,6 +3398,11 @@ final class VisualizerStillSwatchNSView: NSView {
         VisualizerStillImageCache.shared.request(key: key, size: size, scale: safeScale) {
             [weak self] image in
             guard let self, self.requestedKey == key else { return }
+            guard let image else {
+                // A failed render leaves the key free, so the next layout asks again.
+                self.requestedKey = nil
+                return
+            }
             self.apply(image, animated: !self.prefersReducedMotion)
         }
     }
