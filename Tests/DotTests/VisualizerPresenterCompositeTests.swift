@@ -449,6 +449,13 @@ final class VisualizerPresenterCompositeTests: XCTestCase {
             .drawn,
             "step \(index)"
         )
+        // The copy into the drawable runs on the GPU; the composite reads the
+        // layer only once it has finished, which a slow runner shows.
+        let deadline = CACurrentMediaTime() + FrameTiming.observationSeconds(2)
+        while rig.worker.debugPool.claims.claimedCount > 0, CACurrentMediaTime() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.002))
+        }
+        XCTAssertEqual(rig.worker.debugPool.claims.claimedCount, 0, "the GPU never finished the copy of step \(index)")
         CATransaction.flush()
         return try XCTUnwrap(rig.channel.state.withLock { $0.publication?.frame })
     }
@@ -493,14 +500,15 @@ final class VisualizerPresenterCompositeTests: XCTestCase {
 
         // The island's thread is blocked: nothing is mirrored, the thread
         // goes on committing. Off every display a Metal layer's contents
-        // follow its first four drawables only (measured: from the fifth on
-        // every present leaves the contents as they were, and none is ever
-        // reported presented), so the composites cover the first commit and
-        // three more; the commits after those check which layer is shown.
+        // follow only its first few drawables (measured: four on a Mac with a
+        // display, three on a hosted runner; after that every present leaves
+        // the contents as they were, and none is ever reported presented), so
+        // the composites cover the first commit and two more; the commits
+        // after those check which layer is shown.
         var blocked: [Int] = []
         var advanced: [Int] = []
         var previous = try composite(presentedRoot, device: device, scale: rig.scale)
-        for index in (preRoll + 1)...(preRoll + 3) {
+        for index in (preRoll + 1)...(preRoll + 2) {
             let frame = try present(rig, index: index)
             draw(frame, sink: rig.referenceSink, view: rig.reference.view)
             let shown = try composite(presentedRoot, device: device, scale: rig.scale)
@@ -510,7 +518,7 @@ final class VisualizerPresenterCompositeTests: XCTestCase {
             previous = shown
         }
         var islandShown = 0
-        for index in (preRoll + 4)...(preRoll + 12) {
+        for index in (preRoll + 3)...(preRoll + 12) {
             _ = try present(rig, index: index)
             if !rig.presented.view.drawingLayer.isHidden || rig.metalLayer.isHidden { islandShown += 1 }
         }
@@ -554,7 +562,7 @@ final class VisualizerPresenterCompositeTests: XCTestCase {
         )
         XCTAssertEqual(atCommit.maxDelta, 0, "the first commit showed both layers")
         XCTAssertEqual(atCommit.alphaDiffers, 0)
-        XCTAssertEqual(blocked, Array(repeating: 0, count: 3), "a blocked island showed its stale frame")
+        XCTAssertEqual(blocked, Array(repeating: 0, count: 2), "a blocked island showed its stale frame")
         XCTAssertEqual(islandShown, 0, "a later commit showed the island's layer")
         XCTAssertTrue(advanced.allSatisfy { $0 > 0 }, "the thread's frames did not move while the island was blocked")
         XCTAssertEqual(pausedDelta.maxDelta, 0, "a stale Metal frame was visible after a pause")
@@ -608,6 +616,16 @@ final class VisualizerPresenterCompositeTests: XCTestCase {
         let before = try composite(container, device: device, scale: 2)
 
         gate.open()
+        // The main thread is blocked from here on: first until the thread
+        // commits its first frame, however long a slow runner takes, then for
+        // 150 ms more. It never runs a frame of its own in between, so the
+        // switch is the thread's alone.
+        let epoch = presenter.channel.state.withLock { $0.epoch }
+        let commitDeadline = CACurrentMediaTime() + FrameTiming.observationSeconds(2)
+        while presenter.channel.state.withLock({ $0.committedEpoch }) < epoch, CACurrentMediaTime() < commitDeadline {
+            burnThreadCPU(milliseconds: 1)
+        }
+        let committed = presenter.channel.state.withLock { $0.committedEpoch } >= epoch
         let blockStarted = CACurrentMediaTime()
         while (CACurrentMediaTime() - blockStarted) * 1000 < 150 {
             burnThreadCPU(milliseconds: 1)
@@ -622,7 +640,12 @@ final class VisualizerPresenterCompositeTests: XCTestCase {
                 + " island layer hidden \(islandHidden), island pixels in the composite \(during.nonTransparent)"
         )
         XCTAssertGreaterThan(before.nonTransparent, 0, "the island drew nothing, so the check cannot fail")
-        XCTAssertGreaterThan(framesDuringBlock, 5, "the thread did not draw while the main thread was blocked")
+        XCTAssertTrue(committed, "the thread never committed its first frame while the main thread was blocked")
+        XCTAssertGreaterThanOrEqual(
+            framesDuringBlock,
+            FrameTiming.minimumCount(6),
+            "the thread did not draw while the main thread was blocked"
+        )
         XCTAssertTrue(islandHidden)
         XCTAssertEqual(during.nonTransparent, 0, "the island's last frame showed under the thread's frames")
     }

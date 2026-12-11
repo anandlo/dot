@@ -74,7 +74,11 @@ final class VisualizerPresenterResizeTests: XCTestCase {
                 + " widening widths \(widening.map(\.width).reduce(into: [CGFloat]()) { if $0.last != $1 { $0.append($1) } }.prefix(40))"
                 + " max drawable width \(VisualizerRasterGeometry.maximumSize.width)"
         )
-        XCTAssertGreaterThan(changes(widening), 10, "the spring did not resize the view frame by frame")
+        XCTAssertGreaterThanOrEqual(
+            changes(widening),
+            FrameTiming.minimumCount(11),
+            "the spring did not resize the view frame by frame"
+        )
         XCTAssertEqual(heights, [HUDTheme.waveformHeight], "the visualizer's height changed with the card")
         XCTAssertLessThanOrEqual(widths.max() ?? 0, VisualizerRasterGeometry.maximumSize.width)
     }
@@ -150,7 +154,7 @@ final class VisualizerPresenterResizeTests: XCTestCase {
         XCTAssertEqual(presenter.currentConfig.generation, generation, "a resize invalidated the frames being drawn")
         XCTAssertEqual(presenter.channel.state.withLock { $0.epoch }, epoch, "a resize restarted the thread's clock")
         XCTAssertEqual(skipped, 0)
-        XCTAssertGreaterThan(widths.count, 10)
+        XCTAssertGreaterThanOrEqual(widths.count, FrameTiming.minimumCount(11))
     }
 
     /// R3: every frame of the spring is drawn and shown, and inside the

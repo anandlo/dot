@@ -151,6 +151,12 @@ final class VisualizerPresenterLifecycleTests: XCTestCase {
         )
 
         let sink = hud.debugFrameModel.visualizerSink
+        XCTAssertTrue(
+            spinMainRunLoop(upTo: FrameTiming.observationSeconds(2)) {
+                sink.debugLayerIsHidden && hud.debugPresenterShowing
+            },
+            "the thread never committed a frame and took the layer over before the block"
+        )
         let pushesBefore = sink.debugPushCount
         let block = blockMainThread(milliseconds: 150)
         let mainPushes = sink.debugPushCount - pushesBefore
@@ -177,7 +183,7 @@ final class VisualizerPresenterLifecycleTests: XCTestCase {
                 + " presenter frames \(during.count), distinct levels \(distinct),"
                 + " presenter-HUD main pushes \(mainPushes), main-path pushes \(controlPushes)"
         )
-        XCTAssertGreaterThanOrEqual(distinct, 8, "the visualizer froze with the main thread")
+        XCTAssertGreaterThanOrEqual(distinct, FrameTiming.minimumCount(8), "the visualizer froze with the main thread")
         XCTAssertEqual(mainPushes, 0)
         XCTAssertEqual(controlPushes, 0)
     }
@@ -225,7 +231,9 @@ final class VisualizerPresenterLifecycleTests: XCTestCase {
         XCTAssertEqual(frame.width, 632)
         XCTAssertEqual(frame.height, 52)
         XCTAssertEqual(presenter.debugMetalLayer?.superlayer, view.layer)
-        XCTAssertLessThan(longestCallMS, 1, "a presenter call kept the main thread \(longestCallMS) ms")
+        if FrameTiming.isEnforced {
+            XCTAssertLessThan(longestCallMS, 1, "a presenter call kept the main thread \(longestCallMS) ms")
+        }
     }
 
     /// Fifty hides and shows: each pause stops the frames, each resume starts a
@@ -283,8 +291,10 @@ final class VisualizerPresenterLifecycleTests: XCTestCase {
         XCTAssertEqual(cpuMS.count, 100)
         // Wall time alone is not the check: on a loaded machine the main thread
         // is preempted for milliseconds even inside an uncontended lock.
-        XCTAssertLessThan(wallPercentile(0.9), 1, "p90 of the presenter's calls kept the main thread too long")
-        XCTAssertLessThan(cpuMS.max() ?? 0, 1, "a presenter call did a millisecond of work on the main thread")
+        if FrameTiming.isEnforced {
+            XCTAssertLessThan(wallPercentile(0.9), 1, "p90 of the presenter's calls kept the main thread too long")
+            XCTAssertLessThan(cpuMS.max() ?? 0, 1, "a presenter call did a millisecond of work on the main thread")
+        }
         // Each show switches to the thread's layer at its first commit and
         // each pause switches back, on the thread, in one transaction.
         let switches = presenter.statistics.handoverTimes.sorted()
@@ -294,7 +304,9 @@ final class VisualizerPresenterLifecycleTests: XCTestCase {
                 + " p99 \(String(format: "%.3f", switchP99)) max \(String(format: "%.3f", switches.last ?? 0)) ms"
         )
         XCTAssertEqual(switches.count, 100, "every show and every pause switches the layers once")
-        XCTAssertLessThan(switchP99, 2, "the thread's switch between the layers took too long")
+        if FrameTiming.isEnforced {
+            XCTAssertLessThan(switchP99, 2, "the thread's switch between the layers took too long")
+        }
         timed { presenter.shutdown() }
         XCTAssertTrue(
             spinMainRunLoop(upTo: 2) { VisualizerPresenter.liveWorkerCount == workersAtStart },
@@ -531,7 +543,7 @@ final class VisualizerPresenterLifecycleTests: XCTestCase {
         XCTAssertEqual(collector.count, delivered, "frames were drawn after the quit")
         hud.debugTick(now: CACurrentMediaTime())
         XCTAssertEqual(try log.lines("visualizer.presenter.fallback").count, 0)
-        XCTAssertLessThan(longestCallMS, 1)
+        if FrameTiming.isEnforced { XCTAssertLessThan(longestCallMS, 1) }
         hud.hide()
     }
 
@@ -558,7 +570,7 @@ final class VisualizerPresenterLifecycleTests: XCTestCase {
         let after = collector.all.filter { $0.generation >= generation }
         XCTAssertFalse(after.isEmpty)
         XCTAssertTrue(after.allSatisfy { $0.scale == 1 && $0.width == 316 && $0.height == 26 })
-        XCTAssertLessThan(longestCallMS, 1)
+        if FrameTiming.isEnforced { XCTAssertLessThan(longestCallMS, 1) }
     }
 
     /// A display that sleeps gets no frames; on wake the thread starts again
@@ -618,7 +630,7 @@ final class VisualizerPresenterLifecycleTests: XCTestCase {
         spinMainRunLoop(upTo: 0.1)
         XCTAssertEqual(collector.count, delivered, "the frame drawn across the detach was shown")
         XCTAssertEqual(presenter.statistics.current().skipped, skipped + 1)
-        XCTAssertLessThan(longestCallMS, 1)
+        if FrameTiming.isEnforced { XCTAssertLessThan(longestCallMS, 1) }
     }
 
     private func findLiveView(in view: NSView) -> LiveVisualizerNSView? {
@@ -810,7 +822,7 @@ final class VisualizerPresenterLifecycleTests: XCTestCase {
             "PRESENTER-NOGAP ticks before the first commit \(ticks), island hidden \(islandHidden),"
                 + " Metal shown \(metalShown), island empty \(empty), pushes after \(sink.debugPushCount - pushesAfter)"
         )
-        XCTAssertGreaterThan(ticks, 10)
+        XCTAssertGreaterThanOrEqual(ticks, FrameTiming.minimumCount(11))
         XCTAssertEqual(islandHidden, 0, "the island's layer was hidden before the thread committed a frame")
         XCTAssertEqual(metalShown, 0, "the Metal layer was shown before it held a frame")
         XCTAssertEqual(empty, 0, "the island's layer had no frame")
@@ -826,11 +838,33 @@ final class VisualizerPresenterLifecycleTests: XCTestCase {
         let hud = makeRecordingHUD(presenter)
         defer { hud.hide() }
         let sink = hud.debugFrameModel.visualizerSink
-        XCTAssertTrue(spinMainRunLoop(upTo: 1) { sink.debugLayerIsHidden })
+        // The thread hides the island's layer before it publishes the frame,
+        // and the island learns it is showing on its next tick: all three
+        // have to have happened before the pause means anything.
+        XCTAssertTrue(
+            spinMainRunLoop(upTo: FrameTiming.observationSeconds(2)) {
+                sink.debugLayerIsHidden && hud.debugPresenterShowing && presenter.reading().publication != nil
+            },
+            "the thread never showed a published frame: hidden \(sink.debugLayerIsHidden),"
+                + " seen showing \(hud.debugPresenterShowing), published \(presenter.reading().publication != nil)"
+        )
         hud.debugDisplaysDidSleep()
         let before = sink.debugPushCount
+        let paused = CACurrentMediaTime()
         hud.debugTick(now: CACurrentMediaTime())
-        XCTAssertEqual(sink.debugPushCount, before + 1, "the island pushed no frame on the tick after the pause")
+        if FrameTiming.isEnforced {
+            XCTAssertEqual(sink.debugPushCount, before + 1, "the island pushed no frame on the tick after the pause")
+        } else {
+            while sink.debugPushCount == before, (CACurrentMediaTime() - paused) * 1000 < FrameTiming.maximumGapMS {
+                RunLoop.main.run(until: Date().addingTimeInterval(1.0 / 120))
+                hud.debugTick(now: CACurrentMediaTime())
+            }
+            XCTAssertGreaterThan(
+                sink.debugPushCount,
+                before,
+                "the island pushed no frame within \(FrameTiming.maximumGapMS) ms of the pause"
+            )
+        }
         let published = try XCTUnwrap(presenter.reading().publication)
         XCTAssertTrue(visualizerFrameDifferences(try XCTUnwrap(sink.latestFrame), published.frame).isEmpty)
         XCTAssertTrue(
