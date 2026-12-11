@@ -353,6 +353,61 @@ final class SettingsWindowRetentionTests: XCTestCase {
         for path in ClosePath.allCases { try run(path) }
     }
 
+    func testFocusedSpeechKeyIsClearedOnEveryClosePath() throws {
+        XCTAssertTrue(FontFixture.register())
+        enum ClosePath: String, CaseIterable {
+            case performClose
+            case closeButton
+            case dismiss
+            case windowClose
+        }
+
+        func run(_ path: ClosePath) throws {
+            let controller = SettingsWindowController(offscreen: true)
+            let store = ConfigStore(config: .default)
+            let keyField = KeyField()
+            show(controller, store: store, tab: 1, keyField: keyField)
+            pump(0.3)
+
+            let window = try settingsWindow()
+            let speechField = try XCTUnwrap(visibleSecureFields(in: window.contentView).first,
+                                            "the speech key field was not visible")
+            let typed = "speech-focus-\(path.rawValue)"
+            try type(into: speechField, typed)
+            XCTAssertEqual(keyField.text, typed, "the field editor did not reach the speech key")
+            let editor = try XCTUnwrap(window.fieldEditor(true, for: speechField) as? NSTextView,
+                                       "the speech field had no editor")
+            XCTAssertTrue(window.firstResponder === editor,
+                          "the speech field lost focus before \(path.rawValue)")
+
+            switch path {
+            case .performClose:
+                window.performClose(nil)
+            case .closeButton:
+                window.standardWindowButton(.closeButton)?.performClick(nil)
+            case .dismiss:
+                controller.close()
+            case .windowClose:
+                window.close()
+            }
+            pump(0.4)
+
+            XCTAssertEqual(keyField.text, "", "\(path.rawValue) wrote the focused speech key back")
+            let closedValues = visibleSecureFields(in: window.contentView).map(\.stringValue)
+            XCTAssertTrue(closedValues.allSatisfy { ($0 as String).isEmpty },
+                          "\(path.rawValue) left the focused speech field showing text: \(closedValues)")
+            show(controller, store: store, tab: 1, keyField: keyField)
+            pump(0.3)
+            let reopened = try settingsWindow()
+            XCTAssertTrue(reopened.isVisible, "\(path.rawValue) window did not reveal")
+            let values = visibleSecureFields(in: reopened.contentView).map(\.stringValue)
+            XCTAssertTrue(values.allSatisfy { ($0 as String).isEmpty },
+                          "\(path.rawValue) reopened with a focused speech key: \(values)")
+        }
+
+        for path in ClosePath.allCases { try run(path) }
+    }
+
     func testEveryClosePathClearsTheSecretAndNotifiesOnce() throws {
         XCTAssertTrue(FontFixture.register())
         enum ClosePath: String, CaseIterable {
