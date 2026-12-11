@@ -1488,9 +1488,246 @@ enum UIPreview {
         try writeMotionPointerSheet(to: directory)
         try writeMotionUpdateSheet(to: directory)
         try writeMotionRowsSheet(to: directory)
+        try renderAboutPlateMotionSheets(to: directory)
         try writeMotionClip(reduceMotion: false, interrupt: false, to: directory)
         try writeMotionClip(reduceMotion: true, interrupt: false, to: directory)
         try writeMotionClip(reduceMotion: false, interrupt: true, to: directory)
+    }
+
+    /// The plate's click ripple, its companion disc and the row icons, each
+    /// as a contact sheet of sampled frames.
+    static func renderAboutPlateMotionSheets(to directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try writeRippleSheets(to: directory)
+        try writeCompanionSheet(to: directory)
+        try writeCompanionCrossfade(to: directory)
+        try writeRowIconSheet(to: directory)
+    }
+
+    /// One distance of the disc's departure and the mean relative luminance
+    /// of the pixels inside it.
+    struct CompanionLuminance {
+        let distance: CGFloat
+        let mean: Double
+        let lowest: Double
+    }
+
+    /// The disc's departure points toward the update pill.
+    private static func companionCentre(_ distance: CGFloat) -> CGPoint {
+        let home = AboutMotion.Plate.discCentre(plateSize: AboutMotion.Plate.referenceSize)
+        let pill = CGPoint(x: 411, y: 28)
+        let length = hypot(pill.x - home.x, pill.y - home.y)
+        return CGPoint(
+            x: home.x + (pill.x - home.x) / length * distance,
+            y: home.y + (pill.y - home.y) / length * distance
+        )
+    }
+
+    private static func companionInput(_ distance: CGFloat) -> AboutMotionInput {
+        AboutMotionInput(
+            companion: AboutCompanionState(centre: companionCentre(distance), velocity: .zero),
+            companionSettled: true
+        )
+    }
+
+    /// Measures the disc as it leaves the corner, without a pointer patch:
+    /// the mean and the lowest relative luminance (linear sRGB, Rec. 709
+    /// weights) of the pixels at least 2 points inside the disc's edge and
+    /// the plate's. Also returns the parked porcelain and the inverted plate
+    /// the departure crossfades between.
+    static func measureCompanionLuminance(
+        distances: [CGFloat]
+    ) throws -> (rows: [CompanionLuminance], porcelain: Double, invertedPlate: Double) {
+        func linear(_ value: Double) -> Double {
+            value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        func luminance(_ r: Double, _ g: Double, _ b: Double) -> Double {
+            0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+        func measure(_ input: AboutMotionInput, pose: AboutCompanionPose?) throws -> (Double, Double) {
+            var plate = CGRect.zero
+            let hosting = motionHost(
+                input: input,
+                update: .idle,
+                size: plateFrame,
+                onLayout: { plate = $0.frames["plate"] ?? plate }
+            )
+            let bitmap = try hostedBitmap(hosting, size: plateFrame)
+            let size = plate.size == .zero ? AboutMotion.Plate.referenceSize : plate.size
+            let shape = pose ?? AboutMotion.companionPose(input: input, plateSize: size)
+            let inner = shape.diameter / 2 - 2
+            let bounds = CGRect(origin: plate.origin, size: size).insetBy(dx: 2, dy: 2)
+            var total = 0.0
+            var count = 0
+            var lowest = 1.0
+            for y in 0..<bitmap.pixelsHigh {
+                for x in 0..<bitmap.pixelsWide {
+                    let point = CGPoint(x: (Double(x) + 0.5) / 2, y: (Double(y) + 0.5) / 2)
+                    guard bounds.contains(point) else { continue }
+                    let dx = point.x - plate.origin.x - shape.centre.x
+                    let dy = point.y - plate.origin.y - shape.centre.y
+                    guard dx * dx + dy * dy <= inner * inner,
+                          let colour = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)
+                    else { continue }
+                    let value = luminance(colour.redComponent, colour.greenComponent, colour.blueComponent)
+                    total += value
+                    count += 1
+                    lowest = min(lowest, value)
+                }
+            }
+            guard count > 0 else { throw RenderError.couldNotRender }
+            return (total / Double(count), lowest)
+        }
+        let parked = try measure(AboutMotionInput(), pose: nil)
+        let plateInk = NSColor(AboutDialInk.plate).usingColorSpace(.sRGB) ?? .black
+        let inverted = luminance(1 - plateInk.redComponent, 1 - plateInk.greenComponent, 1 - plateInk.blueComponent)
+        let rows = try distances.map { distance in
+            let measured = try measure(companionInput(distance), pose: nil)
+            return CompanionLuminance(distance: distance, mean: measured.0, lowest: measured.1)
+        }
+        return (rows, parked.0, inverted)
+    }
+
+    private static func writeCompanionCrossfade(to directory: URL) throws {
+        let distances: [CGFloat] = [0, 6, 12, 18, 24]
+        let samples = distances.map { distance in
+            MotionSample(label: "\(Int(distance)) pt", input: companionInput(distance), update: .idle)
+        }
+        try writeMotionSheet(
+            title: "companion disc leaving the corner",
+            samples: samples,
+            frameSize: plateFrame,
+            to: directory.appendingPathComponent("companion-crossfade.png")
+        )
+    }
+
+    private static let plateFrame = CGSize(width: 565, height: 170)
+
+    private static func writeRippleSheets(to directory: URL) throws {
+        let times: [Double] = [0, 80, 160, 240, 320, 480, 640, 800]
+        let single = times.map { time in
+            MotionSample(
+                label: "\(Int(time)) ms",
+                input: AboutMotionInput(ripples: [AboutRipple(origin: CGPoint(x: 230, y: 70), elapsed: time)]),
+                update: .idle
+            )
+        }
+        try writeMotionSheet(
+            title: "ripple, one click at 230, 70",
+            samples: single,
+            frameSize: plateFrame,
+            to: directory.appendingPathComponent("ripple-single.png")
+        )
+        let clicks: [(CGPoint, Double)] = [
+            (CGPoint(x: 180, y: 50), 0), (CGPoint(x: 250, y: 80), 90), (CGPoint(x: 320, y: 45), 180),
+        ]
+        let overlapping = times.map { time in
+            MotionSample(
+                label: "\(Int(time)) ms after the first",
+                input: AboutMotionInput(ripples: clicks.compactMap { origin, delay in
+                    time >= delay ? AboutRipple(origin: origin, elapsed: time - delay) : nil
+                }),
+                update: .idle
+            )
+        }
+        try writeMotionSheet(
+            title: "ripple, three clicks 90 ms apart",
+            samples: overlapping,
+            frameSize: plateFrame,
+            to: directory.appendingPathComponent("ripple-overlapping.png")
+        )
+    }
+
+    private static func writeCompanionSheet(to directory: URL) throws {
+        let home = AboutMotion.Plate.discCentre(plateSize: AboutMotion.Plate.referenceSize)
+        let pill = CGPoint(x: 411, y: 28)
+        let title = CGPoint(x: 41, y: 33)
+        let length = hypot(pill.x - home.x, pill.y - home.y)
+        func toward(_ distance: CGFloat) -> CGPoint {
+            CGPoint(
+                x: home.x + (pill.x - home.x) / length * distance,
+                y: home.y + (pill.y - home.y) / length * distance
+            )
+        }
+        func sample(_ label: String, _ centre: CGPoint, _ velocity: CGVector = .zero) -> MotionSample {
+            MotionSample(
+                label: label,
+                input: AboutMotionInput(
+                    pointer: centre,
+                    companion: AboutCompanionState(centre: centre, velocity: velocity),
+                    companionSettled: velocity == .zero
+                ),
+                update: .idle
+            )
+        }
+        var samples = [CGFloat(0), 12, 24, 45, 90].map { distance in
+            sample("\(Int(distance)) pt toward the update pill", toward(distance))
+        }
+        samples.append(sample("over the update pill", pill))
+        samples.append(sample("over the title", title))
+        samples.append(sample("over the title, 1800 pt/s", title, CGVector(dx: 1_800, dy: 0)))
+        var timeline = AboutCompanionTimeline(home: home, toward: title, at: 0)
+        timeline.follow(title, at: 600)
+        timeline.returnHome(at: 1_000)
+        let midReturn = timeline.sprung(at: 1_140)
+        samples.append(sample("mid-return, 140 ms after the exit", midReturn.position, midReturn.velocity))
+        try writeMotionSheet(
+            title: "companion disc",
+            samples: samples,
+            frameSize: plateFrame,
+            to: directory.appendingPathComponent("companion.png")
+        )
+    }
+
+    /// Each row icon at 0, 40, 90, 140, 200 and 280 ms into its play, and its
+    /// parts at rest in white with the real symbol over them in red.
+    private static func writeRowIconSheet(to directory: URL) throws {
+        let times: [Double] = [0, 40, 90, 140, 200, 280]
+        let cell = CGSize(width: 36, height: 30)
+        func pose(_ time: Double) -> AboutIconPose {
+            var timeline = AboutIconTimeline()
+            timeline.enter(at: 0, allowed: true)
+            timeline.begin(at: AboutIconTimeline.dwell, allowed: true)
+            return timeline.pose(at: AboutIconTimeline.dwell + time)
+        }
+        let sheet = VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                ForEach(times, id: \.self) { time in
+                    Text("\(Int(time)) ms").frame(width: cell.width)
+                }
+                Text("rest").frame(width: cell.width)
+            }
+            .font(DotType.font(5, .regular))
+            .foregroundStyle(Color.black)
+            ForEach(AboutRowIcon.allCases, id: \.self) { icon in
+                HStack(spacing: 4) {
+                    ForEach(times, id: \.self) { time in
+                        AboutRowIconLeaf.posed(icon, pose: pose(time))
+                            .font(DotType.font(16, .medium))
+                            .foregroundStyle(DotTheme.ink2)
+                            .frame(width: cell.width, height: cell.height)
+                            .background(Color(.sRGB, red: 36 / 255, green: 33 / 255, blue: 30 / 255))
+                    }
+                    ZStack {
+                        AboutRowIconLeaf.posed(icon, pose: .rest)
+                            .foregroundStyle(Color.white)
+                        Image(systemName: icon.symbol)
+                            .foregroundStyle(Color.red.opacity(0.55))
+                    }
+                    .font(DotType.font(16, .medium))
+                    .frame(width: cell.width, height: cell.height)
+                    .background(Color(.sRGB, red: 36 / 255, green: 33 / 255, blue: 30 / 255))
+                }
+            }
+        }
+        .padding(6)
+        .background(Color.white)
+        .environment(\.colorScheme, .dark)
+        let renderer = ImageRenderer(content: sheet)
+        renderer.scale = 8
+        guard let image = renderer.cgImage else { throw RenderError.couldNotRender }
+        let bitmap = NSBitmapImageRep(cgImage: image)
+        try write(bitmap, to: directory.appendingPathComponent("row-icons.png"))
     }
 
     /// The settled frame and the layout frames it was measured at.
@@ -2020,6 +2257,61 @@ enum UIPreview {
                     input: driver.contentInput,
                     update: driver.updateState,
                     clock: driver.clock,
+                    frameTime: time,
+                    size: size,
+                    onCanvasDraw: { sample = $0 }
+                )
+                _ = try hostedBitmap(hosting, size: size)
+            }
+            if let sample { durations.append(sample) }
+        }
+        return durations
+    }
+
+    /// Measures the whole matrix leaf with `ripples` ripples alive at once
+    /// while the pointer crosses the plate and is retargeted every frame.
+    ///
+    /// Ripples are launched one lifetime apart divided by the count, so the
+    /// same number stay alive in every frame after the first lifetime. The
+    /// timer is the same Canvas closure `measureMatrixDraw(frames:)` reads.
+    static func measureMatrixDraw(frames: Int, ripples: Int) throws -> [Double] {
+        var clock = AboutMotionClock()
+        var durations: [Double] = []
+        let size = CGSize(width: 565, height: 380)
+        let lifetime = AboutMotion.Matrix.rippleDuration
+        let spacing = lifetime / Double(max(ripples, 1))
+        let origins = [
+            CGPoint(x: 120, y: 40), CGPoint(x: 300, y: 70), CGPoint(x: 460, y: 96),
+            CGPoint(x: 210, y: 100), CGPoint(x: 380, y: 30),
+        ]
+        var launched = 0
+        for frame in 0..<frames {
+            let time = Double(frame) / 60.0 * 1000.0
+            let target = CGPoint(
+                x: 282.5 + 240 * sin(2 * Double.pi * time / 2400),
+                y: 59 + 40 * sin(2 * Double.pi * time / 1700)
+            )
+            if let pointer = clock.pointer, pointer.amplitudeTo > 0 {
+                clock.pointer?.retarget(to: target, at: time)
+            } else {
+                clock.pointer = AboutPointerTimeline(point: target, at: time)
+            }
+            while ripples > 0, Double(launched) * spacing <= time {
+                clock.ripples.append(
+                    AboutRippleAnchor(
+                        origin: origins[launched % origins.count],
+                        startedAt: Double(launched) * spacing
+                    )
+                )
+                launched += 1
+            }
+            clock.ripples.removeAll { time - $0.startedAt >= lifetime }
+            var sample: Double?
+            try autoreleasepool {
+                let hosting = motionHost(
+                    input: nil,
+                    update: .idle,
+                    clock: clock,
                     frameTime: time,
                     size: size,
                     onCanvasDraw: { sample = $0 }
