@@ -207,9 +207,9 @@ final class FrameDropMonitorTests: XCTestCase {
         let line = try XCTUnwrap(drops.last, "no frame.drop line was written")
         XCTAssertEqual(line["main_cpu_ms"] as? Double ?? -1, 81.3, accuracy: 0.000_1)
         XCTAssertEqual(line["main_sys_ms"] as? Double ?? -1, 3.0, accuracy: 0.000_1)
-        XCTAssertEqual(line["faults"] as? Int, 120)
-        XCTAssertEqual(line["pageins"] as? Int, 7)
-        XCTAssertEqual(line["cpu_wait_ms"] as? Double ?? -1, 12.4, accuracy: 0.000_1)
+        XCTAssertEqual(line["proc_faults"] as? Int, 120)
+        XCTAssertEqual(line["proc_pageins"] as? Int, 7)
+        XCTAssertEqual(line["proc_cpu_wait_ms"] as? Double ?? -1, 12.4, accuracy: 0.000_1)
         XCTAssertEqual(line["events"] as? String, "card,mode")
     }
 
@@ -222,13 +222,13 @@ final class FrameDropMonitorTests: XCTestCase {
 
         monitor.debugReset()
         hud.showLiveText("hello there")
-        XCTAssertEqual(monitor.debugPendingEvents, ["live_text", "card"])
+        XCTAssertEqual(monitor.debugPendingEvents, ["partial", "live_text", "card"])
 
         monitor.debugReset()
         hud.showLiveText("hello there, and more")
         XCTAssertEqual(
             monitor.debugPendingEvents,
-            ["live_text"],
+            ["partial", "live_text"],
             "a partial that only changed the words was marked as more than new text"
         )
     }

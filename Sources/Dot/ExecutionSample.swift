@@ -4,13 +4,11 @@ import DotCore
 /// The main thread's CPU time and the process's faults, page-ins and time on
 /// the run queue, read together so that two readings describe one stretch.
 ///
-/// A frame that arrives late leaves one of four marks. The main thread was
-/// working, and its user time grew by about the length of the gap. The kernel
-/// was bringing memory back for it, and its system time and the page faults
-/// grew, with page-ins when the memory came from disk. The process waited for
-/// a core, and its time on the run queue grew faster than its CPU time. Or
-/// none of these grew, and the main thread was waiting: on a lock, on a reply
-/// from another process, or on the system.
+/// Only the CPU time is the main thread's own. The main thread was off a core
+/// for the gap less its CPU time; its system time is what it spent in the
+/// kernel, page faults included. The faults, page-ins and wait for a core are
+/// the whole process's, every thread together, so they say whether the
+/// process was paging or short of cores, not that the main thread was.
 struct ExecutionSample: Equatable, Sendable {
     /// The main thread's user time, in nanoseconds.
     let mainUserNS: UInt64
@@ -111,14 +109,15 @@ struct ExecutionDelta: Equatable, Sendable {
         cpuWaitMS = max(0, ms(end.runnableNS, start.runnableNS) - ms(end.cpuNS, start.cpuNS))
     }
 
-    /// The fields a log line carries for the stretch.
+    /// The fields a log line carries for the stretch; `proc_` names a count
+    /// of the whole process.
     var fields: [String: LogValue] {
         [
             "main_cpu_ms": .double((mainCPUMS * 10).rounded() / 10),
             "main_sys_ms": .double((mainSystemMS * 10).rounded() / 10),
-            "faults": .int(faults),
-            "pageins": .int(pageins),
-            "cpu_wait_ms": .double((cpuWaitMS * 10).rounded() / 10),
+            "proc_faults": .int(faults),
+            "proc_pageins": .int(pageins),
+            "proc_cpu_wait_ms": .double((cpuWaitMS * 10).rounded() / 10),
         ]
     }
 }

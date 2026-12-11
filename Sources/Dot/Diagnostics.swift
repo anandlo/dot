@@ -109,7 +109,9 @@ final class MainThreadHeartbeat {
         if shouldRun {
             guard timer == nil else { return }
             last = CACurrentMediaTime()
-            lastExecution = nil
+            // The timer starts with each take, where a stall matters most, so
+            // the first stall needs a reading to measure from.
+            lastExecution = ExecutionSample.read()
             let source = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
             let nanos = max(1_000_000, Int((interval * 1_000_000_000).rounded()))
             source.schedule(
@@ -241,7 +243,9 @@ final class InputLatency {
 /// The line also says what filled the gap: the main thread's CPU time over it,
 /// the process's page faults, page-ins and wait for a core (see
 /// ``ExecutionSample``), and which changes of the island landed in it, so a
-/// drop Dot caused can be told from one the machine caused.
+/// drop Dot caused can be told from one the machine caused. A long block can
+/// also write a `thread.stall`, measured between heartbeat ticks instead of
+/// frames: the two lines describe overlapping time and are not to be added.
 @MainActor
 final class FrameDropMonitor: NSObject {
     static let shared = FrameDropMonitor()
@@ -461,7 +465,7 @@ final class FrameDropMonitor: NSObject {
         let timestamp = link.timestamp
         let execution = ExecutionSample.read()
         let events = gapEvents
-        gapEvents.removeAll(keepingCapacity: true)
+        gapEvents = []
         defer {
             lastTimestamp = timestamp
             lastExecution = execution

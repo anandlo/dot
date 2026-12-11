@@ -575,6 +575,7 @@ final class HUD {
     /// that returns late must never cover the transcribing card or a final
     /// transcript.
     func showLiveText(_ text: String) {
+        FrameDropMonitor.shared.mark("partial")
         guard case .recording = model.mode else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if frameModel.liveText != trimmed {
