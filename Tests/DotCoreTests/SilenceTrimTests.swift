@@ -181,6 +181,75 @@ final class SilenceTrimTests: XCTestCase {
         }
     }
 
+    // MARK: - A voice close to the room
+
+    /// A quiet voice sits closer to the room than the step above the floor
+    /// assumes. One bump that reaches the bar must not become the only sound
+    /// the trim keeps.
+    func testAQuietTakeWithOneLoudBumpIsKeptWhole() {
+        let floor = -50.0
+        let clip = tone(milliseconds: 1_500, dbfs: floor)
+            + tone(milliseconds: 3_000, dbfs: -44)
+            + tone(milliseconds: 20, dbfs: -30)
+            + tone(milliseconds: 3_000, dbfs: -44)
+            + tone(milliseconds: 1_000, dbfs: floor)
+        let speechStart = WAVSpec.sampleRate * 1_500 / 1000
+        let speechEnd = WAVSpec.sampleRate * (1_500 + 3_000 + 20 + 3_000) / 1000
+        let trim = SilenceTrim.trim(clip, noiseFloorDBFS: floor)
+        XCTAssertLessThanOrEqual(trim.range.lowerBound, speechStart, "the quiet words before the bump were cut")
+        XCTAssertGreaterThanOrEqual(trim.range.upperBound, speechEnd, "the quiet words after the bump were cut")
+    }
+
+    /// The first and last words of a take are often its quietest. Words within
+    /// the cap of the take's loud part are kept even below the step above the
+    /// floor, and the room tone before them is still cut.
+    func testQuietWordsAtTheEdgesOfALouderTakeAreKept() {
+        let floor = -50.0
+        let clip = tone(milliseconds: 2_000, dbfs: floor)
+            + tone(milliseconds: 500, dbfs: -40)
+            + tone(milliseconds: 2_000, dbfs: -30)
+            + tone(milliseconds: 500, dbfs: -40)
+            + tone(milliseconds: 1_000, dbfs: floor)
+        let firstWord = WAVSpec.sampleRate * 2_000 / 1000
+        let lastWordEnd = WAVSpec.sampleRate * 5_000 / 1000
+        let trim = SilenceTrim.trim(clip, noiseFloorDBFS: floor)
+        XCTAssertLessThanOrEqual(trim.range.lowerBound, firstWord, "the quiet first word was cut")
+        XCTAssertGreaterThanOrEqual(trim.range.upperBound, lastWordEnd, "the quiet last word was cut")
+        XCTAssertEqual(
+            Double(trim.removedLeadingSamples),
+            Double(firstWord - SilenceTrim.preRollSamples),
+            accuracy: Double(WAVSpec.sampleRate) / 50,
+            "the room tone in front of the first word was not cut"
+        )
+    }
+
+    /// The cap only lowers the bar, so on any clip the trim keeps everything
+    /// the step above the floor alone would keep.
+    func testTheCapNeverCutsMoreThanTheFloorAlone() {
+        var state: UInt64 = 20_261_211
+        func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+        func uniform(_ range: ClosedRange<Double>) -> Double {
+            range.lowerBound + (range.upperBound - range.lowerBound) * Double(next() >> 11) / Double(1 << 53)
+        }
+        for case_ in 0..<120 {
+            var clip: [Int16] = []
+            for _ in 0..<(2 + Int(next() % 7)) {
+                clip += tone(milliseconds: Int(uniform(10...600)), dbfs: uniform(-75 ... -10))
+            }
+            let floor = uniform(-70 ... -35)
+            let capped = SilenceTrim.trim(clip, noiseFloorDBFS: floor)
+            let stepOnly = SilenceTrim.trim(clip, threshold: floor + SilenceTrim.thresholdAboveFloorDB)
+            XCTAssertLessThanOrEqual(capped.range.lowerBound, stepOnly.range.lowerBound, "case \(case_)")
+            XCTAssertGreaterThanOrEqual(capped.range.upperBound, stepOnly.range.upperBound, "case \(case_)")
+        }
+    }
+
     func testTheThresholdSitsAboveTheMeasuredFloor() {
         XCTAssertEqual(
             SilenceTrim.thresholdDBFS(take(), noiseFloorDBFS: -43.87),
