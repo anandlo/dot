@@ -66,12 +66,13 @@ public final class Log: @unchecked Sendable {
     /// How much of the file survives a rotation.
     public static let keptBytes = 1_000_000
 
-    /// The timestamp format of every line.
+    /// The timestamp format of every line, to the millisecond, so a line can be
+    /// placed against a dropped frame or another line of the same second.
     ///
     /// A format style is a value, so one is shared instead of building an
     /// `ISO8601DateFormatter` per line. Allocating one of those on every write
     /// was the most expensive part of writing a line.
-    private static let timestamp = Date.ISO8601FormatStyle()
+    private static let timestamp = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
 
     private let lock = NSLock()
     private var secrets: Set<String> = []

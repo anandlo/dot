@@ -579,9 +579,11 @@ final class HUD {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if frameModel.liveText != trimmed {
             frameModel.liveText = trimmed
+            FrameDropMonitor.shared.mark("live_text")
         }
         if model.liveText.isEmpty != trimmed.isEmpty {
             model.showLiveText(trimmed)
+            FrameDropMonitor.shared.mark("card")
         }
         // The recording card is normally already up; presenting again would
         // only re-place and re-log the panel on every partial.
@@ -3021,6 +3023,8 @@ final class HUD {
         if case .transcript = model.mode { wasTranscript = true }
         if case .recording = model.mode { wasRecording = true }
         if wasRecording { _ = frameStats.finish() }
+        if changed { FrameDropMonitor.shared.mark("mode") }
+        if model.cardSize != size { FrameDropMonitor.shared.mark("card") }
         model.mode = mode
         #if DEBUG
         debugModeHistory.append(mode)
@@ -3190,7 +3194,9 @@ final class HUD {
         // positions.
         if changed {
             hostingView?.rootView = makeRootView()
+            FrameDropMonitor.shared.mark("rebuilt")
         }
+        FrameDropMonitor.shared.mark("placed")
 
         let visible = placement.screen.visibleFrame
         Log.shared.info("hud.placed", [
