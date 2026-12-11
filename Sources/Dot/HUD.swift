@@ -1206,6 +1206,24 @@ final class HUD {
         advanceAppearance(by: seconds)
     }
 
+    #if DEBUG
+    /// Whether the frame loop is keeping the appearance clock still for a test.
+    private var debugAppearanceHeld = false
+
+    /// Keeps the card's appearance clock still while the rest of the frame runs.
+    ///
+    /// A test that needs several run-loop turns to lay out a row can hold the
+    /// clock here, so the version choice still meets the card mid-entrance
+    /// however long the machine takes to deliver those turns. Only the frame
+    /// loop's advance is gated: layout, scroll, the row's reveal and
+    /// `debugAdvanceAppearance(by:)` all still run. The app never calls this.
+    ///
+    /// - Parameter held: whether to keep the appearance from advancing on frames.
+    func debugHoldAppearance(_ held: Bool) {
+        debugAppearanceHeld = held
+    }
+    #endif
+
     /// Places the panel on a display that exists only for the test.
     ///
     /// The shape's geometry is read from the display, so the pointer's rules and
@@ -2428,7 +2446,13 @@ final class HUD {
             frameStats.start(backend: renderLoop.activeBackend.rawValue)
         }
 
+        #if DEBUG
+        if !debugAppearanceHeld {
+            advanceAppearance(by: dt)
+        }
+        #else
         advanceAppearance(by: dt)
+        #endif
         if case .transcript = model.mode, model.rewrite?.showsChips == true {
             restoreTheRailsOpeningPosition(now: now)
         }
