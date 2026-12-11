@@ -185,10 +185,13 @@ final class SettingsWindowRetentionTests: XCTestCase {
         print(String(
             format: "SETTINGS_FOOTPRINT retained_bytes=%lld ordinary_bytes=%lld delta_bytes=%lld",
             retained, ordinary, retained - ordinary))
-        XCTAssertGreaterThan(retained, 0)
-        XCTAssertGreaterThan(ordinary, 0)
+        // phys_footprint is page-granular and can read zero. Only the
+        // retention budget is meaningful; allocator movement is not.
+        XCTAssertLessThanOrEqual(
+            retained - ordinary,
+            25 * 1024 * 1024,
+            "retaining the Settings window exceeded the 25 MB footprint budget")
     }
-
 
     func testClosingAnotherDotWindowLeavesTheSettingsKeyAlone() {
         let notices = OSAllocatedUnfairLock(initialState: 0)
