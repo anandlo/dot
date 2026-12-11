@@ -687,8 +687,6 @@ final class HistoryTranscriptTableView: NSTableView {
             coordinator?.moveSelection(-1)
         case 36, 49:
             coordinator?.copySelected()
-        case 8 where flags.contains(.command):
-            coordinator?.copySelected()
         case 48 where flags.isEmpty:
             coordinator?.tabForward()
         case 48 where flags.contains(.shift):
@@ -698,6 +696,14 @@ final class HistoryTranscriptTableView: NSTableView {
         default:
             super.keyDown(with: event)
         }
+    }
+
+    /// Copies the selected transcript.
+    ///
+    /// Command-C arrives here through the Edit menu's Copy item, which takes
+    /// the shortcut before `keyDown(with:)` would see it.
+    @objc func copy(_ sender: Any?) {
+        coordinator?.copySelected()
     }
 
     override func cancelOperation(_ sender: Any?) {

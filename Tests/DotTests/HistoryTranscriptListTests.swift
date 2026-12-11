@@ -288,8 +288,7 @@ final class HistoryTranscriptListTests: XCTestCase {
         mounted.table.keyDown(with: space)
         XCTAssertEqual(mounted.copied.value.count, 2)
 
-        let commandC = try XCTUnwrap(keyEvent(keyCode: 8, characters: "c", flags: [.command]))
-        mounted.table.keyDown(with: commandC)
+        mounted.table.copy(nil)
         XCTAssertEqual(mounted.copied.value.count, 3)
 
         let escape = try XCTUnwrap(keyEvent(keyCode: 53, characters: "\u{1B}"))
