@@ -361,6 +361,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// What the launch correction did, so a key that arrives later in the same
     /// launch can still move the app onto the service that key belongs to.
     private var launchCorrection: ProviderMigration.Correction?
+    /// Whether the launch card is the visible card. Its hide is the point at
+    /// which a first-use warm-up may start.
+    private var launchCardShown = false
+    private var firstUseWarmUpTask: Task<Void, Never>?
+    private var firstUseWarmUpRan = false
+    private var firstUseWarmUpObservers: [NotificationObserverBox] = []
 
     /// The state of the app.
     enum State {
@@ -923,6 +929,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hud.onHide = { [weak self] in
             guard let self else { return }
             self.rewrite.reset()
+            if self.launchCardShown {
+                self.launchCardShown = false
+                self.scheduleFirstUseWarmUp()
+            }
             if self.state == .idle {
                 self.stopPreviewEscapeWatch()
             }
@@ -1194,6 +1204,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, self.state == .idle else { return }
             self.refreshReadyCard()
             self.hud.showReady(shortcut: self.config.hotkey.label)
+            self.launchCardShown = true
+        }
+    }
+
+    /// After the launch card has gone and the app has been idle for a second,
+    /// build the card shapes the first take will need. Test processes do not
+    /// start one; their probe calls the warm-up directly when its arm asks for it.
+    private func scheduleFirstUseWarmUp() {
+        guard !SingleInstance.runsUnderXCTest(), !firstUseWarmUpRan else { return }
+        installFirstUseWarmUpObservers()
+        guard state == .idle, !hud.isVisible,
+              HUDWarmUpGate.permitsStart(windows: NSApp.windows) else { return }
+        firstUseWarmUpTask?.cancel()
+        firstUseWarmUpTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self else { return }
+            guard self.state == .idle else {
+                self.stopFirstUseWarmUpObservers()
+                return
+            }
+            guard !self.hud.isVisible,
+                  HUDWarmUpGate.permitsStart(windows: NSApp.windows) else { return }
+            self.firstUseWarmUpRan = true
+            self.stopFirstUseWarmUpObservers()
+            self.hud.warmUpFirstUse()
+        }
+    }
+
+    /// A blocked start is retried by window close and app resignation, never by
+    /// polling. Both observers go away once the warm-up ran or a take started.
+    private func installFirstUseWarmUpObservers() {
+        guard firstUseWarmUpObservers.isEmpty else { return }
+        let center = NotificationCenter.default
+        firstUseWarmUpObservers.append(NotificationObserverBox(
+            center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.scheduleFirstUseWarmUp() }
+            }
+        ))
+        firstUseWarmUpObservers.append(NotificationObserverBox(
+            center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.scheduleFirstUseWarmUp() }
+            }
+        ))
+    }
+
+    private func stopFirstUseWarmUpObservers() {
+        let observers = firstUseWarmUpObservers
+        firstUseWarmUpObservers.removeAll()
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer.value)
         }
     }
 
@@ -1630,6 +1690,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // person may press the shortcut again while it is up. The second
         // answer must not open a second recording over the first.
         guard state == .idle else { return }
+        stopFirstUseWarmUpObservers()
+        firstUseWarmUpTask?.cancel()
         cancelPendingDelivery()
         // In hold mode the press may already be over: the microphone prompt
         // takes long enough for a quick tap to end while it is up, and a

@@ -106,6 +106,10 @@ final class HUD {
     /// never asks for it.
     private let offscreen: Bool
     private var hostingView: HUDHostingView!
+    /// The first-use warm-up session, when one is running.
+    var warmUp: HUDWarmUpSession?
+    /// The live model the warm-up reads but never changes.
+    var warmUpModel: HUDModel { model }
 
     /// The island's actions. `AppDelegate` fills them in before the first
     /// card is shown; an action without a closure is not drawn.
@@ -1417,6 +1421,7 @@ final class HUD {
     // MARK: - The loop
 
     private func present() {
+        cancelWarmUpFirstUse()
         hideTask?.cancel()
         hideTask = nil
         dismissal = nil
