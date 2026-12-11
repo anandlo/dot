@@ -1692,6 +1692,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard state == .idle else { return }
         stopFirstUseWarmUpObservers()
         firstUseWarmUpTask?.cancel()
+        // The take builds the same cards the warm-up would have built, and a
+        // take started over the launch card ends without that card's hide.
+        firstUseWarmUpRan = true
+        launchCardShown = false
         cancelPendingDelivery()
         // In hold mode the press may already be over: the microphone prompt
         // takes long enough for a quick tap to end while it is up, and a

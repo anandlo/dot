@@ -96,6 +96,17 @@ final class HUDWarmUpTests: XCTestCase {
         XCTAssertTrue(HUDWarmUpGate.permitsStart(states: []))
     }
 
+    /// The palette cannot become main, but while it is open and key the person
+    /// is typing in it, and a warm-up step would stall the keystrokes.
+    func testVisibleKeyPanelBlocksWarmUp() {
+        XCTAssertFalse(HUDWarmUpGate.permitsStart(states: [
+            .init(isVisible: true, canBecomeMain: false, isKey: true),
+        ]))
+        XCTAssertTrue(HUDWarmUpGate.permitsStart(states: [
+            .init(isVisible: false, canBecomeMain: false, isKey: true),
+        ]))
+    }
+
     func testWarmUpDoesNotChangeTheLiveHUDState() {
         let mode = hud.debugModel.mode
         let cardSize = hud.debugModel.cardSize

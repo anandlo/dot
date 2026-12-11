@@ -64,9 +64,9 @@ final class HUDMainThreadReplayProbeTests: XCTestCase {
     private static let expansionSeconds = 1.0
     private static let rounds = 3
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         try XCTSkipIf(Self.reportDirectory == nil, "DOT_MAIN_REPLAY_DIR is not set")
-        try super.setUpWithError()
+        try await super.setUp()
         let faceRegistered = FontFixture.register()
         print("PROBE_FONT available=\(faceRegistered)")
         XCTAssertTrue(faceRegistered, "Satoshi must be registered for layout cost to be real")
@@ -75,7 +75,20 @@ final class HUDMainThreadReplayProbeTests: XCTestCase {
         // The island logs as it opens and closes; those lines belong in the
         // report's directory, never in the log of the app on this Mac.
         XCTAssertTrue(Log.shared.openFile(at: directory.appendingPathComponent("replay-log.jsonl")))
+        redirectedLog = true
     }
+
+    override func tearDown() async throws {
+        // Later tests in this process must not write into the report.
+        if redirectedLog {
+            Log.shared.flush()
+            _ = Log.shared.openFile(at: AppDelegate.launchLogURL(underTest: true))
+            redirectedLog = false
+        }
+        try await super.tearDown()
+    }
+
+    private var redirectedLog = false
 
     func testMainThreadStretchesAcrossVisualizerTextAndRaster() throws {
         let cells: [Cell] = [

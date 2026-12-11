@@ -11,20 +11,27 @@ enum HUDWarmUpGate {
     struct WindowState {
         let isVisible: Bool
         let canBecomeMain: Bool
+        let isKey: Bool
+
+        init(isVisible: Bool, canBecomeMain: Bool, isKey: Bool = false) {
+            self.isVisible = isVisible
+            self.canBecomeMain = canBecomeMain
+            self.isKey = isKey
+        }
     }
 
-    /// A visible window that can become main owns the person's attention.
-    /// Panels that cannot become main, including the HUD and the palette, do not.
+    /// A visible window that can become main owns the person's attention, and
+    /// so does a visible panel that is key, such as the palette being typed in.
     @MainActor static func permitsStart(windows: [NSWindow]) -> Bool {
         permitsStart(states: windows.map {
-            WindowState(isVisible: $0.isVisible, canBecomeMain: $0.canBecomeMain)
+            WindowState(isVisible: $0.isVisible, canBecomeMain: $0.canBecomeMain, isKey: $0.isKeyWindow)
         })
     }
 
     /// The same predicate over values, so a test can use real window objects
     /// while supplying visibility without ordering them front.
     static func permitsStart(states: [WindowState]) -> Bool {
-        !states.contains { $0.isVisible && $0.canBecomeMain }
+        !states.contains { $0.isVisible && ($0.canBecomeMain || $0.isKey) }
     }
 }
 
@@ -214,10 +221,8 @@ final class HUDWarmUpSession {
            ) {
             layer.render(in: context)
         }
-        let previous = currentHostingView
         currentHostingView = hosting
         debugLastHostingView = hosting
-        withExtendedLifetime(previous) {}
     }
 
     private func drawRenderers() {
