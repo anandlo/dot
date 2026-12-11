@@ -221,6 +221,60 @@ final class AboutCompanionMotionTests: XCTestCase {
         XCTAssertEqual(pose.diameter, AboutMotion.Plate.discDiameter)
     }
 
+    /// A resize while the disc is on its way home moves its corner: the
+    /// return bends toward the new corner from its presented state, with no
+    /// jump at the resize or when the disc parks, and rests on the new corner.
+    func testAResizeMidReturnRetargetsTheReturnWithoutAJump() {
+        let scheduler = AboutDueScheduler()
+        let store = AboutMotionStore(now: { MainActor.assumeIsolated { scheduler.time } }, scheduler: scheduler)
+        store.plateSize = plate
+        let frame = 1000.0 / 120
+        /// The presented centre and velocity in points per millisecond. A
+        /// parked disc is still, at the corner of the current plate.
+        func state(at time: Double) -> (centre: CGPoint, velocity: CGVector) {
+            let input = store.input(at: time)
+            let centre = AboutMotion.companionPose(input: input, plateSize: store.plateSize).centre
+            let velocity = input.companion?.velocity ?? .zero
+            return (centre, CGVector(dx: velocity.dx / 1000, dy: velocity.dy / 1000))
+        }
+        func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(a.x - b.x, a.y - b.y) }
+
+        let begin = scheduler.time
+        store.movePointer(CGPoint(x: 80, y: 60), at: begin)
+        scheduler.time += 800
+        scheduler.fireAll()
+        store.exitPointer(at: scheduler.time)
+        // Between two frames a continuous spring moves by the trapezoid of
+        // its two velocities, to within a tenth of a point at 120 Hz; a jump,
+        // at the resize or when the disc parks, leaves its whole size here.
+        let wider = CGSize(width: plate.width + 140, height: plate.height + 30)
+        let resizeAt = scheduler.time + 120
+        var resized = false
+        var largestJump: CGFloat = 0
+        var last = state(at: scheduler.time)
+        while scheduler.time < begin + 3_000 {
+            scheduler.time += frame
+            if !resized, scheduler.time >= resizeAt {
+                XCTAssertNotNil(store.companion, "the disc parked before the resize")
+                store.plateSize = wider
+                resized = true
+            }
+            scheduler.fireAll()
+            let next = state(at: scheduler.time)
+            let predicted = CGPoint(
+                x: last.centre.x + (last.velocity.dx + next.velocity.dx) / 2 * frame,
+                y: last.centre.y + (last.velocity.dy + next.velocity.dy) / 2 * frame
+            )
+            largestJump = max(largestJump, distance(predicted, next.centre))
+            last = next
+        }
+        XCTAssertLessThanOrEqual(largestJump, 1, "the disc jumped between frames")
+        XCTAssertNil(store.companion, "the disc did not park")
+        let home = AboutMotion.Plate.discCentre(plateSize: wider)
+        XCTAssertLessThanOrEqual(distance(last.centre, home), 0.001, "the disc did not rest on the new corner")
+        print(String(format: "COMPANION-RESIZE largest jump %.4f pt", largestJump))
+    }
+
     /// Leaving the corner, the disc never passes through a grey: its mean
     /// luminance stays within 3 percent of the darker of the porcelain face
     /// and the inverted plate at every distance of the crossfade.

@@ -230,7 +230,17 @@ final class AboutMotionStore {
     private(set) var focus: AboutFocusTarget?
     private(set) var ripples: [AboutRippleAnchor] = []
     /// The corner disc while it keeps the pointer company or returns home.
-    private(set) var companion: AboutCompanionTimeline?
+    /// It is dropped once the return has parked the disc in its corner.
+    private(set) var companion: AboutCompanionTimeline? {
+        didSet {
+            let away = companion != nil
+            if companionAway != away { companionAway = away }
+        }
+    }
+    /// Whether the disc is out of its corner or on its way back. It changes
+    /// only when the disc leaves and when it parks, so a view that needs to
+    /// know whether the disc is parked is not invalidated by every move.
+    private(set) var companionAway = false
     /// Whether the person asked for stillness. Writing it settles the entrance
     /// and drops the pointer.
     private(set) var reduceMotion = false
@@ -238,8 +248,14 @@ final class AboutMotionStore {
     /// stays in its corner, as it does with Reduce Motion.
     private(set) var increaseContrast = false
     /// The plate's size, reported by the tracking view with each event. The
-    /// disc's corner is measured from it.
-    @ObservationIgnored var plateSize = AboutMotion.Plate.referenceSize
+    /// disc's corner is measured from it; a resize while the disc is out
+    /// moves its home, and a returning disc retargets to the new corner.
+    @ObservationIgnored var plateSize = AboutMotion.Plate.referenceSize {
+        didSet {
+            if plateSize != oldValue { rehomeCompanion() }
+        }
+    }
+    @ObservationIgnored private var companionToken: AboutWakeToken?
     /// Whether the pause loop has found every effect still.
     private(set) var paused = true
     /// Bumped on every event. The matrix leaf observes it so a move, a result
@@ -553,6 +569,7 @@ final class AboutMotionStore {
         } else {
             companion = AboutCompanionTimeline(home: companionHome, toward: point, at: time)
         }
+        scheduleCompanionPark()
     }
 
     /// Starts the return home. Answers whether anything changed.
@@ -561,7 +578,51 @@ final class AboutMotionStore {
         current.home = companionHome
         current.returnHome(at: time)
         companion = current
+        scheduleCompanionPark()
         return true
+    }
+
+    /// Moves a disc that is out to the current corner. A returning disc
+    /// retargets from its presented position and velocity, so it bends
+    /// toward the new corner instead of jumping there once parked.
+    private func rehomeCompanion() {
+        guard var current = companion else { return }
+        let home = companionHome
+        guard current.home != home else { return }
+        current.home = home
+        if current.phase == .returning {
+            current.returnHome(at: now())
+        }
+        companion = current
+        scheduleCompanionPark()
+        bump()
+        syncLoop()
+    }
+
+    /// Wakes at the return's deadline to drop the parked disc, so the
+    /// companion leaf leaves the tree and nothing ticks for it.
+    private func scheduleCompanionPark() {
+        if let companionToken {
+            scheduler.cancel(companionToken)
+            self.companionToken = nil
+        }
+        guard let current = companion, current.phase == .returning else { return }
+        let delay = max(0, current.settleDeadline() - now())
+        companionToken = scheduler.wake(afterMilliseconds: delay) { [weak self] in
+            self?.parkCompanion()
+        }
+    }
+
+    private func parkCompanion() {
+        companionToken = nil
+        guard let current = companion, current.phase == .returning else { return }
+        guard current.isParked(at: now()) else {
+            scheduleCompanionPark()
+            return
+        }
+        companion = nil
+        bump()
+        syncLoop()
     }
 
     func beginCheck(at time: Double) {

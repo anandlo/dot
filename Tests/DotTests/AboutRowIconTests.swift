@@ -49,7 +49,12 @@ final class AboutRowIconTests: XCTestCase {
         return high > 0 ? low / high : 0
     }
 
+    /// The fit reference: the parts at rest against the real symbol. The parts
+    /// are fitted to the macOS 27 glyphs, so it runs only there.
     func testTheAssembledPartsCoverTheSymbol() throws {
+        if ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27 {
+            throw XCTSkip("parts are fitted to the macOS 27 SF Symbols glyphs")
+        }
         for icon in AboutRowIcon.allCases {
             let symbol = try alpha(Image(systemName: icon.symbol))
             let parts = try alpha(AboutRowIconLeaf.posed(icon, pose: .rest))
@@ -65,6 +70,72 @@ final class AboutRowIconTests: XCTestCase {
             ))
             XCTAssertGreaterThanOrEqual(iou, 0.92, "\(icon.symbol) parts do not cover the symbol")
             XCTAssertLessThanOrEqual(massDifference, 0.06, "\(icon.symbol) parts carry a different weight of ink")
+        }
+    }
+
+    /// The largest per-pixel alpha difference between two renders.
+    private func largestDelta(_ a: [Double], _ b: [Double]) -> Double {
+        zip(a, b).reduce(0) { max($0, abs($1.0 - $1.1)) }
+    }
+
+    /// The leaf draws the parts at rest on every system, exactly as the
+    /// posed rest frame, and a play starts and ends on that same frame, so
+    /// nothing swaps or jumps when a play begins or locks back in.
+    func testTheLeafRestsOnItsPartsAndThePlayStartsAndEndsThere() throws {
+        let tail = 0.01
+        for icon in AboutRowIcon.allCases {
+            let reference = try alpha(AboutRowIconLeaf.posed(icon, pose: .rest))
+            let scheduler = AboutDueScheduler()
+            let now: @MainActor @Sendable () -> Double = { MainActor.assumeIsolated { scheduler.time } }
+            let store = AboutMotionStore(now: now, scheduler: scheduler)
+            let state = try XCTUnwrap(store.iconState(0))
+            func leaf() throws -> (values: [Double], width: Int, height: Int) {
+                try alpha(AboutRowIconLeaf(icon: icon, state: state, now: now))
+            }
+
+            let rest = try leaf()
+            XCTAssertEqual(rest.width, reference.width, icon.symbol)
+            XCTAssertEqual(rest.height, reference.height, icon.symbol)
+            let restDelta = largestDelta(rest.values, reference.values)
+            let storeless = try alpha(AboutRowIconLeaf(icon: icon, state: nil, now: now))
+            let storelessDelta = largestDelta(storeless.values, reference.values)
+
+            store.enterIcon(0)
+            scheduler.time += Timeline.dwell
+            scheduler.fireAll()
+            XCTAssertTrue(state.drawingParts, "\(icon.symbol) did not start its play")
+            let first = try leaf()
+            let firstDelta = largestDelta(first.values, rest.values)
+            scheduler.time += Timeline.duration - tail
+            XCTAssertTrue(state.drawingParts, "\(icon.symbol) ended its play early")
+            let last = try leaf()
+            let lastDelta = largestDelta(last.values, rest.values)
+            scheduler.time += tail
+            scheduler.fireAll()
+            XCTAssertFalse(state.drawingParts, "\(icon.symbol) did not end its play")
+            let after = try leaf()
+            let afterDelta = largestDelta(after.values, rest.values)
+            // The first moving frames: a part that has moved by millionths of
+            // a point must draw as it does at rest, so a part that changes how
+            // it is drawn once it leaves rest shows here.
+            var leaving = 0.0
+            for epsilon in [1e-9, 1e-6] {
+                let moved = try alpha(AboutRowIconLeaf.posed(icon, pose: AboutIconPose(lead: epsilon, lag: epsilon)))
+                leaving = max(leaving, largestDelta(moved.values, rest.values))
+            }
+
+            print(String(
+                format: "ICON-REST %@ rest %.4f storeless %.4f first %.4f leaving %.4f last %.4f after %.4f",
+                icon.symbol, restDelta, storelessDelta, firstDelta, leaving, lastDelta, afterDelta
+            ))
+            XCTAssertLessThanOrEqual(leaving, 2.0 / 255, "\(icon.symbol) changes how it draws as it leaves rest")
+            XCTAssertEqual(restDelta, 0, "\(icon.symbol) rests on something other than its parts")
+            XCTAssertEqual(storelessDelta, 0, "\(icon.symbol) without a store rests on something other than its parts")
+            XCTAssertEqual(afterDelta, 0, "\(icon.symbol) does not return to its rest frame")
+            // The play tests hold the pose within 0.001 of rest at its ends;
+            // at that pose no part moves by a fiftieth of a 2x pixel.
+            XCTAssertLessThanOrEqual(firstDelta, 2.0 / 255, "\(icon.symbol) jumps as its play starts")
+            XCTAssertLessThanOrEqual(lastDelta, 2.0 / 255, "\(icon.symbol) jumps as its play ends")
         }
     }
 
@@ -290,34 +361,8 @@ final class AboutRowIconTests: XCTestCase {
         XCTAssertNil(timeline.nextChange(after: 0))
     }
 
-    /// Wakes fired by hand once the test's clock has reached them.
-    private final class DueScheduler: AboutWakeScheduling {
-        private var entries: [(due: Double, fire: @MainActor () -> Void, token: AboutWakeToken)] = []
-        var time = 10_000.0
-
-        func wake(afterMilliseconds milliseconds: Double, _ fire: @escaping @MainActor () -> Void) -> AboutWakeToken {
-            let token = AboutWakeToken()
-            entries.append((time + milliseconds, fire, token))
-            token.onCancel = { [weak self] in self?.entries.removeAll { $0.token === token } }
-            return token
-        }
-
-        func cancel(_ token: AboutWakeToken) {
-            token.onCancel?()
-            token.onCancel = nil
-        }
-
-        func fireAll() {
-            while let index = entries.indices.filter({ entries[$0].due <= time })
-                .min(by: { entries[$0].due < entries[$1].due }) {
-                let entry = entries.remove(at: index)
-                entry.fire()
-            }
-        }
-    }
-
     func testTheStoreStartsAndEndsAPlayOnTheScheduler() throws {
-        let scheduler = DueScheduler()
+        let scheduler = AboutDueScheduler()
         let store = AboutMotionStore(now: { MainActor.assumeIsolated { scheduler.time } }, scheduler: scheduler)
         let state = try XCTUnwrap(store.iconState(0))
         store.enterIcon(0)
@@ -336,5 +381,32 @@ final class AboutRowIconTests: XCTestCase {
         scheduler.time += Timeline.dwell
         scheduler.fireAll()
         XCTAssertFalse(state.drawingParts, "Reduce Motion played the icon")
+    }
+}
+
+/// Wakes fired by hand once the test's clock has reached them.
+@MainActor
+final class AboutDueScheduler: AboutWakeScheduling {
+    private var entries: [(due: Double, fire: @MainActor () -> Void, token: AboutWakeToken)] = []
+    var time = 10_000.0
+
+    func wake(afterMilliseconds milliseconds: Double, _ fire: @escaping @MainActor () -> Void) -> AboutWakeToken {
+        let token = AboutWakeToken()
+        entries.append((time + milliseconds, fire, token))
+        token.onCancel = { [weak self] in self?.entries.removeAll { $0.token === token } }
+        return token
+    }
+
+    func cancel(_ token: AboutWakeToken) {
+        token.onCancel?()
+        token.onCancel = nil
+    }
+
+    func fireAll() {
+        while let index = entries.indices.filter({ entries[$0].due <= time })
+            .min(by: { entries[$0].due < entries[$1].due }) {
+            let entry = entries.remove(at: index)
+            entry.fire()
+        }
     }
 }

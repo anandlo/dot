@@ -727,9 +727,12 @@ struct AboutPage: View {
     /// The porcelain disc and the lattice are one matrix leaf behind the
     /// text, so the hole and the disc can never disagree: both are placed from
     /// the same presented pose. Away from its corner the disc becomes a white
-    /// dot drawn above everything on the plate with a difference blend; the
-    /// plate is one compositing group over its opaque fill, so the dot inverts
-    /// exactly the plate's own pixels and nothing outside it. Each content
+    /// dot in an overlay above the plate, composited with a difference blend
+    /// and clipped to the plate's shape, so it inverts exactly the plate's
+    /// own pixels and nothing outside it. The overlay exists only while the
+    /// disc is out: parked, the plate carries no blend layer. The plate stays
+    /// one compositing group either way; without it the lattice rasterises
+    /// differently and an offscreen frame costs more, not less. Each content
     /// group reads the same store clock through its own entrance wrapper.
     private func plate(context: AboutMotionContext) -> some View {
         ZStack(alignment: .topLeading) {
@@ -744,7 +747,6 @@ struct AboutPage: View {
                     .aboutFrame("rule")
                 colophon(context: context)
             }
-            companionLayer(context: context)
             markReporter(context: context)
         }
         .frame(maxWidth: .infinity)
@@ -753,6 +755,9 @@ struct AboutPage: View {
         .clipShape(
             RoundedRectangle(cornerRadius: DotTheme.cardCorner, style: .continuous)
         )
+        .overlay {
+            companionLayer(context: context)
+        }
         .overlay(
             RoundedRectangle(cornerRadius: DotTheme.cardCorner, style: .continuous)
                 .strokeBorder(AboutDialInk.edge, lineWidth: 1)
@@ -840,7 +845,7 @@ struct AboutPage: View {
     /// a difference blend over everything on the plate. It is never a hit
     /// target: clicks keep their real event coordinates.
     private func companionLayer(context: AboutMotionContext) -> some View {
-        AboutCompanionLeaf(
+        AboutCompanionOverlay(
             store: context.store,
             entranceTime: context.entranceTime,
             probe: probe,
@@ -1822,6 +1827,8 @@ private struct AboutMatrixLeaf: View {
     let frames: [String: CGRect]
     let now: @MainActor @Sendable () -> Double
     let onCanvasDraw: ((Double) -> Void)?
+    /// The dot buckets this leaf refills every frame.
+    @State private var buckets = AboutDotBuckets()
 
     var body: some View {
         Group {
@@ -1871,20 +1878,16 @@ private struct AboutMatrixLeaf: View {
         if probe?.matrixTitleOffset != titleOffset {
             probe?.matrixTitleOffset = titleOffset
         }
+        let buckets = buckets
         return Canvas { context, size in
             let start = CFAbsoluteTimeGetCurrent()
-            let motion = AboutMotion.Matrix.motion(
-                input: input,
-                plateSize: size,
-                knockoutFrames: frames
-            )
             drawGrazingSheen(&context, size: size, input: input)
-            drawDots(&context, motion: motion)
-            drawPacket(&context, size: size, motion: motion)
+            drawDots(&context, input: input, size: size, buckets: buckets)
+            drawPacket(&context, size: size, opacity: AboutMotion.Matrix.packetOpacity(input))
             // Parked, the porcelain disc is part of the plate. Once it has
             // left, the companion leaf draws it over the white dot instead.
             if input.reduceMotion || input.companion == nil {
-                drawDisc(&context, size: size, input: input)
+                AboutDiscDrawing.porcelain(&context, size: size, input: input, opacity: 1)
             }
             onCanvasDraw?((CFAbsoluteTimeGetCurrent() - start) * 1000)
         }
@@ -1923,28 +1926,43 @@ private struct AboutMatrixLeaf: View {
     }
 
     /// Every dot at its own radius and place, filled in sixteen opacity
-    /// buckets so a frame is sixteen fills however many dots are lit.
-    private func drawDots(_ context: inout GraphicsContext, motion: AboutMatrixMotion) {
-        let bucketCount = 16
-        let buckets = (0..<bucketCount).map { _ in CGMutablePath() }
-        var hasBucket = [Bool](repeating: false, count: bucketCount)
-        for dot in motion.dots {
-            let energy = min(1, max(0, dot.energy))
-            let bucket = min(bucketCount - 1, Int((energy * Double(bucketCount - 1)).rounded()))
+    /// buckets so a frame is at most sixteen fills however many dots are lit.
+    ///
+    /// The bucket slots are the leaf's own and are emptied each frame; only a
+    /// bucket that receives a dot allocates a path. The dots are drawn as the
+    /// lattice yields them, so no array of dots is built.
+    private func drawDots(
+        _ context: inout GraphicsContext,
+        input: AboutMotionInput,
+        size: CGSize,
+        buckets: AboutDotBuckets
+    ) {
+        let top = AboutDotBuckets.count - 1
+        for bucket in 0...top { buckets.paths[bucket] = nil }
+        AboutMotion.Matrix.forEachDot(input: input, plateSize: size, knockoutFrames: frames) { dot in
             let radius = max(0, dot.radius)
-            guard radius > 0 else { continue }
-            buckets[bucket].addEllipse(in: CGRect(
+            guard radius > 0 else { return }
+            let energy = min(1, max(0, dot.energy))
+            let bucket = min(top, Int((energy * Double(top)).rounded()))
+            let path: CGMutablePath
+            if let existing = buckets.paths[bucket] {
+                path = existing
+            } else {
+                path = CGMutablePath()
+                buckets.paths[bucket] = path
+            }
+            path.addEllipse(in: CGRect(
                 x: dot.x + dot.offsetX - radius,
                 y: dot.y + dot.offsetY - radius,
                 width: radius * 2,
                 height: radius * 2
             ))
-            hasBucket[bucket] = true
         }
-        for bucket in 0..<bucketCount where hasBucket[bucket] {
-            let energy = Double(bucket) / Double(bucketCount - 1)
+        for bucket in 0...top {
+            guard let path = buckets.paths[bucket] else { continue }
+            let energy = Double(bucket) / Double(top)
             context.fill(
-                Path(buckets[bucket]),
+                Path(path),
                 with: .color(
                     AboutDialInk.value.opacity(AboutMotion.Matrix.dotOpacity * energy)
                 )
@@ -1955,9 +1973,9 @@ private struct AboutMatrixLeaf: View {
     private func drawPacket(
         _ context: inout GraphicsContext,
         size: CGSize,
-        motion: AboutMatrixMotion
+        opacity: Double
     ) {
-        guard motion.packetOpacity > 0.001, let status = frames["status"] else { return }
+        guard opacity > 0.001, let status = frames["status"] else { return }
         let discMinX = size.width
             - AboutMotion.Plate.discCentreInset
             - AboutMotion.Plate.discDiameter / 2
@@ -1975,20 +1993,19 @@ private struct AboutMatrixLeaf: View {
                         width: diameter,
                         height: diameter
                     )),
-                    with: .color(AboutDialInk.value.opacity(motion.packetOpacity))
+                    with: .color(AboutDialInk.value.opacity(opacity))
                 )
             }
         }
     }
+}
 
-    /// The parked porcelain disc, the plate's own mark.
-    private func drawDisc(
-        _ context: inout GraphicsContext,
-        size: CGSize,
-        input: AboutMotionInput
-    ) {
-        AboutDiscDrawing.porcelain(&context, size: size, input: input, opacity: 1)
-    }
+/// The sixteen opacity bucket slots a matrix leaf fills each frame, owned by
+/// the leaf so a frame does not build a container for them. A slot holds a
+/// path only while its bucket has dots in the current frame.
+final class AboutDotBuckets {
+    static let count = 16
+    var paths = [CGMutablePath?](repeating: nil, count: AboutDotBuckets.count)
 }
 
 /// The corner disc's porcelain face, shared by the plate and the companion.
@@ -2050,12 +2067,51 @@ enum AboutDiscDrawing {
     }
 }
 
+/// Holds the companion leaf only while the disc is out of its corner.
+///
+/// It reads the store's away flag, which changes when the disc leaves and
+/// when it parks, never per move, so only this view is invalidated by those
+/// two events. Parked, nothing of the companion is in the tree: no timeline
+/// ticks, no canvas is rebuilt and no difference blend is composited.
+private struct AboutCompanionOverlay: View {
+    let store: AboutMotionStore?
+    let entranceTime: Double?
+    let probe: AboutLiveProbe?
+    let preview: AboutMotionInput?
+    let previewClock: AboutMotionClock?
+    let previewTime: Double?
+    let now: @MainActor @Sendable () -> Double
+
+    var body: some View {
+        if isAway {
+            AboutCompanionLeaf(
+                store: store,
+                entranceTime: entranceTime,
+                probe: probe,
+                preview: preview,
+                previewClock: previewClock,
+                previewTime: previewTime,
+                now: now
+            )
+        }
+    }
+
+    private var isAway: Bool {
+        if let preview { return !preview.reduceMotion && preview.companion != nil }
+        if let previewClock, let previewTime {
+            let input = previewClock.input(at: previewTime)
+            return !input.reduceMotion && input.companion != nil
+        }
+        guard let store else { return false }
+        return store.companionAway && !store.reduceMotion
+    }
+}
+
 /// The white dot the disc becomes once it leaves its corner.
 ///
-/// It is drawn above everything on the plate with a difference blend, inside
-/// the plate's compositing group, so the title, the tagline, the cells, the
-/// controls and the lattice under it are inverted and nothing outside it is
-/// touched. It reads the same store, the same frame reading and the same
+/// It is drawn above everything on the plate with a difference blend,
+/// clipped to the plate, so the title, the tagline, the cells, the controls
+/// and the lattice under it are inverted and nothing outside it is touched. It reads the same store, the same frame reading and the same
 /// pause state as the matrix leaf, which cuts its hole from the same pose, so
 /// the dot and the hole are always drawn at one instant. Parked, the leaf
 /// draws nothing and the porcelain disc in the matrix leaf is the whole mark.
@@ -2106,16 +2162,28 @@ private struct AboutCompanionLeaf: View {
         return ZStack {
             Canvas { context, size in
                 guard !input.reduceMotion, input.companion != nil else { return }
+                context.clip(to: Self.plateShape(size))
                 let pose = AboutMotion.companionPose(input: input, plateSize: size)
                 context.fill(Path(pose.cgPath), with: .color(.white))
             }
             .blendMode(.difference)
             Canvas { context, size in
                 guard !input.reduceMotion, input.companion != nil else { return }
+                context.clip(to: Self.plateShape(size))
                 let pose = AboutMotion.companionPose(input: input, plateSize: size)
                 AboutDiscDrawing.porcelain(&context, size: size, input: input, opacity: 1 - pose.inversion)
             }
         }
+    }
+
+    /// The plate's outline. The canvases clip to it themselves, so the
+    /// blended view itself carries no clip modifier.
+    private static func plateShape(_ size: CGSize) -> Path {
+        Path(
+            roundedRect: CGRect(origin: .zero, size: size),
+            cornerRadius: DotTheme.cardCorner,
+            style: .continuous
+        )
     }
 }
 

@@ -1007,6 +1007,9 @@ final class AboutLiveTests: XCTestCase {
             "the patch was gone 60 ms into the exit"
         )
         XCTAssertEqual(live.probe.paused, false, "the exit does not keep the clock")
+        let store = try XCTUnwrap(live.probe.store, "no store")
+        let returning = try XCTUnwrap(store.companion, "the disc never left its corner")
+        XCTAssertEqual(returning.phase, .returning, "the exit did not send the disc home")
 
         render(live, at: start + 3_700)
         rep = try XCTUnwrap(bitmap(live.hosting), "no bitmap")
@@ -1015,7 +1018,8 @@ final class AboutLiveTests: XCTestCase {
             80,
             "the patch survived the exit"
         )
-        XCTAssertTrue(live.probe.store?.companion?.isParked(at: start + 3_700) ?? true, "the disc was not parked when the clock paused")
+        XCTAssertNil(store.companion, "the disc was not parked when the clock paused")
+        XCTAssertFalse(store.companionAway, "the parked disc still reads as away")
         XCTAssertEqual(live.probe.paused, true, "the clock runs after the exit")
     }
 
@@ -1135,7 +1139,9 @@ final class AboutLiveTests: XCTestCase {
         clock.current = start + 3_500
         live.scheduler.fire(upTo: start + 3_500)
         pump()
-        XCTAssertTrue(probe.store?.companion?.isSettled(at: start + 3_500) ?? true, "the disc was still moving when the clock paused")
+        let store = try XCTUnwrap(probe.store, "no store")
+        let following = try XCTUnwrap(store.companion, "the disc did not follow the pointer")
+        XCTAssertTrue(following.isSettled(at: start + 3_500), "the disc was still moving when the clock paused")
         XCTAssertEqual(probe.paused, true, "the reattached loop did not pause at the deadline")
         rep = try XCTUnwrap(bitmap(live.hosting), "no bitmap")
         XCTAssertTrue(
@@ -1156,7 +1162,8 @@ final class AboutLiveTests: XCTestCase {
         clock.current = start + 4_200
         live.scheduler.fire(upTo: start + 4_200)
         pump()
-        XCTAssertTrue(probe.store?.companion?.isParked(at: start + 4_200) ?? true, "the disc was not parked when the clock paused")
+        XCTAssertNil(store.companion, "the disc was not parked when the clock paused")
+        XCTAssertFalse(store.companionAway, "the parked disc still reads as away")
         XCTAssertEqual(probe.paused, true, "the exit after the reset kept the clock")
         rep = try XCTUnwrap(bitmap(live.hosting), "no bitmap")
         XCTAssertFalse(
@@ -1372,6 +1379,50 @@ final class AboutLiveTests: XCTestCase {
         let settled = probe.iconSamples
         render(live, at: start + 3_000)
         XCTAssertEqual(probe.iconSamples, settled, "a settled icon kept sampling")
+        _ = live
+    }
+
+    /// Parked, the disc has no leaf in the tree: a ripple animates the plate
+    /// while the companion samples nothing. Once the disc leaves, its leaf
+    /// ticks with the plate; once it parks again, it is gone.
+    func testAParkedDiscHasNoLeafWhileThePlateAnimates() throws {
+        let clock = TestClock(start)
+        let probe = AboutLiveProbe()
+        suppressEntrance(clock)
+        let live = makeLive(clock: clock, probe: probe)
+        render(live, at: start + 2_000)
+        let store = try XCTUnwrap(probe.store, "no store")
+        XCTAssertNil(store.companion, "the disc was out before any pointer")
+        let parked = probe.companionSamples
+        store.emitRipple(at: CGPoint(x: 200, y: 60), at: start + 2_000)
+        pump()
+        XCTAssertEqual(probe.paused, false, "the ripple did not start the clock")
+        for step in 1...20 {
+            render(live, at: start + 2_000 + Double(step) * 12)
+        }
+        XCTAssertEqual(probe.companionSamples, parked, "the parked disc's leaf sampled during a ripple")
+
+        clock.current = start + 2_400
+        try sendMouseMoved(live, to: CGPoint(x: 100, y: 20))
+        pump()
+        let away = probe.companionSamples
+        for step in 1...10 {
+            render(live, at: start + 2_400 + Double(step) * 12)
+        }
+        XCTAssertGreaterThan(probe.companionSamples, away + 5, "the disc's leaf did not tick while it travelled")
+
+        clock.current = start + 3_000
+        try sendMouseExited(live)
+        pump()
+        render(live, at: start + 4_500)
+        XCTAssertNil(store.companion, "the disc did not park")
+        let home = probe.companionSamples
+        store.emitRipple(at: CGPoint(x: 200, y: 60), at: start + 4_500)
+        pump()
+        for step in 1...20 {
+            render(live, at: start + 4_500 + Double(step) * 12)
+        }
+        XCTAssertEqual(probe.companionSamples, home, "the re-parked disc's leaf sampled during a ripple")
         _ = live
     }
 

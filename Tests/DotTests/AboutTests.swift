@@ -1146,13 +1146,13 @@ final class AboutTests: XCTestCase {
 
     func testPorcelainDiscHasNoInnerConcentricRing() throws {
         let source = try aboutPageSource()
-        let drawDisc = try section(
+        let discDrawing = try section(
             of: source,
-            from: "private func drawDisc(",
+            from: "enum AboutDiscDrawing {",
             to: "/// The gap that keeps the entrance"
         )
-        XCTAssertFalse(drawDisc.contains("innerRadius"))
-        XCTAssertFalse(drawDisc.contains("innerRect"))
+        XCTAssertFalse(discDrawing.contains("innerRadius"))
+        XCTAssertFalse(discDrawing.contains("innerRect"))
 
         let plateSize = CGSize(width: 509, height: 224)
         let box = FrameBox()

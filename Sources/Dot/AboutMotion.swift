@@ -1927,6 +1927,25 @@ enum AboutMotion {
             knockoutFrames: [String: CGRect]
         ) -> AboutMatrixMotion {
             guard !input.reduceMotion else { return .resting }
+            var dots: [AboutMatrixDot] = []
+            dots.reserveCapacity(lattice(plateSize: plateSize).count / 2)
+            forEachDot(input: input, plateSize: plateSize, knockoutFrames: knockoutFrames) { dots.append($0) }
+            return AboutMatrixMotion(
+                dots: dots,
+                packetOpacity: packetOpacity(input)
+            )
+        }
+
+        /// Hands every lit dot of the frame to `body`, in lattice order, without
+        /// collecting them: the canvas draws straight from here, so a frame
+        /// builds no array of dots.
+        static func forEachDot(
+            input: AboutMotionInput,
+            plateSize: CGSize,
+            knockoutFrames: [String: CGRect],
+            _ body: (AboutMatrixDot) -> Void
+        ) {
+            guard !input.reduceMotion else { return }
             let frames = presentedKnockoutFrames(knockoutFrames, input: input)
             // During the entrance the frames move every frame, so their
             // weights are measured point by point instead of cached.
@@ -1936,20 +1955,14 @@ enum AboutMotion {
             let field = Field(input: input, plateSize: plateSize, frames: frames, weights: weights)
             let hole = Hole(AboutMotion.companionPose(input: input, plateSize: plateSize))
             let points = lattice(plateSize: plateSize)
-            var dots: [AboutMatrixDot] = []
-            dots.reserveCapacity(points.count / 2)
             for index in points.indices {
                 let point = points[index]
                 if hole.contains(point) { continue }
                 guard let dot = field.sample(at: point, index: index),
                       dot.energy >= minimumEnergy
                 else { continue }
-                dots.append(dot)
+                body(dot)
             }
-            return AboutMatrixMotion(
-                dots: dots,
-                packetOpacity: packetOpacity(input)
-            )
         }
 
         /// The two-column packet between the status line and the disc.

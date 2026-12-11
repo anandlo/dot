@@ -83,3 +83,7 @@ DotTests.MatrixInkBoundsTests/testLitDotsStayInsideTheirCircles
 DotTests.MatrixRenderTests/testTheHighlightStartsAboveHalfHeatAndStaysInsideTheDot
 DotTests.WaveInkTests/testContrastThresholds
 DotTests.WaveInkTests/testRenderedBlackSpeechIsTheStop
+
+# The row icons' parts are fitted to the macOS 27 SF Symbols glyphs, which
+# the hosted macOS 26 runners draw differently; the fit reference skips there.
+DotTests.AboutRowIconTests/testTheAssembledPartsCoverTheSymbol

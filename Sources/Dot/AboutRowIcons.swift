@@ -370,7 +370,12 @@ enum AboutRowIcon: String, CaseIterable, Sendable {
             lines.move(to: CGPoint(x: 5.7245, y: y))
             lines.addLine(to: CGPoint(x: 11.5196, y: y))
         }
-        let centre = CGPoint(x: 11.7079, y: 14.8345)
+        // The lens is built at its slid place rather than transformed there: a
+        // transformed ellipse is drawn through another path primitive whose
+        // antialiasing differs, so the ring would change weight the moment it
+        // left rest and again as it locked back in.
+        let shift = 4 * m / CGFloat(2).squareRoot()
+        let centre = CGPoint(x: 11.7079 + shift, y: 14.8345 + shift)
         let lensRadius: CGFloat = 2.5977
         let clearRadius: CGFloat = 4.2176
         let lens = Path(ellipseIn: CGRect(
@@ -384,14 +389,13 @@ enum AboutRowIcon: String, CaseIterable, Sendable {
         let diagonal = lensRadius * CGFloat(0.5).squareRoot()
         var handle = Path()
         handle.move(to: CGPoint(x: centre.x + diagonal, y: centre.y + diagonal))
-        handle.addLine(to: CGPoint(x: 15.7945, y: 19.0029))
-        let slide = CGAffineTransform(translationX: 4 * m / CGFloat(2).squareRoot(), y: 4 * m / CGFloat(2).squareRoot())
+        handle.addLine(to: CGPoint(x: 15.7945 + shift, y: 19.0029 + shift))
         return [
             .stroke(page, 1.2593),
             .stroke(lines, 0.9816),
-            .clear(gap.applying(slide)),
-            .stroke(lens.applying(slide), 1.0651),
-            .stroke(handle.applying(slide), 1.3181),
+            .clear(gap),
+            .stroke(lens, 1.0651),
+            .stroke(handle, 1.3181),
         ]
     }
 
@@ -698,12 +702,15 @@ extension AboutMotionStore {
     }
 }
 
-/// A row's symbol, with its parts drawn over it while the icon plays.
+/// A row's icon, drawn from its hand-built parts at rest and during a play.
 ///
-/// The leaf observes only its own icon's `drawingParts`, which flips twice
-/// per play, and ticks inside its own `TimelineView` only while the parts are
-/// drawn. A hover, a move or a frame of the play never evaluates the row or
-/// the page.
+/// The parts are drawn at rest too, on every system, so nothing is swapped
+/// when a play starts or ends: the symbols draw differently from one macOS to
+/// the next, and the parts are fitted to one of them. The hidden symbol only
+/// sizes the slot. The leaf observes only its own icon's `drawingParts`,
+/// which flips twice per play; at rest it draws one static canvas, and it
+/// ticks inside its own `TimelineView` only while the parts move. A hover, a
+/// move or a frame of the play never evaluates the row or the page.
 struct AboutRowIconLeaf: View {
     let icon: AboutRowIcon
     let state: AboutIconState?
@@ -716,13 +723,16 @@ struct AboutRowIconLeaf: View {
     var body: some View {
         let drawing = state?.drawingParts ?? false
         Image(systemName: icon.symbol)
-            .opacity(drawing ? 0 : 1)
+            .opacity(0)
             .overlay(alignment: .topLeading) {
                 if drawing, let state {
                     TimelineView(.animation) { _ in
                         parts(state.timeline.pose(at: now()))
                     }
                     .padding(-Self.margin)
+                } else {
+                    Self.parts(icon, pose: .rest)
+                        .padding(-Self.margin)
                 }
             }
     }
@@ -740,10 +750,11 @@ struct AboutRowIconLeaf: View {
             icon.draw(in: &context, pose: pose)
         }
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     /// The symbol hidden and its parts drawn in its place, as the leaf draws
-    /// a frame of the play; for renders and tests that have no store.
+    /// a frame; for renders and tests that have no store.
     static func posed(_ icon: AboutRowIcon, pose: AboutIconPose) -> some View {
         Image(systemName: icon.symbol)
             .opacity(0)
