@@ -134,6 +134,20 @@ final class HUD {
 
     private let renderLoop = HUDRenderLoop()
     private let frameStats = HUDFrameStatistics()
+    /// The newest streaming draft, held for the next frame.
+    ///
+    /// A stream hands over a card for every delta, often several per display
+    /// frame. A card that differs from the one on screen only by its draft is
+    /// kept here and published once, at the start of the next tick; any other
+    /// change publishes at once and drops what was held.
+    private var pendingDraft: PendingDraft?
+    #if DEBUG
+    /// Set by `debugStopRenderLoop()`: the test drives every frame itself, so
+    /// a held draft is published by its next `debugTick(now:)`.
+    private var debugTicksDriveFrames = false
+    /// How many cards were published to the model, held or not.
+    private(set) var debugRewritePublications = 0
+    #endif
     private var renderFallbackTimer: Timer?
     private var linkFallbackTimer: Timer?
     nonisolated(unsafe) private var idleDwellTimer: Timer?
@@ -1107,6 +1121,7 @@ final class HUD {
         // visualizer's thread drew last.
         endVisualizerTake()
         endInlineEditing()
+        pendingDraft = nil
         model.transcriptIdentity += 1
         clearLiveText()
         model.grammar = nil
@@ -1416,6 +1431,9 @@ final class HUD {
     /// visibility fallback; the app never does.
     func debugStopRenderLoop() {
         renderLoop.stop()
+        #if DEBUG
+        debugTicksDriveFrames = true
+        #endif
     }
 
     /// Runs one frame of the rail's origin tracking without the render loop.
@@ -2523,6 +2541,7 @@ final class HUD {
     private func tick(now: CFTimeInterval) {
         guard panel.isVisible || offscreen else { return }
         let tickStarted = CFAbsoluteTimeGetCurrent()
+        publishPendingDraft()
         let wakeDeltaMS = lastWakeTimestamp.map { max(0, (tickStarted - $0) * 1000) }
         lastWakeTimestamp = tickStarted
         if !hasReportedFirstTick {
@@ -3810,6 +3829,63 @@ final class HUD {
     ///
     /// - Parameter card: the layer, or `nil` when the take carries no rewrite.
     func setRewrite(_ card: RewriteCard?) {
+        if let card, canHoldDraft(card) {
+            pendingDraft = PendingDraft(card: card, transcript: model.transcriptIdentity)
+            ensureRenderingActive()
+            return
+        }
+        pendingDraft = nil
+        publishRewrite(card)
+    }
+
+    /// A card the runner published while the same transcript is up, still
+    /// streaming, with nothing but a longer draft.
+    private struct PendingDraft {
+        let card: RewriteCard
+        let transcript: Int
+    }
+
+    /// Whether `card` may wait for the next frame: it only extends the draft
+    /// of the streaming card on screen, and a frame is certain to come.
+    private func canHoldDraft(_ card: RewriteCard) -> Bool {
+        guard model.isVisible, case .transcript = model.mode else { return false }
+        #if DEBUG
+        guard renderLoop.isRunning || debugTicksDriveFrames else { return false }
+        #else
+        guard renderLoop.isRunning else { return false }
+        #endif
+        guard let current = model.rewrite else { return false }
+        return Self.extendsDraft(of: current, to: card)
+    }
+
+    /// Whether `next` is `current` with a longer draft and nothing else
+    /// changed: the same request, still streaming, with new appends recorded.
+    static func extendsDraft(of current: RewriteCard, to next: RewriteCard) -> Bool {
+        guard current.isStreaming, next.isStreaming,
+              !next.draftChunks.isEmpty,
+              next.draft.utf8.count >= current.draft.utf8.count else { return false }
+        var aligned = current
+        aligned.draft = next.draft
+        aligned.draftChunks = next.draftChunks
+        return aligned == next
+    }
+
+    /// Publishes a held draft at the start of a frame, when it still belongs
+    /// to the card on screen.
+    private func publishPendingDraft() {
+        guard let pending = pendingDraft else { return }
+        pendingDraft = nil
+        guard pending.transcript == model.transcriptIdentity,
+              case .transcript = model.mode,
+              let current = model.rewrite,
+              Self.extendsDraft(of: current, to: pending.card) else { return }
+        publishRewrite(pending.card)
+    }
+
+    private func publishRewrite(_ card: RewriteCard?) {
+        #if DEBUG
+        debugRewritePublications += 1
+        #endif
         let previous = model.rewrite
         // The arc that says a style is running leaves over 140 ms rather than in
         // the frame the phase changed, so the end is dated here, where every way
@@ -3914,11 +3990,32 @@ final class HUD {
     /// - Returns: the height of the unwrapped text on the card's width, in
     ///   points, plus the padding the body keeps above and below it.
     static func transcriptContentHeight(text: String) -> CGFloat {
+        let font = DotType.nsFont(15, .regular)
+        if let memo = contentHeightMemo, memo.font === font, memo.text == text {
+            #if DEBUG
+            HUDTextPreparation.heightMemoHits += 1
+            #endif
+            return memo.height
+        }
+        #if DEBUG
+        HUDTextPreparation.heightMeasurements += 1
+        #endif
+        let height = measuredContentHeight(text: text, font: font)
+        contentHeightMemo = (text, font, height)
+        return height
+    }
+
+    /// The last text the card measured. A streaming card asks for the height
+    /// of the same original on every frame the draft grows; the answer is
+    /// kept for the one text and the face it was measured in.
+    private static var contentHeightMemo: (text: String, font: NSFont, height: CGFloat)?
+
+    private static func measuredContentHeight(text: String, font: NSFont) -> CGFloat {
         let width = HUDState.transcriptWidth - HUDTheme.padding * 2
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = HUDTheme.transcriptLineSpacing
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: DotType.nsFont(15, .regular),
+            .font: font,
             .paragraphStyle: paragraph,
         ]
         let rect = (text as NSString).boundingRect(
