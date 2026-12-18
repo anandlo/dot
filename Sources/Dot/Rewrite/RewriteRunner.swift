@@ -731,14 +731,16 @@ final class RewriteRunner {
     /// the card reports the paste the way plain Paste and auto-paste report a
     /// posted keystroke: the phase `.applied`, the header PASTED INTO <app> or
     /// REWRITTEN IN <app>, with no read-back behind it. The command is withheld
-    /// only when Dot has no Accessibility permission, the frontmost application
-    /// is Dot, or the focused element is readable and is secure or owned by
-    /// another process. An element that cannot be read at all, which is the
-    /// Electron case, does not withhold it, because auto-paste sends there too.
+    /// only when Dot has no Accessibility permission, no application is
+    /// frontmost, the frontmost application is Dot, or the focused element is
+    /// readable and is secure or owned by another process. An element that
+    /// cannot be read at all, which is the Electron case, does not withhold it,
+    /// because auto-paste sends there too.
     ///
-    /// Every fallback puts the version on the clipboard, says so on the card and
-    /// logs its reason. Nothing is retried. The field path never reports the
-    /// paste before the read-back confirms the words.
+    /// Every fallback puts the version on the clipboard and logs its reason,
+    /// and the card shows the note too unless it has moved on to another take
+    /// or version by the time the paste returns. Nothing is retried. The field
+    /// path never reports the paste before the read-back confirms the words.
     ///
     /// - Returns: what the click did: a verified field write, a Command-V, a
     ///   clipboard fallback, or nothing when the click named no version.
