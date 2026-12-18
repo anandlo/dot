@@ -99,15 +99,14 @@ public enum WaveDynamicsMap {
     /// How much of the distance a level stands above the slow follower is
     /// added back to it, in dB.
     public static let contrastGain: Double = 0.5
-    /// The fall limit the model was chosen on, in decibels per 50 ms bin.
+    /// The fall limit the scaling was fitted to, in decibels per 50 ms bin.
     ///
-    /// Seven is the limit on the take the limit was tuned on: the owner's
-    /// AirPods trial calibration, floor -54.29 dBFS and speech -17.88 dBFS,
-    /// whose map bottom is -50.29 dBFS and whose span is 36.41 dB. On that
-    /// map the speech level stands ``referenceSpeechHeadroomDB``, 22.769 dB,
-    /// above the level drawn at share 0.05, `u = 0.1`, which is
-    /// `B + 6 + 0.1 S` dBFS, so seven draws a fall from the speech level to
-    /// share 0.05 in 22.769 / 7 = 3.25 bins, and
+    /// Seven is the limit chosen on the owner's AirPods trial calibration,
+    /// floor -54.29 dBFS and speech -17.88 dBFS, whose map bottom is -50.29
+    /// dBFS and whose span is 36.41 dB. On that map the speech level stands
+    /// ``referenceSpeechHeadroomDB``, 22.769 dB, above the level drawn at
+    /// share 0.05, `u = 0.1`, which is `B + 6 + 0.1 S` dBFS, so seven draws a
+    /// fall from the speech level to share 0.05 in 22.769 / 7 = 3.25 bins, and
     /// ``fallLimitDBPerBin(learnedSpeechDBFS:windowBottomDBFS:spanDB:)`` keeps
     /// that time on every map.
     ///
@@ -153,13 +152,13 @@ public enum WaveDynamicsMap {
     ///
     /// The limit is never below `0.9 S / longestFallBins` dB per bin, so a
     /// fall from the top of the map to share 0.05 takes at most twelve bins,
-    /// 600 ms: the lower bound is what the map's own reach asks for, and it
+    /// 600 ms. That lower bound is what the map's own reach asks for, and it
     /// keeps the limit positive where the speech level sits at or below the
-    /// level drawn at share 0.05, where `H` is zero or negative: the scaled
-    /// limit would be zero or less, and the drawn level could never fall. On a
-    /// map whose span is not clamped
-    /// `H` is `0.9 S - 10`, at least 17 dB, so the lower bound only binds on a
-    /// span clamped up to 30 dB, where `H` is under 7.32 dB.
+    /// level drawn at share 0.05: there `H` is zero or negative, so the scaled
+    /// limit would be zero or less and the drawn level could never fall. On a
+    /// map whose span is not clamped `H` is `0.9 S - 10`, at least 17 dB, so
+    /// the lower bound only binds on a span clamped up to 30 dB, where `H` is
+    /// under 7.32 dB.
     ///
     /// Neither bound keeps every dip off the hairline. The time the limit
     /// fixes is measured from the speech level: a dip that starts from a bar
