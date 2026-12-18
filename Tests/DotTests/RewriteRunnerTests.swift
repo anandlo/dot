@@ -490,7 +490,8 @@ final class RewriteRunnerTests: XCTestCase {
         fields.selection = NSRange(location: 5, length: 0)
 
         let text = runner.card?.selectedVersion.text ?? ""
-        XCTAssertTrue(await runner.pasteSelected(text))
+        let pasted = await runner.pasteSelected(text)
+        XCTAssertTrue(pasted)
 
         let source = original as NSString
         let expected = source.substring(to: 5) + rewritten + source.substring(from: 5)
@@ -522,7 +523,8 @@ final class RewriteRunnerTests: XCTestCase {
         fields.selection = NSRange(location: 0, length: (original as NSString).length)
 
         let text = runner.card?.selectedVersion.text ?? ""
-        XCTAssertTrue(await runner.pasteSelected(text))
+        let pasted = await runner.pasteSelected(text)
+        XCTAssertTrue(pasted)
         XCTAssertEqual(fields.document, rewritten, "the latest version was pasted instead")
         XCTAssertEqual(runner.card?.versions.map(\.text), [original, rewritten, rewritten])
         XCTAssertEqual(runner.card?.canUndo, false)
@@ -536,7 +538,8 @@ final class RewriteRunnerTests: XCTestCase {
         fields.selection = selection
 
         let text = runner.card?.selectedVersion.text ?? ""
-        XCTAssertTrue(await runner.pasteSelected(text))
+        let pasted = await runner.pasteSelected(text)
+        XCTAssertTrue(pasted)
 
         let source = original as NSString
         let expected = source.substring(to: selection.location)
@@ -552,7 +555,8 @@ final class RewriteRunnerTests: XCTestCase {
         fields.selection = NSRange(location: 0, length: 0)
 
         let text = runner.card?.selectedVersion.text ?? ""
-        XCTAssertTrue(await runner.pasteSelected(text))
+        let pasted = await runner.pasteSelected(text)
+        XCTAssertTrue(pasted)
         XCTAssertEqual(fields.document, rewritten + original)
         XCTAssertEqual(fields.writes, [rewritten])
         XCTAssertEqual(copied, [])
@@ -564,7 +568,8 @@ final class RewriteRunnerTests: XCTestCase {
         await expectTrue { self.generated() }
         fields.focused = false
         let text = runner.card?.selectedVersion.text ?? ""
-        XCTAssertFalse(await runner.pasteSelected(text))
+        let pasted = await runner.pasteSelected(text)
+        XCTAssertFalse(pasted)
         XCTAssertEqual(fields.writes, [])
         XCTAssertEqual(copied, [rewritten])
         XCTAssertEqual(runner.card?.note, RewriteCard.pasteFailedNote)
@@ -579,7 +584,8 @@ final class RewriteRunnerTests: XCTestCase {
         local.choose(.concise, configuration: configuration)
         await expectTrue { self.generated(local) }
         let text = local.card?.selectedVersion.text ?? ""
-        XCTAssertFalse(await local.pasteSelected(text))
+        let pasted = await local.pasteSelected(text)
+        XCTAssertFalse(pasted)
         XCTAssertEqual(fields.writes, [], "a version was written into a field another app owns")
         XCTAssertEqual(copied, [rewritten])
         XCTAssertEqual(local.card?.note, RewriteCard.pasteFailedNote)
@@ -593,7 +599,8 @@ final class RewriteRunnerTests: XCTestCase {
         await expectTrue { self.generated(local) }
         fields.selection = NSRange(location: 0, length: 0)
         let text = local.card?.selectedVersion.text ?? ""
-        XCTAssertTrue(await local.pasteSelected(text))
+        let pasted = await local.pasteSelected(text)
+        XCTAssertTrue(pasted)
         XCTAssertEqual(fields.writes, [rewritten])
         XCTAssertEqual(local.card?.deliveryDestination, "Notes")
     }
@@ -604,7 +611,8 @@ final class RewriteRunnerTests: XCTestCase {
         local.choose(.concise, configuration: configuration)
         await expectTrue { self.generated(local) }
         let text = local.card?.selectedVersion.text ?? ""
-        XCTAssertFalse(await local.pasteSelected(text))
+        let pasted = await local.pasteSelected(text)
+        XCTAssertFalse(pasted)
         XCTAssertEqual(fields.writes, [])
         XCTAssertEqual(copied, [rewritten])
     }
@@ -615,7 +623,8 @@ final class RewriteRunnerTests: XCTestCase {
         await expectTrue { self.generated() }
         fields.secure = true
         let text = runner.card?.selectedVersion.text ?? ""
-        XCTAssertFalse(await runner.pasteSelected(text))
+        let pasted = await runner.pasteSelected(text)
+        XCTAssertFalse(pasted)
         XCTAssertEqual(fields.writes, [])
         XCTAssertEqual(copied, [rewritten])
         XCTAssertEqual(runner.card?.note, RewriteCard.pasteFailedNote)
@@ -630,7 +639,8 @@ final class RewriteRunnerTests: XCTestCase {
         await expectTrue { self.generated(local) }
         fields.hasFocusedField = false
         let text = local.card?.selectedVersion.text ?? ""
-        XCTAssertFalse(await local.pasteSelected(text))
+        let pasted = await local.pasteSelected(text)
+        XCTAssertFalse(pasted)
         XCTAssertEqual(fields.writes, [])
         XCTAssertEqual(copied, [rewritten])
         XCTAssertEqual(local.card?.note, RewriteCard.pasteFailedNote)
@@ -644,7 +654,8 @@ final class RewriteRunnerTests: XCTestCase {
         // The click sees a caret at 0; the re-read sees it at 5.
         fields.fieldSelectionScript = [NSRange(location: 0, length: 0), NSRange(location: 5, length: 0)]
         let text = runner.card?.selectedVersion.text ?? ""
-        XCTAssertFalse(await runner.pasteSelected(text))
+        let pasted = await runner.pasteSelected(text)
+        XCTAssertFalse(pasted)
         XCTAssertEqual(fields.writes, [], "the stale selection was written")
         XCTAssertEqual(copied, [rewritten])
         XCTAssertEqual(runner.card?.note, RewriteCard.pasteFailedNote)
@@ -660,7 +671,8 @@ final class RewriteRunnerTests: XCTestCase {
         local.choose(.concise, configuration: configuration)
         await expectTrue { self.generated(local) }
         let text = local.card?.selectedVersion.text ?? ""
-        XCTAssertFalse(await local.pasteSelected(text))
+        let pasted = await local.pasteSelected(text)
+        XCTAssertFalse(pasted)
         XCTAssertEqual(fields.writes, [])
         XCTAssertEqual(copied, [rewritten])
         XCTAssertEqual(local.card?.note, RewriteCard.pasteFailedNote)
@@ -672,7 +684,8 @@ final class RewriteRunnerTests: XCTestCase {
         await expectTrue { self.generated() }
         fields.selection = NSRange(location: Int.max, length: 1)
         let text = runner.card?.selectedVersion.text ?? ""
-        XCTAssertFalse(await runner.pasteSelected(text))
+        let pasted = await runner.pasteSelected(text)
+        XCTAssertFalse(pasted)
         XCTAssertEqual(fields.writes, [])
         XCTAssertEqual(copied, [rewritten])
         XCTAssertTrue(fields.calls.allSatisfy { $0 == "focusedField" })
@@ -684,7 +697,8 @@ final class RewriteRunnerTests: XCTestCase {
         await expectTrue { self.generated() }
         fields.failsSetText = true
         let text = runner.card?.selectedVersion.text ?? ""
-        XCTAssertFalse(await runner.pasteSelected(text))
+        let pasted = await runner.pasteSelected(text)
+        XCTAssertFalse(pasted)
         XCTAssertEqual(copied, [rewritten])
         XCTAssertEqual(runner.card?.note, RewriteCard.pasteUnverifiedNote)
         if case .copied = runner.card?.phase {} else {
@@ -698,7 +712,8 @@ final class RewriteRunnerTests: XCTestCase {
         await expectTrue { self.generated() }
         fields.readBackScript = ["garbage"]
         let text = runner.card?.selectedVersion.text ?? ""
-        XCTAssertFalse(await runner.pasteSelected(text))
+        let pasted = await runner.pasteSelected(text)
+        XCTAssertFalse(pasted)
         XCTAssertEqual(copied, [rewritten])
         XCTAssertEqual(runner.card?.note, RewriteCard.pasteUnverifiedNote)
         // The fake's read selects the range it read, as AX does. The failed
@@ -722,7 +737,8 @@ final class RewriteRunnerTests: XCTestCase {
         local.choose(.concise, configuration: configuration)
         await expectTrue { local.card?.draft.isEmpty == false }
         let text = local.card?.selectedVersion.text ?? ""
-        XCTAssertFalse(await local.pasteSelected(text))
+        let pasted = await local.pasteSelected(text)
+        XCTAssertFalse(pasted)
         XCTAssertEqual(fields.writes, [])
         XCTAssertEqual(copied, [])
         XCTAssertTrue(local.card?.canDeliverSelected == false)
@@ -732,7 +748,8 @@ final class RewriteRunnerTests: XCTestCase {
         XCTAssertTrue(begin())
         runner.choose(.concise, configuration: configuration)
         await expectTrue { self.generated() }
-        XCTAssertFalse(await runner.pasteSelected("Some other text"))
+        let pasted = await runner.pasteSelected("Some other text")
+        XCTAssertFalse(pasted)
         XCTAssertEqual(fields.writes, [])
         XCTAssertEqual(copied, [])
     }
@@ -744,7 +761,8 @@ final class RewriteRunnerTests: XCTestCase {
         runner.select(versionID: 0)
         fields.selection = NSRange(location: 5, length: 0)
         let text = runner.card?.selectedVersion.text ?? ""
-        XCTAssertTrue(await runner.pasteSelected(text))
+        let pasted = await runner.pasteSelected(text)
+        XCTAssertTrue(pasted)
 
         let source = original as NSString
         let expected = source.substring(to: 5) + original + source.substring(from: 5)
@@ -1684,7 +1702,8 @@ extension RewriteRunnerTests {
         XCTAssertEqual(copied.last, text)
 
         local.fields.selection = NSRange(location: 0, length: 0)
-        XCTAssertTrue(await local.runner.pasteSelected(text))
+        let pasted = await local.runner.pasteSelected(text)
+        XCTAssertTrue(pasted)
         XCTAssertEqual(local.fields.writes, [text], "the paste wrote the answer without the block")
     }
 
@@ -2020,15 +2039,19 @@ extension RewriteRunnerTests {
     }
 
     func testPasteSelectedOutcomeDistinguishesPastedFallbackAndIgnored() async {
-        XCTAssertEqual(await runner.pasteSelectedOutcome(original), .ignored)
+        let withoutCard = await runner.pasteSelectedOutcome(original)
+        XCTAssertEqual(withoutCard, .ignored)
 
         XCTAssertTrue(begin())
-        XCTAssertEqual(await runner.pasteSelectedOutcome("different text"), .ignored)
-        XCTAssertEqual(await runner.pasteSelectedOutcome(original), .pasted)
+        let wrongText = await runner.pasteSelectedOutcome("different text")
+        XCTAssertEqual(wrongText, .ignored)
+        let pasted = await runner.pasteSelectedOutcome(original)
+        XCTAssertEqual(pasted, .pasted)
 
         let noFocusRunner = makeRunner(frontmost: { nil })
         XCTAssertTrue(begin(runner: noFocusRunner, anchor: false))
-        XCTAssertEqual(await noFocusRunner.pasteSelectedOutcome(original), .fallbackCopied)
+        let noFocus = await noFocusRunner.pasteSelectedOutcome(original)
+        XCTAssertEqual(noFocus, .fallbackCopied)
         XCTAssertEqual(copied.last, original)
     }
 }

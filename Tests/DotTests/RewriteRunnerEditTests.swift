@@ -84,7 +84,8 @@ final class RewriteRunnerEditTests: XCTestCase {
         XCTAssertTrue(runner.copySelected(edited))
         XCTAssertEqual(copied, [edited])
         XCTAssertEqual(runner.card?.selectedVersion.text, edited)
-        XCTAssertTrue(await runner.pasteSelected(edited))
+        let pasted = await runner.pasteSelected(edited)
+        XCTAssertTrue(pasted)
         XCTAssertEqual(fields.writes, [edited])
     }
 
@@ -117,7 +118,8 @@ final class RewriteRunnerEditTests: XCTestCase {
 
         runner.beginVersionEdit(versionID: 1)
         XCTAssertTrue(runner.editVersion(" \n "))
-        XCTAssertTrue(await runner.pasteSelected(" \n "))
+        let pasted = await runner.pasteSelected(" \n ")
+        XCTAssertTrue(pasted)
         XCTAssertEqual(fields.writes, [edited])
         XCTAssertEqual(runner.card?.selectedVersion.text, edited)
     }
