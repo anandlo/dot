@@ -75,7 +75,7 @@ final class RewriteRunnerEditTests: XCTestCase {
         runner.endVersionEdit()
     }
 
-    func testCopyAndPasteDeliverTheEditedWords() {
+    func testCopyAndPasteDeliverTheEditedWords() async {
         let runner = makeRunner()
         seed(runner)
         runner.beginVersionEdit(versionID: 1)
@@ -104,7 +104,7 @@ final class RewriteRunnerEditTests: XCTestCase {
         XCTAssertFalse(prompt.contains(edited), "the edited words reached the model")
     }
 
-    func testABlankEditRevertsAndDeliveryUsesTheLastNonBlankWords() {
+    func testABlankEditRevertsAndDeliveryUsesTheLastNonBlankWords() async {
         let runner = makeRunner()
         seed(runner)
         runner.beginVersionEdit(versionID: 1)
