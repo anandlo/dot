@@ -261,6 +261,11 @@ final class FakeTextFieldAccess: TextFieldAccess {
     private(set) var calls: [String] = []
     private(set) var selections: [NSRange] = []
     private(set) var writes: [String] = []
+    /// How many times the field was asked to select a range, whatever the
+    /// answer.
+    private(set) var selectCount = 0
+    /// How many times the field was asked to set its text, whatever the answer.
+    private(set) var setTextCount = 0
 
     init(document: String) {
         self.document = document
@@ -315,6 +320,7 @@ final class FakeTextFieldAccess: TextFieldAccess {
     @discardableResult
     func select(_ range: NSRange, in field: FocusedTextField) -> Bool {
         calls.append("select")
+        selectCount += 1
         selections.append(range)
         guard !failsSelect else { return false }
         selection = range
@@ -324,6 +330,7 @@ final class FakeTextFieldAccess: TextFieldAccess {
     @discardableResult
     func setText(_ text: String, in field: FocusedTextField) -> Bool {
         calls.append("setText")
+        setTextCount += 1
         guard !failsSetText else { return false }
         let ns = NSMutableString(string: document)
         ns.replaceCharacters(in: selection, with: text)

@@ -50,12 +50,8 @@ public struct RewriteCard: Equatable, Sendable {
     /// The sentence the card shows when a Paste had to fall back to the clipboard.
     public static let clipboardNote = "Couldn't replace the text in this app. The version is on the clipboard."
     /// The sentence the card shows when an explicit paste at the cursor could
-    /// not be verified and the version went to the clipboard instead.
+    /// not be sent and the version went to the clipboard instead.
     public static let pasteFailedNote = "Couldn't paste at the cursor. The version is on the clipboard."
-    /// The sentence the card shows when the write may have happened but could
-    /// not be read back. It does not claim the field is unchanged.
-    public static let pasteUnverifiedNote =
-        "The paste could not be verified. The version is on the clipboard; check the field before typing."
     /// The sentence the card shows when the attempt did not finish.
     public static let failureNote = "The rewrite didn't finish."
     /// The sentence the card shows when the service cut the answer off.

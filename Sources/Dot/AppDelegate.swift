@@ -867,7 +867,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 )
                 guard !self.isTerminating else { return }
                 switch outcome {
-                case .pasted, .pastedByCommand:
+                case .pastedByCommand:
                     self.hud.showActionFeedback(for: .paste, outcome: .pasted)
                 case .fallbackCopied:
                     self.hud.showActionFeedback(for: .paste, outcome: .fallbackCopied)
