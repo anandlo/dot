@@ -19,6 +19,7 @@ final class RewriteRunnerEditTests: XCTestCase {
     private lazy var stream = RewriteStreamSpy(deltas: ["Send Priya the report by 17:00."])
     private lazy var factory = RewriteFactorySpy(provider: stream)
     private var copied: [String] = []
+    private var pasteCommands = 0
 
     private func makeRunner(
         delay: TimeInterval = 1.0,
@@ -28,7 +29,11 @@ final class RewriteRunnerEditTests: XCTestCase {
             factory: factory,
             textFields: fields,
             copy: { [weak self] text in self?.copied.append(text) },
-            sendPasteCommand: { false },
+            sendPasteCommand: { [weak self] in
+                self?.pasteCommands += 1
+                return true
+            },
+            accessibilityGranted: { true },
             frontmost: { 42 },
             now: Date.init,
             timing: RewriteRunner.Timing(total: 2, firstToken: 1, failureNote: 0.2),
@@ -84,9 +89,15 @@ final class RewriteRunnerEditTests: XCTestCase {
         XCTAssertTrue(runner.copySelected(edited))
         XCTAssertEqual(copied, [edited])
         XCTAssertEqual(runner.card?.selectedVersion.text, edited)
+        let copiedBeforePaste = copied.count
         let pasted = await runner.pasteSelected(edited)
         XCTAssertTrue(pasted)
-        XCTAssertEqual(fields.writes, [edited])
+        XCTAssertEqual(pasteCommands, 1, "the paste command was not sent exactly once")
+        XCTAssertEqual(copied.count, copiedBeforePaste + 1, "the paste did not copy the edited words")
+        XCTAssertEqual(copied.last, edited, "the clipboard did not hold the edited words")
+        XCTAssertEqual(fields.writes, [], "the paste wrote through Accessibility")
+        XCTAssertEqual(fields.selectCount, 0, "the card paste selected a range in the field")
+        XCTAssertEqual(fields.setTextCount, 0, "the card paste wrote into the field")
     }
 
     func testRerunAfterAnEditStillAsksAboutTheOriginal() async {
@@ -118,9 +129,19 @@ final class RewriteRunnerEditTests: XCTestCase {
 
         runner.beginVersionEdit(versionID: 1)
         XCTAssertTrue(runner.editVersion(" \n "))
+        let copiedBeforePaste = copied.count
         let pasted = await runner.pasteSelected(" \n ")
         XCTAssertTrue(pasted)
-        XCTAssertEqual(fields.writes, [edited])
+        XCTAssertEqual(pasteCommands, 1, "the paste command was not sent exactly once")
+        XCTAssertEqual(
+            copied.count,
+            copiedBeforePaste + 1,
+            "the paste did not copy the last non-blank words"
+        )
+        XCTAssertEqual(copied.last, edited, "the clipboard did not hold the last non-blank words")
+        XCTAssertEqual(fields.writes, [], "the paste wrote through Accessibility")
+        XCTAssertEqual(fields.selectCount, 0, "the card paste selected a range in the field")
+        XCTAssertEqual(fields.setTextCount, 0, "the card paste wrote into the field")
         XCTAssertEqual(runner.card?.selectedVersion.text, edited)
     }
 

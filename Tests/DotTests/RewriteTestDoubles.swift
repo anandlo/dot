@@ -246,21 +246,13 @@ final class FakeTextFieldAccess: TextFieldAccess {
     var secure = false
     var bundleIdentifier = "com.apple.mail"
     var hasFocusedField = true
-    /// Whether each of the next `focusedField()` calls reports a field, in
-    /// order. An empty queue falls through to ``hasFocusedField``, so a test can
-    /// make the second read of one paste come back empty.
-    var focusedFieldScript: [Bool] = []
-    /// When set, each `focusedField()` call takes the next selection, so a test
-    /// can move the caret between the click and the write.
-    var fieldSelectionScript: [NSRange] = []
-    var failsSelect = false
-    var failsSetText = false
-    /// What the reads after a write return, in order. A `nil` entry falls
-    /// through to the document.
-    var readBackScript: [String?] = []
     private(set) var calls: [String] = []
     private(set) var selections: [NSRange] = []
     private(set) var writes: [String] = []
+    /// How many times the field was asked to select a range.
+    private(set) var selectCount = 0
+    /// How many times the field was asked to set its text.
+    private(set) var setTextCount = 0
 
     init(document: String) {
         self.document = document
@@ -278,14 +270,7 @@ final class FakeTextFieldAccess: TextFieldAccess {
 
     func focusedField() -> FocusedTextField? {
         calls.append("focusedField")
-        if focusedFieldScript.isEmpty {
-            guard hasFocusedField else { return nil }
-        } else {
-            guard focusedFieldScript.removeFirst() else { return nil }
-        }
-        if !fieldSelectionScript.isEmpty {
-            selection = fieldSelectionScript.removeFirst()
-        }
+        guard hasFocusedField else { return nil }
         return field
     }
 
@@ -304,9 +289,6 @@ final class FakeTextFieldAccess: TextFieldAccess {
 
     func text(in range: NSRange, of field: FocusedTextField) -> String? {
         calls.append("read")
-        if !writes.isEmpty, !readBackScript.isEmpty {
-            if let scripted = readBackScript.removeFirst() { return scripted }
-        }
         let ns = document as NSString
         guard range.location >= 0, range.location + range.length <= ns.length else { return nil }
         return ns.substring(with: range)
@@ -315,8 +297,8 @@ final class FakeTextFieldAccess: TextFieldAccess {
     @discardableResult
     func select(_ range: NSRange, in field: FocusedTextField) -> Bool {
         calls.append("select")
+        selectCount += 1
         selections.append(range)
-        guard !failsSelect else { return false }
         selection = range
         return true
     }
@@ -324,7 +306,7 @@ final class FakeTextFieldAccess: TextFieldAccess {
     @discardableResult
     func setText(_ text: String, in field: FocusedTextField) -> Bool {
         calls.append("setText")
-        guard !failsSetText else { return false }
+        setTextCount += 1
         let ns = NSMutableString(string: document)
         ns.replaceCharacters(in: selection, with: text)
         document = ns as String

@@ -691,10 +691,7 @@ final class RewriteRunner {
 
     /// What one Paste click did.
     enum RewriteDeliveryOutcome: Equatable, Sendable {
-        /// The version was written into a readable field and read back.
-        case pasted
-        /// No readable field was exposed, and the version went out as a
-        /// Command-V to the frontmost application.
+        /// The version went out as Command-V to the frontmost application.
         case pastedByCommand
         /// The version went to the clipboard instead.
         case fallbackCopied
@@ -702,55 +699,48 @@ final class RewriteRunner {
         case ignored
     }
 
-    /// Writes the selected version at the current cursor or selection.
+    /// Sends the selected version to the frontmost application.
     ///
-    /// - Returns: `true` only when the version was written into a readable
-    ///   field and read back; a paste sent as Command-V returns `false`.
+    /// - Returns: `true` when Command-V went out to the frontmost application;
+    ///   a clipboard fallback returns `false`.
     @discardableResult
     func pasteSelected(_ requestedText: String) async -> Bool {
-        await pasteSelectedOutcome(requestedText) == .pasted
+        await pasteSelectedOutcome(requestedText) == .pastedByCommand
     }
 
-    /// Writes the version and take the button named, resolving the words here.
+    /// Pastes the version and take the button named, resolving the words here.
     ///
-    /// A Paste click is an explicit act, so it targets whatever is focused at
-    /// that moment, not the insertion of the previous dictation. There are two
-    /// ways it delivers.
+    /// A Paste click is an explicit act, so it targets whatever is frontmost at
+    /// that moment, not the insertion of the previous dictation. It always
+    /// delivers the way the plain Paste hotkey and auto-paste do: the version
+    /// goes on the clipboard and Command-V is sent to the frontmost
+    /// application. Nothing is written into a text field through Accessibility
+    /// and nothing is read back, so the card reports the paste the way a posted
+    /// keystroke is reported: the phase `.applied`, the header
+    /// PASTED INTO <app> or REWRITTEN IN <app>.
     ///
-    /// When Accessibility can read the focused text field and the field passes
-    /// every guard (it belongs to the frontmost application, is not Dot's own
-    /// HUD, is not secure and offers a sane UTF-16 range), the version is
-    /// written into the field once and read back. Only then does the card show
-    /// the phase `.applied` with the application's name in the header. A field
-    /// that is readable but fails a guard goes to the clipboard and never falls
-    /// through to a keystroke.
-    ///
-    /// When no readable field is exposed at all, as an Electron editor does,
-    /// the version is put on the clipboard and Command-V is sent to the
-    /// frontmost application. Nothing can be read back from such an app, so
-    /// the card reports the paste the way plain Paste and auto-paste report a
-    /// posted keystroke: the phase `.applied`, the header PASTED INTO <app> or
-    /// REWRITTEN IN <app>, with no read-back behind it. The command is withheld
-    /// only when Dot has no Accessibility permission, no application is
-    /// frontmost, the frontmost application is Dot, or the focused element is
-    /// readable and is secure or owned by another process. An element that
-    /// cannot be read at all, which is the Electron case, does not withhold it,
-    /// because auto-paste sends there too.
+    /// The command is withheld, and the version only copied to the clipboard,
+    /// when Dot has no Accessibility permission (`accessibility_missing`), no
+    /// application is frontmost (`no_frontmost_app`), the frontmost application
+    /// is Dot (`dot_frontmost`), the focused element is secure
+    /// (`focused_secure`) or is owned by a process other than the frontmost one
+    /// (`focus_in_other_app`). A Command-V that cannot be sent falls back the
+    /// same way (`command_failed`), since the words are already on the
+    /// clipboard.
     ///
     /// Every fallback puts the version on the clipboard and logs its reason,
     /// and the card shows the note too unless it has moved on to another take
-    /// or version by the time the paste returns. Nothing is retried. The field
-    /// path never reports the paste before the read-back confirms the words.
+    /// or version by the time the paste returns. Nothing is retried.
     ///
-    /// - Returns: what the click did: a verified field write, a Command-V, a
-    ///   clipboard fallback, or nothing when the click named no version.
+    /// - Returns: what the click did: a Command-V, a clipboard fallback, or
+    ///   nothing when the click named no version.
     @discardableResult
     func pasteSelectedOutcome(versionID: Int, take: Int) async -> RewriteDeliveryOutcome {
         await pasteSelectedOutcome(versionID: versionID, take: take, matching: nil)
     }
 
-    /// Writes the selected version at the current cursor or selection and
-    /// distinguishes a true cursor paste from a clipboard fallback or no-op.
+    /// Sends the selected version to the frontmost application and
+    /// distinguishes a sent command from a clipboard fallback or no-op.
     @discardableResult
     func pasteSelectedOutcome(_ requestedText: String) async -> RewriteDeliveryOutcome {
         guard let current = card else { return .ignored }
@@ -761,7 +751,7 @@ final class RewriteRunner {
         )
     }
 
-    /// Writes the version and take the button named, matching the button's text.
+    /// Sends the version and take the button named, matching the button's text.
     private func pasteSelectedOutcome(
         versionID: Int,
         take: Int,
@@ -773,154 +763,17 @@ final class RewriteRunner {
         let selected = context.version
         endVersionEdit()
 
-        // The field is captured at the click. The selection comes from this
-        // read, never from an old insertion anchor.
-        guard let field = textFields.focusedField() else {
-            return await pasteByCommand(text, version: selected)
-        }
-        if field.isSecure {
-            fallBackToClipboard(
-                text,
-                version: selected,
-                note: RewriteCard.pasteFailedNote,
-                reason: "field_secure"
-            )
-            return .fallbackCopied
-        }
-        if field.processIdentifier == ownProcessIdentifier
-            || (!ownBundleIdentifier.isEmpty && field.bundleIdentifier == ownBundleIdentifier) {
-            fallBackToClipboard(
-                text,
-                version: selected,
-                note: RewriteCard.pasteFailedNote,
-                reason: "field_in_dot"
-            )
-            return .fallbackCopied
-        }
-        guard let frontmostIdentifier = frontmost(),
-              frontmostIdentifier == field.processIdentifier
-        else {
-            fallBackToClipboard(
-                text,
-                version: selected,
-                note: RewriteCard.pasteFailedNote,
-                reason: "field_not_frontmost"
-            )
-            return .fallbackCopied
-        }
-        guard let range = Self.insertionRange(field.selection, insertedText: text) else {
-            fallBackToClipboard(
-                text,
-                version: selected,
-                note: RewriteCard.pasteFailedNote,
-                reason: "selection_invalid"
-            )
-            return .fallbackCopied
-        }
-
-        // Re-read immediately before the write. The same field must still be
-        // focused and the selection must not have moved under the click.
-        guard let fresh = textFields.focusedField() else {
-            fallBackToClipboard(
-                text,
-                version: selected,
-                note: RewriteCard.pasteFailedNote,
-                reason: "focus_changed"
-            )
-            return .fallbackCopied
-        }
-        if fresh.selection != field.selection {
-            fallBackToClipboard(
-                text,
-                version: selected,
-                note: RewriteCard.pasteFailedNote,
-                reason: "selection_moved"
-            )
-            return .fallbackCopied
-        }
-        if fresh.isSecure {
-            fallBackToClipboard(
-                text,
-                version: selected,
-                note: RewriteCard.pasteFailedNote,
-                reason: "field_secure"
-            )
-            return .fallbackCopied
-        }
-        guard fresh.processIdentifier == field.processIdentifier,
-              fresh.bundleIdentifier == field.bundleIdentifier,
-              frontmost() == field.processIdentifier,
-              textFields.isFocused(field)
-        else {
-            fallBackToClipboard(
-                text,
-                version: selected,
-                note: RewriteCard.pasteFailedNote,
-                reason: "focus_changed"
-            )
-            return .fallbackCopied
-        }
-
-        // One attempt only. A failed select or write is not retried into
-        // whatever happens to hold the focus afterwards.
-        guard textFields.select(range, in: field) else {
-            fallBackToClipboard(
-                text,
-                version: selected,
-                note: RewriteCard.pasteFailedNote,
-                reason: "select_failed"
-            )
-            return .fallbackCopied
-        }
-        guard textFields.setText(text, in: field) else {
-            // The setter reported failure, but it may have written before it
-            // did. Do not tell the person the field is unchanged.
-            fallBackToClipboard(
-                text,
-                version: selected,
-                note: RewriteCard.pasteUnverifiedNote,
-                reason: "write_failed"
-            )
-            return .fallbackCopied
-        }
-        let newRange = NSRange(location: range.location, length: text.utf16.count)
-        guard textFields.text(in: newRange, of: field) == text else {
-            fallBackToClipboard(
-                text,
-                version: selected,
-                note: RewriteCard.pasteUnverifiedNote,
-                reason: "readback_mismatch"
-            )
-            return .fallbackCopied
-        }
-
-        // Reading the range back selects it. Leave the caret at the end, so
-        // the next keystroke appends instead of replacing the whole version.
-        if !textFields.select(NSRange(location: newRange.upperBound, length: 0), in: field) {
-            Log.shared.warn("rewrite.paste.caret", ["reason": .string("collapseFailed")])
-        }
-
-        card?.phase = .applied(versionID: selected.id)
-        card?.note = nil
-        card?.canUndo = false
-        card?.deliveryDestination = applicationName(field.processIdentifier)
-        Log.shared.info("rewrite.version.pastedAtCursor", [
-            "version": .int(selected.id),
-            "style": .string(selected.styleID ?? "original"),
-            "characters": .int(text.count),
-            "selection": .int(range.location),
-            "selection_length": .int(range.length),
-        ])
-        return .pasted
+        return await pasteByCommand(text, version: selected)
     }
 
     /// Puts the version on the clipboard and sends Command-V to the frontmost
     /// application.
     ///
-    /// It is reached only when the system exposes no readable text field, so
-    /// there is nothing to write into and nothing to read back: the paste is
-    /// reported as sent by command, not as a verified write. Every refusal
-    /// falls back to the clipboard before a key event is created.
+    /// This is the card Paste's only delivery, whether or not the application
+    /// exposes a readable text field: it mirrors the plain Paste hotkey and
+    /// auto-paste, and reports the paste as sent by command, not as a verified
+    /// write. Every refusal falls back to the clipboard before a key event is
+    /// created.
     private func pasteByCommand(
         _ text: String,
         version: RewriteVersion
@@ -1011,25 +864,8 @@ final class RewriteRunner {
         card?.note = nil
         card?.canUndo = false
         card?.deliveryDestination = applicationName(frontmostIdentifier)
-        var fields = logged
-        fields["reason"] = .string("no_readable_field")
-        Log.shared.info("rewrite.version.pastedByCommand", fields)
+        Log.shared.info("rewrite.version.pastedByCommand", logged)
         return .pastedByCommand
-    }
-
-    /// A UTF-16 selection that can be written without overflowing.
-    ///
-    /// Negative locations and lengths are impossible from AX, but a malformed
-    /// answer must not reach arithmetic that would trap. The end of the current
-    /// selection and the end of the inserted text both have to be representable.
-    static func insertionRange(_ selection: NSRange, insertedText: String) -> NSRange? {
-        guard selection.location >= 0, selection.length >= 0 else { return nil }
-        let (_, selectionOverflow) = selection.location.addingReportingOverflow(selection.length)
-        guard !selectionOverflow else { return nil }
-        let (_, insertionOverflow) = selection.location
-            .addingReportingOverflow(insertedText.utf16.count)
-        guard !insertionOverflow else { return nil }
-        return selection
     }
 
     /// Puts the transcript back through the anchor the paste used.

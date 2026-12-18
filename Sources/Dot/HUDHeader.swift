@@ -99,7 +99,7 @@ enum HUDHeader {
     /// `PREVIEW` until it has been explicitly delivered; Copy and Paste report
     /// their own outcome, and a stream reports its state. A delivery recorded
     /// for another version never describes the version on screen, and a paste
-    /// names only the field it actually wrote into.
+    /// names only the application it actually went into.
     ///
     /// - Parameters:
     ///   - card: the rewrite layer.
@@ -196,9 +196,9 @@ enum HUDHeader {
         return "Preview"
     }
 
-    /// The title of a version that an explicit paste wrote at the cursor.
+    /// The title of a version that an explicit card Paste sent by Command-V.
     ///
-    /// Only the target recorded by that write is named. The take's original
+    /// Only the target recorded by that paste is named. The take's original
     /// destination is deliberately ignored: an explicit paste may have gone to
     /// another application, and naming the old one would be a false report.
     /// When no target could be resolved, the neutral word is the honest one.
@@ -210,7 +210,7 @@ enum HUDHeader {
         return truncated(prefix + name.uppercased(), to: maximumTitleWidth)
     }
 
-    /// What VoiceOver reads for a version written at the cursor.
+    /// What VoiceOver reads for a version that an explicit card Paste sent.
     private static func pasteAccessibilityLabel(original: Bool, target: String?) -> String {
         let base = original ? "Pasted" : "Rewritten"
         guard let name = normalized(target) else { return base }

@@ -481,9 +481,60 @@ final class RewriteRunnerTests: XCTestCase {
         XCTAssertEqual(copied, [])
     }
 
-    func testPasteSelectedInsertsAtTheCurrentCaretNotTheOldInsertion() async {
-        // The take has an anchor covering the original transcript. The caret
-        // has since moved to 5; Paste must use the caret, not the old range.
+    /// The editor that reports a readable field, accepts the write and drops
+    /// it, which is the VS Code case the owner saw. A card Paste must send the
+    /// command and leave the field alone.
+    func testAPasteIntoAReadableFieldSendsTheCommandAndNeverWritesTheField() async throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("dot-rewrite-paste-log-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let previousLogURL = Log.shared.url
+        let logURL = directory.appendingPathComponent(Log.fileName)
+        XCTAssertTrue(Log.shared.openFile(at: logURL), "the test log could not be opened")
+        defer {
+            Log.shared.flush()
+            if let previousLogURL { _ = Log.shared.openFile(at: previousLogURL) }
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        XCTAssertTrue(begin())
+        runner.choose(.concise, configuration: configuration)
+        await expectTrue { self.generated() }
+        // The frontmost app exposes a readable focused field, as VS Code did.
+        XCTAssertNotNil(fields.focusedField(), "the readable focused field is the scenario")
+
+        let outcome = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
+
+        XCTAssertEqual(outcome, .pastedByCommand, "the readable field path was taken")
+        XCTAssertEqual(sender.callCount, 1, "the paste command was not sent exactly once")
+        XCTAssertEqual(
+            sender.clipboardAtCall,
+            [rewritten],
+            "the clipboard did not hold the version when the command went out"
+        )
+        XCTAssertEqual(fields.selectCount, 0, "the card paste selected a range in the field")
+        XCTAssertEqual(fields.setTextCount, 0, "the card paste wrote into the field")
+        XCTAssertEqual(runner.card?.phase, .applied(versionID: 1))
+        XCTAssertEqual(runner.card?.deliveryDestination, "Mail")
+        XCTAssertNil(runner.card?.note)
+
+        Log.shared.flush()
+        let text = try String(contentsOf: logURL, encoding: .utf8)
+        let lines = text.split(separator: "\n").map(String.init)
+        XCTAssertTrue(
+            lines.contains { $0.contains("\"event\":\"rewrite.version.pastedByCommand\"") },
+            "no rewrite.version.pastedByCommand line was written"
+        )
+        XCTAssertFalse(
+            lines.contains { $0.contains("\"event\":\"rewrite.paste.fallback\"") },
+            "the paste logged a clipboard fallback"
+        )
+    }
+
+    func testPasteSelectedSendsTheCommandInsteadOfWritingTheField() async {
+        // The take has an anchor covering the original transcript and a
+        // readable field holds a caret at 5. Paste sends the command and
+        // leaves the field alone.
         XCTAssertTrue(begin())
         runner.choose(.concise, configuration: configuration)
         await expectTrue { self.generated() }
@@ -493,24 +544,18 @@ final class RewriteRunnerTests: XCTestCase {
         let pasted = await runner.pasteSelected(text)
         XCTAssertTrue(pasted)
 
-        let source = original as NSString
-        let expected = source.substring(to: 5) + rewritten + source.substring(from: 5)
-        XCTAssertEqual(fields.document, expected)
-        XCTAssertEqual(fields.writes, [rewritten])
-        XCTAssertEqual(copied, [], "a successful paste also copied")
+        XCTAssertEqual(sender.callCount, 1, "the paste command was not sent exactly once")
+        XCTAssertEqual(
+            sender.clipboardAtCall,
+            [rewritten],
+            "the clipboard did not hold the version when the command went out"
+        )
+        XCTAssertEqual(fields.writes, [], "the card paste wrote into the readable field")
+        XCTAssertEqual(fields.selectCount, 0, "the card paste selected a range in the field")
+        XCTAssertEqual(fields.setTextCount, 0, "the card paste wrote into the field")
         XCTAssertEqual(runner.card?.versions.count, 2)
         XCTAssertEqual(runner.card?.canUndo, false, "a cursor paste cannot undo to unknown prior text")
-        // The read-back selects the version; the caret is collapsed to its end.
-        XCTAssertEqual(
-            fields.selection,
-            NSRange(location: 5 + rewritten.utf16.count, length: 0),
-            "the next keystroke would overwrite the version"
-        )
-        if case .applied(let id) = runner.card?.phase {
-            XCTAssertEqual(id, 1)
-        } else {
-            XCTFail("phase was \(String(describing: runner.card?.phase))")
-        }
+        XCTAssertEqual(runner.card?.phase, .applied(versionID: 1))
     }
 
     func testPasteUsesTheChosenVersionAtTheCursor() async {
@@ -525,7 +570,14 @@ final class RewriteRunnerTests: XCTestCase {
         let text = runner.card?.selectedVersion.text ?? ""
         let pasted = await runner.pasteSelected(text)
         XCTAssertTrue(pasted)
-        XCTAssertEqual(fields.document, rewritten, "the latest version was pasted instead")
+        XCTAssertEqual(sender.callCount, 1, "the paste command was not sent exactly once")
+        XCTAssertEqual(
+            sender.clipboardAtCall,
+            [rewritten],
+            "the latest version was put on the clipboard instead"
+        )
+        XCTAssertEqual(fields.selectCount, 0, "the card paste selected a range in the field")
+        XCTAssertEqual(fields.setTextCount, 0, "the card paste wrote into the field")
         XCTAssertEqual(runner.card?.versions.map(\.text), [original, rewritten, rewritten])
         XCTAssertEqual(runner.card?.canUndo, false)
     }
@@ -540,12 +592,10 @@ final class RewriteRunnerTests: XCTestCase {
         let text = runner.card?.selectedVersion.text ?? ""
         let pasted = await runner.pasteSelected(text)
         XCTAssertTrue(pasted)
-
-        let source = original as NSString
-        let expected = source.substring(to: selection.location)
-            + rewritten
-            + source.substring(from: selection.upperBound)
-        XCTAssertEqual(fields.document, expected)
+        XCTAssertEqual(sender.callCount, 1, "the paste command was not sent exactly once")
+        XCTAssertEqual(sender.clipboardAtCall, [rewritten])
+        XCTAssertEqual(fields.selectCount, 0, "the card paste selected a range in the field")
+        XCTAssertEqual(fields.setTextCount, 0, "the card paste wrote into the field")
     }
 
     func testCopiedTakeCanPasteAtTheCursor() async {
@@ -557,20 +607,27 @@ final class RewriteRunnerTests: XCTestCase {
         let text = runner.card?.selectedVersion.text ?? ""
         let pasted = await runner.pasteSelected(text)
         XCTAssertTrue(pasted)
-        XCTAssertEqual(fields.document, rewritten + original)
-        XCTAssertEqual(fields.writes, [rewritten])
-        XCTAssertEqual(copied, [])
+        XCTAssertEqual(sender.callCount, 1, "the paste command was not sent exactly once")
+        XCTAssertEqual(sender.clipboardAtCall, [rewritten])
+        XCTAssertEqual(fields.writes, [], "the card paste wrote into the readable field")
+        XCTAssertEqual(fields.selectCount, 0, "the card paste selected a range in the field")
+        XCTAssertEqual(fields.setTextCount, 0, "the card paste wrote into the field")
     }
 
     func testPasteWithChangedFocusCopiesAndNeverWrites() async {
         XCTAssertTrue(begin())
         runner.choose(.concise, configuration: configuration)
         await expectTrue { self.generated() }
+        // The focus moved to another application's element after the take.
         fields.focused = false
+        fields.elementOwner = FocusedElementOwner(processIdentifier: 78, isSecure: false)
         let text = runner.card?.selectedVersion.text ?? ""
         let pasted = await runner.pasteSelected(text)
         XCTAssertFalse(pasted)
+        XCTAssertEqual(sender.callCount, 0, "a paste command was sent to an app that does not hold the focus")
         XCTAssertEqual(fields.writes, [])
+        XCTAssertEqual(fields.selectCount, 0, "the card paste selected a range in the field")
+        XCTAssertEqual(fields.setTextCount, 0, "the card paste wrote into the field")
         XCTAssertEqual(copied, [rewritten])
         XCTAssertEqual(runner.card?.note, RewriteCard.pasteFailedNote)
         if case .copied = runner.card?.phase {} else {
@@ -583,10 +640,15 @@ final class RewriteRunnerTests: XCTestCase {
         XCTAssertTrue(begin(runner: local))
         local.choose(.concise, configuration: configuration)
         await expectTrue { self.generated(local) }
+        // The focused element belongs to the field's app, not the frontmost one.
+        fields.elementOwner = FocusedElementOwner(processIdentifier: 42, isSecure: false)
         let text = local.card?.selectedVersion.text ?? ""
         let pasted = await local.pasteSelected(text)
         XCTAssertFalse(pasted)
+        XCTAssertEqual(sender.callCount, 0, "a paste command was sent to an app that does not hold the focus")
         XCTAssertEqual(fields.writes, [], "a version was written into a field another app owns")
+        XCTAssertEqual(fields.selectCount, 0, "the card paste selected a range in the field")
+        XCTAssertEqual(fields.setTextCount, 0, "the card paste wrote into the field")
         XCTAssertEqual(copied, [rewritten])
         XCTAssertEqual(local.card?.note, RewriteCard.pasteFailedNote)
     }
@@ -601,7 +663,10 @@ final class RewriteRunnerTests: XCTestCase {
         let text = local.card?.selectedVersion.text ?? ""
         let pasted = await local.pasteSelected(text)
         XCTAssertTrue(pasted)
-        XCTAssertEqual(fields.writes, [rewritten])
+        XCTAssertEqual(sender.callCount, 1, "the paste command was not sent exactly once")
+        XCTAssertEqual(sender.clipboardAtCall, [rewritten])
+        XCTAssertEqual(fields.selectCount, 0, "the card paste selected a range in the field")
+        XCTAssertEqual(fields.setTextCount, 0, "the card paste wrote into the field")
         XCTAssertEqual(local.card?.deliveryDestination, "Notes")
     }
 
@@ -613,8 +678,12 @@ final class RewriteRunnerTests: XCTestCase {
         let text = local.card?.selectedVersion.text ?? ""
         let pasted = await local.pasteSelected(text)
         XCTAssertFalse(pasted)
+        XCTAssertEqual(sender.callCount, 0, "a paste command was sent to Dot itself")
         XCTAssertEqual(fields.writes, [])
+        XCTAssertEqual(fields.selectCount, 0, "the card paste selected a range in the field")
+        XCTAssertEqual(fields.setTextCount, 0, "the card paste wrote into the field")
         XCTAssertEqual(copied, [rewritten])
+        XCTAssertEqual(local.card?.note, RewriteCard.pasteFailedNote)
     }
 
     func testPasteRejectsASecureField() async {
@@ -622,10 +691,14 @@ final class RewriteRunnerTests: XCTestCase {
         runner.choose(.concise, configuration: configuration)
         await expectTrue { self.generated() }
         fields.secure = true
+        fields.elementOwner = FocusedElementOwner(processIdentifier: 42, isSecure: true)
         let text = runner.card?.selectedVersion.text ?? ""
         let pasted = await runner.pasteSelected(text)
         XCTAssertFalse(pasted)
+        XCTAssertEqual(sender.callCount, 0, "a paste command was sent into a password field")
         XCTAssertEqual(fields.writes, [])
+        XCTAssertEqual(fields.selectCount, 0, "the card paste selected a range in the field")
+        XCTAssertEqual(fields.setTextCount, 0, "the card paste wrote into the field")
         XCTAssertEqual(copied, [rewritten])
         XCTAssertEqual(runner.card?.note, RewriteCard.pasteFailedNote)
     }
@@ -645,88 +718,6 @@ final class RewriteRunnerTests: XCTestCase {
         XCTAssertEqual(copied, [rewritten])
         XCTAssertEqual(local.card?.note, RewriteCard.pasteFailedNote)
         XCTAssertEqual(sender.callCount, 0)
-    }
-
-    func testPasteAbortsWhenTheSelectionMovesBeforeTheWrite() async {
-        XCTAssertTrue(begin())
-        runner.choose(.concise, configuration: configuration)
-        await expectTrue { self.generated() }
-        // The click sees a caret at 0; the re-read sees it at 5.
-        fields.fieldSelectionScript = [NSRange(location: 0, length: 0), NSRange(location: 5, length: 0)]
-        let text = runner.card?.selectedVersion.text ?? ""
-        let pasted = await runner.pasteSelected(text)
-        XCTAssertFalse(pasted)
-        XCTAssertEqual(fields.writes, [], "the stale selection was written")
-        XCTAssertEqual(copied, [rewritten])
-        XCTAssertEqual(runner.card?.note, RewriteCard.pasteFailedNote)
-    }
-
-    func testPasteAbortsWhenTheFrontmostApplicationChangesBeforeTheWrite() async {
-        var calls = 0
-        let local = makeRunner(frontmost: {
-            calls += 1
-            return calls == 1 ? 42 : 99
-        })
-        XCTAssertTrue(begin(runner: local))
-        local.choose(.concise, configuration: configuration)
-        await expectTrue { self.generated(local) }
-        let text = local.card?.selectedVersion.text ?? ""
-        let pasted = await local.pasteSelected(text)
-        XCTAssertFalse(pasted)
-        XCTAssertEqual(fields.writes, [])
-        XCTAssertEqual(copied, [rewritten])
-        XCTAssertEqual(local.card?.note, RewriteCard.pasteFailedNote)
-    }
-
-    func testPasteRejectsAnOverflowingSelection() async {
-        XCTAssertTrue(begin())
-        runner.choose(.concise, configuration: configuration)
-        await expectTrue { self.generated() }
-        fields.selection = NSRange(location: Int.max, length: 1)
-        let text = runner.card?.selectedVersion.text ?? ""
-        let pasted = await runner.pasteSelected(text)
-        XCTAssertFalse(pasted)
-        XCTAssertEqual(fields.writes, [])
-        XCTAssertEqual(copied, [rewritten])
-        XCTAssertTrue(fields.calls.allSatisfy { $0 == "focusedField" })
-    }
-
-    func testPasteWriteFailureCopiesWithUnverifiedNote() async {
-        XCTAssertTrue(begin())
-        runner.choose(.concise, configuration: configuration)
-        await expectTrue { self.generated() }
-        fields.failsSetText = true
-        let text = runner.card?.selectedVersion.text ?? ""
-        let pasted = await runner.pasteSelected(text)
-        XCTAssertFalse(pasted)
-        XCTAssertEqual(copied, [rewritten])
-        XCTAssertEqual(runner.card?.note, RewriteCard.pasteUnverifiedNote)
-        if case .copied = runner.card?.phase {} else {
-            XCTFail("a failed write was reported as pasted")
-        }
-    }
-
-    func testPasteReadBackMismatchCopiesWithUnverifiedNote() async {
-        XCTAssertTrue(begin())
-        runner.choose(.concise, configuration: configuration)
-        await expectTrue { self.generated() }
-        fields.readBackScript = ["garbage"]
-        let text = runner.card?.selectedVersion.text ?? ""
-        let pasted = await runner.pasteSelected(text)
-        XCTAssertFalse(pasted)
-        XCTAssertEqual(copied, [rewritten])
-        XCTAssertEqual(runner.card?.note, RewriteCard.pasteUnverifiedNote)
-        // The fake's read selects the range it read, as AX does. The failed
-        // verification must not collapse it as if the paste were confirmed.
-        XCTAssertEqual(
-            fields.selection,
-            NSRange(location: 0, length: rewritten.utf16.count),
-            "a failed read-back was treated as a confirmed paste"
-        )
-        XCTAssertEqual(fields.writes, [rewritten], "the write did happen; only verification failed")
-        if case .copied = runner.card?.phase {} else {
-            XCTFail("an unverified write was reported as pasted")
-        }
     }
 
     func testPasteIsRefusedWhileADraftStreams() async {
@@ -764,9 +755,14 @@ final class RewriteRunnerTests: XCTestCase {
         let pasted = await runner.pasteSelected(text)
         XCTAssertTrue(pasted)
 
-        let source = original as NSString
-        let expected = source.substring(to: 5) + original + source.substring(from: 5)
-        XCTAssertEqual(fields.document, expected)
+        XCTAssertEqual(sender.callCount, 1, "the paste command was not sent exactly once")
+        XCTAssertEqual(
+            sender.clipboardAtCall,
+            [original],
+            "the clipboard did not hold the original when the command went out"
+        )
+        XCTAssertEqual(fields.selectCount, 0, "the card paste selected a range in the field")
+        XCTAssertEqual(fields.setTextCount, 0, "the card paste wrote into the field")
         XCTAssertEqual(runner.card?.canUndo, false)
         XCTAssertEqual(runner.card?.versions.count, 2)
     }
@@ -930,19 +926,21 @@ final class RewriteRunnerTests: XCTestCase {
         }
     }
 
-    /// A field that is readable but fails a guard never falls through to the
-    /// paste command.
+    /// A secure focused element never gets the paste command.
     func testAPasteIntoASecureReadableFieldNeverSendsTheCommand() async {
         XCTAssertTrue(begin())
         runner.choose(.concise, configuration: configuration)
         await expectTrue { self.generated() }
         fields.secure = true
+        fields.elementOwner = FocusedElementOwner(processIdentifier: 42, isSecure: true)
 
         let outcome = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
 
         XCTAssertEqual(outcome, .fallbackCopied)
-        XCTAssertEqual(sender.callCount, 0, "a readable field fell through to the paste command")
+        XCTAssertEqual(sender.callCount, 0, "a paste command was sent into a password field")
         XCTAssertEqual(fields.writes, [])
+        XCTAssertEqual(fields.selectCount, 0, "the card paste selected a range in the field")
+        XCTAssertEqual(fields.setTextCount, 0, "the card paste wrote into the field")
         XCTAssertEqual(copied, [rewritten])
         XCTAssertEqual(runner.card?.note, RewriteCard.pasteFailedNote)
     }
@@ -952,29 +950,15 @@ final class RewriteRunnerTests: XCTestCase {
         XCTAssertTrue(begin(runner: local))
         local.choose(.concise, configuration: configuration)
         await expectTrue { self.generated(local) }
+        fields.elementOwner = FocusedElementOwner(processIdentifier: 42, isSecure: false)
 
         let outcome = await local.pasteSelectedOutcome(versionID: 1, take: local.currentTake)
 
         XCTAssertEqual(outcome, .fallbackCopied)
-        XCTAssertEqual(sender.callCount, 0, "a readable field fell through to the paste command")
+        XCTAssertEqual(sender.callCount, 0, "a paste command was sent to an app that does not hold the focus")
         XCTAssertEqual(fields.writes, [])
-        XCTAssertEqual(copied, [rewritten])
-    }
-
-    func testAPasteAfterTheSelectionMovedNeverSendsTheCommand() async {
-        XCTAssertTrue(begin())
-        runner.choose(.concise, configuration: configuration)
-        await expectTrue { self.generated() }
-        fields.fieldSelectionScript = [
-            NSRange(location: 0, length: 0),
-            NSRange(location: 5, length: 0),
-        ]
-
-        let outcome = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
-
-        XCTAssertEqual(outcome, .fallbackCopied)
-        XCTAssertEqual(sender.callCount, 0, "a readable field fell through to the paste command")
-        XCTAssertEqual(fields.writes, [])
+        XCTAssertEqual(fields.selectCount, 0, "the card paste selected a range in the field")
+        XCTAssertEqual(fields.setTextCount, 0, "the card paste wrote into the field")
         XCTAssertEqual(copied, [rewritten])
     }
 
@@ -1008,40 +992,6 @@ final class RewriteRunnerTests: XCTestCase {
         XCTAssertNil(local.card?.note)
         XCTAssertNil(local.card?.deliveryDestination)
         XCTAssertEqual(local.card?.canUndo, false)
-    }
-
-    /// The second read of the field comes back empty: the focus went away
-    /// between the click and the write, and nothing is written or sent.
-    func testPasteAbortsWhenTheSecondReadFindsNoFocusedField() async {
-        XCTAssertTrue(begin())
-        runner.choose(.concise, configuration: configuration)
-        await expectTrue { self.generated() }
-        fields.focusedFieldScript = [true, false]
-
-        let outcome = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
-
-        XCTAssertEqual(outcome, .fallbackCopied)
-        XCTAssertEqual(fields.writes, [])
-        XCTAssertEqual(copied, [rewritten])
-        XCTAssertEqual(sender.callCount, 0, "a readable field fell through to the paste command")
-        XCTAssertEqual(runner.card?.note, RewriteCard.pasteFailedNote)
-    }
-
-    /// A field that refuses the selection is not written and never falls
-    /// through to the paste command.
-    func testPasteAbortsWhenTheFieldRefusesTheSelection() async {
-        XCTAssertTrue(begin())
-        runner.choose(.concise, configuration: configuration)
-        await expectTrue { self.generated() }
-        fields.failsSelect = true
-
-        let outcome = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
-
-        XCTAssertEqual(outcome, .fallbackCopied)
-        XCTAssertEqual(fields.writes, [])
-        XCTAssertEqual(copied, [rewritten])
-        XCTAssertEqual(sender.callCount, 0, "a readable field fell through to the paste command")
-        XCTAssertEqual(runner.card?.note, RewriteCard.pasteFailedNote)
     }
 
     /// A refused command after the card moved on leaves the new card alone and
@@ -1088,9 +1038,9 @@ final class RewriteRunnerTests: XCTestCase {
         XCTAssertTrue(line.contains("\"card_changed\":true"), line)
     }
 
-    /// Every paste that does not write through Accessibility says why in the
-    /// log, the command path says the version went out by Command-V, and no
-    /// line carries the words.
+    /// Every paste that falls back to the clipboard says why in the log, the
+    /// sent command says the version went out by Command-V, and no line
+    /// carries the words.
     func testEveryPasteFallbackAndTheCommandPasteLogTheirReason() async throws {
         let directory = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("dot-rewrite-paste-log-\(UUID().uuidString)", isDirectory: true)
@@ -1107,12 +1057,7 @@ final class RewriteRunnerTests: XCTestCase {
         /// Starts a fresh take with the fakes back in their neutral state.
         func startTake(_ local: RewriteRunner) async {
             fields.hasFocusedField = true
-            fields.focusedFieldScript = []
-            fields.fieldSelectionScript = []
             fields.secure = false
-            fields.failsSelect = false
-            fields.failsSetText = false
-            fields.readBackScript = []
             fields.elementOwner = nil
             fields.selection = NSRange(location: 0, length: 0)
             XCTAssertTrue(begin(runner: local))
@@ -1120,59 +1065,7 @@ final class RewriteRunnerTests: XCTestCase {
             await expectTrue { self.generated(local) }
         }
 
-        // The readable field path: one scenario for every guard.
-        await startTake(runner)
-        fields.secure = true
-        let secure = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
-        XCTAssertEqual(secure, .fallbackCopied, "the secure field did not fall back")
-
-        let dot = makeRunner(ownProcessIdentifier: 42)
-        await startTake(dot)
-        let inDot = await dot.pasteSelectedOutcome(versionID: 1, take: dot.currentTake)
-        XCTAssertEqual(inDot, .fallbackCopied, "the field of Dot's own process did not fall back")
-
-        let elsewhere = makeRunner(frontmost: { 99 })
-        await startTake(elsewhere)
-        let notFrontmost = await elsewhere.pasteSelectedOutcome(
-            versionID: 1,
-            take: elsewhere.currentTake
-        )
-        XCTAssertEqual(notFrontmost, .fallbackCopied, "the field of another app did not fall back")
-
-        await startTake(runner)
-        fields.selection = NSRange(location: Int.max, length: 1)
-        let overflow = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
-        XCTAssertEqual(overflow, .fallbackCopied, "the overflowing selection did not fall back")
-
-        await startTake(runner)
-        fields.focusedFieldScript = [true, false]
-        let gone = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
-        XCTAssertEqual(gone, .fallbackCopied, "the lost focus did not fall back")
-
-        await startTake(runner)
-        fields.fieldSelectionScript = [
-            NSRange(location: 0, length: 0),
-            NSRange(location: 5, length: 0),
-        ]
-        let moved = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
-        XCTAssertEqual(moved, .fallbackCopied, "the moved selection did not fall back")
-
-        await startTake(runner)
-        fields.failsSelect = true
-        let unselectable = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
-        XCTAssertEqual(unselectable, .fallbackCopied, "the refused selection did not fall back")
-
-        await startTake(runner)
-        fields.failsSetText = true
-        let unwritable = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
-        XCTAssertEqual(unwritable, .fallbackCopied, "the failed write did not fall back")
-
-        await startTake(runner)
-        fields.readBackScript = ["garbage"]
-        let unread = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
-        XCTAssertEqual(unread, .fallbackCopied, "the mismatched read-back did not fall back")
-
-        // The command path: one scenario for every refusal.
+        // One scenario for every refusal.
         let noAccess = makeRunner(frontmost: { 77 }, accessibilityGranted: { false })
         await startTake(noAccess)
         fields.hasFocusedField = false
@@ -1237,22 +1130,22 @@ final class RewriteRunnerTests: XCTestCase {
                 "accessibility_missing",
                 "command_failed",
                 "dot_frontmost",
-                "field_in_dot",
-                "field_not_frontmost",
-                "field_secure",
-                "focus_changed",
                 "focus_in_other_app",
                 "focused_secure",
                 "no_frontmost_app",
-                "readback_mismatch",
-                "select_failed",
-                "selection_invalid",
-                "selection_moved",
-                "write_failed",
             ],
             "a fallback reason was missing or logged twice"
         )
-        XCTAssertEqual(reasons("rewrite.version.pastedByCommand"), ["no_readable_field"])
+        XCTAssertEqual(
+            lines.filter { $0.contains("\"event\":\"rewrite.version.pastedByCommand\"") }.count,
+            1,
+            "the command success was not logged once"
+        )
+        XCTAssertEqual(
+            reasons("rewrite.version.pastedByCommand"),
+            [],
+            "the command success line carried a reason"
+        )
         for line in lines {
             XCTAssertFalse(
                 line.contains(rewritten),
@@ -1871,7 +1764,7 @@ extension RewriteRunnerTests {
 
     /// Copy and Paste deliver the version with the block in it.
     ///
-    /// The block is part of the saved version, so what a Paste writes and what
+    /// The block is part of the saved version, so what a Paste sends and what
     /// Copy puts on the clipboard are the same text the card shows.
     func testCopyAndPasteCarryTheBlock() async {
         let rules = "- Run the build and the tests."
@@ -1887,7 +1780,15 @@ extension RewriteRunnerTests {
         local.fields.selection = NSRange(location: 0, length: 0)
         let pasted = await local.runner.pasteSelected(text)
         XCTAssertTrue(pasted)
-        XCTAssertEqual(local.fields.writes, [text], "the paste wrote the answer without the block")
+        XCTAssertEqual(sender.callCount, 1, "the paste command was not sent exactly once")
+        XCTAssertEqual(
+            sender.clipboardAtCall,
+            [text],
+            "the clipboard did not hold the answer with the block when the command went out"
+        )
+        XCTAssertEqual(local.fields.writes, [], "the paste wrote through Accessibility")
+        XCTAssertEqual(local.fields.selectCount, 0, "the card paste selected a range in the field")
+        XCTAssertEqual(local.fields.setTextCount, 0, "the card paste wrote into the field")
     }
 
     /// The block belongs to the Agent prompt and to nothing else.
@@ -2229,7 +2130,7 @@ extension RewriteRunnerTests {
         let wrongText = await runner.pasteSelectedOutcome("different text")
         XCTAssertEqual(wrongText, .ignored)
         let pasted = await runner.pasteSelectedOutcome(original)
-        XCTAssertEqual(pasted, .pasted)
+        XCTAssertEqual(pasted, .pastedByCommand)
 
         let noFocusRunner = makeRunner(frontmost: { nil })
         XCTAssertTrue(begin(runner: noFocusRunner, anchor: false))
