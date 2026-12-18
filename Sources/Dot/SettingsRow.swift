@@ -212,7 +212,6 @@ enum SettingsExplanation {
     static let calibrationSubtitle = "Sets the meter floor and the threshold for trimming silent ends."
     static let formatSubtitle = "Adapts pasted text to the app where you start dictating."
     static let wordsSubtitle = "Capitals are ignored and only whole words change."
-    static let standingRulesSubtitle = "Adds these rules to the end of each Agent prompt Dot writes."
     static let calibrationNone = "Not learned yet."
     static let calibrationOne = "Learned from 1 recording."
     static let dwellSubtitle = "How long results stay on the island."
@@ -238,8 +237,6 @@ enum SettingsExplanation {
         "Token Plan keys start with tp- or ttp- and use the Token Plan address. Pasting one selects this plan."
     static let reasoningHelp =
         "How much the model reasons before the assistant answers. Rewrites ask for the lightest level the model publishes."
-    static let standingRulesHelp =
-        "Dot appends these rules to Agent prompts after generation. It doesn’t send them to the model."
 }
 
 /// The hairline between two rows.

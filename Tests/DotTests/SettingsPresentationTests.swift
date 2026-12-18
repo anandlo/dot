@@ -777,10 +777,6 @@ final class SettingsPresentationTests: XCTestCase {
             style: .builtIn(.prompt)
         )
         XCTAssertNotNil(textView(label: "Agent prompt prompt", in: prompt))
-        XCTAssertNil(
-            textView(label: "Standing rules", in: prompt),
-            "the page drew a standing-rules field with the switch off"
-        )
 
         let concise = assistantHost(
             config,
@@ -789,10 +785,6 @@ final class SettingsPresentationTests: XCTestCase {
         )
         XCTAssertNotNil(textView(label: "Concise prompt", in: concise))
         XCTAssertNil(textView(label: "Agent prompt prompt", in: concise))
-        XCTAssertNil(
-            textView(label: "Standing rules", in: concise),
-            "a style that is not the Agent prompt drew the standing rules"
-        )
 
         let custom = assistantHost(
             config,
@@ -804,7 +796,6 @@ final class SettingsPresentationTests: XCTestCase {
             textView(label: "Style instruction", in: custom)?.string,
             "Rewrite as a haiku."
         )
-        XCTAssertNil(textView(label: "Standing rules", in: custom))
     }
 
     /// The agent prompt is one editor, and the rules the model reads are in it.
@@ -812,7 +803,7 @@ final class SettingsPresentationTests: XCTestCase {
     /// The template asks for a task built only from what the speaker said, so
     /// the page offers the text the model is given and nothing that asks the
     /// model for more.
-    func testTheAgentPromptDrawsOneEditorAndNoRulesRequest() throws {
+    func testTheAgentPromptDrawsOneEditor() throws {
         let config = readyConfig(
             providerID: AssistantSettings.defaultProviderID,
             model: "gpt-4o"
@@ -833,57 +824,6 @@ final class SettingsPresentationTests: XCTestCase {
         XCTAssertTrue(
             editors.first?.string.contains("Add nothing the speaker did not say") == true,
             "the prompt the page edits is not the one that forbids additions"
-        )
-        XCTAssertNil(textView(label: "Working rules", in: host))
-    }
-
-    /// The standing rules are drawn under the Agent prompt's editor, and only
-    /// while the switch is on.
-    ///
-    /// The field is the same editor the prompt uses, six lines tall, and it
-    /// shows the text the file holds. The switch writes the stored field, so
-    /// the block the next rewrite appends is the block the page shows.
-    func testTheStandingRulesFieldFollowsTheSwitch() throws {
-        var config = readyConfig(providerID: AssistantSettings.defaultProviderID, model: "gpt-4o")
-        config.assistant.rewrite.setStandingRules("## House rules\n- Run the build.")
-        config.assistant.rewrite.standingRulesEnabled = false
-        XCTAssertNil(
-            textView(
-                label: AssistantPage.standingRulesTitle,
-                in: assistantHost(
-                    config,
-                    keyed: [AssistantSettings.defaultProviderID],
-                    style: .builtIn(.prompt)
-                )
-            ),
-            "the field was drawn with the switch off"
-        )
-
-        config.assistant.rewrite.standingRulesEnabled = true
-        let on = assistantHost(
-            config,
-            keyed: [AssistantSettings.defaultProviderID],
-            style: .builtIn(.prompt)
-        )
-        let field = try XCTUnwrap(
-            textView(label: AssistantPage.standingRulesTitle, in: on),
-            "the field was not drawn with the switch on"
-        )
-        XCTAssertEqual(field.string, "## House rules\n- Run the build.")
-        XCTAssertEqual(
-            AssistantPage.standingRulesEditorHeight,
-            AssistantPage.promptEditorHeight(lines: 6),
-            "the standing rules field is not six lines tall"
-        )
-        XCTAssertLessThan(AssistantPage.standingRulesEditorHeight, AssistantPage.promptEditorHeight)
-        XCTAssertEqual(
-            AssistantPage.standingRulesTitle,
-            "Standing rules",
-            "the switch lost its title"
-        )
-        XCTAssertEqual(
-            AssistantPage.standingRulesHelp,
-            "Dot appends these rules to Agent prompts after generation. It doesn’t send them to the model."
         )
     }
 
@@ -1020,10 +960,6 @@ final class SettingsPresentationTests: XCTestCase {
             SettingsExplanation.reasoningHelp,
             "How much the model reasons before the assistant answers. Rewrites ask for the lightest level the model publishes."
         )
-        XCTAssertEqual(
-            SettingsExplanation.standingRulesHelp,
-            "Dot appends these rules to Agent prompts after generation. It doesn’t send them to the model."
-        )
         XCTAssertEqual(SettingsExplanation.calibrationNone, "Not learned yet.")
         XCTAssertEqual(SettingsExplanation.calibrationOne, "Learned from 1 recording.")
         XCTAssertEqual(SettingsView.calibrationObservedText(0), "Not learned yet.")
@@ -1094,26 +1030,6 @@ final class SettingsPresentationTests: XCTestCase {
         )
         XCTAssertEqual(historyPicker.accessibilityHelp(), SettingsExplanation.historyHelp)
         XCTAssertNil(historyPicker.toolTip)
-
-        var assistant = DotConfig.default
-        assistant.assistant.isSetUp = true
-        assistant.assistant.rewrite.standingRulesEnabled = true
-        assistant.assistant.rewrite.setStandingRules("## House rules\n- Run the build.")
-        let rewrite = assistantHost(
-            assistant,
-            keyed: [AssistantSettings.defaultProviderID],
-            models: [DiscoveredModel(id: "gpt-4o")],
-            style: .builtIn(.prompt)
-        )
-        let editor = try XCTUnwrap(
-            textView(label: AssistantPage.standingRulesTitle, in: rewrite),
-            "the standing rules editor was not drawn"
-        )
-        XCTAssertEqual(AssistantPage.standingRulesHelp, SettingsExplanation.standingRulesHelp)
-        XCTAssertEqual(editor.accessibilityHelp(), SettingsExplanation.standingRulesHelp)
-        XCTAssertNil(editor.toolTip)
-        XCTAssertTrue(editor.isEditable, "the explained editor lost its editing")
-        XCTAssertTrue(editor.isSelectable, "the explained editor lost its selection")
     }
 
     func testGeneralPickersExposeTheirExplanationsAsNativeHelp() throws {

@@ -1684,14 +1684,12 @@ final class RewriteRunnerTests: XCTestCase {
 }
 
 extension RewriteRunnerTests {
-    // MARK: - The standing rules Dot appends
+    // MARK: - An Agent prompt version
 
-    /// A runner whose stream answers with `text`, holding the take's record of
-    /// standing rules.
+    /// A runner whose stream answers with `text`.
     ///
-    /// Each call builds its own, so the rules tests do not share the outer
-    /// harness's stream, and the record is the one the request reads: the block
-    /// is captured when a request starts, not when a version is appended.
+    /// Each call builds its own, so these tests do not share the outer
+    /// harness's stream.
     private func makeLocalRunner(
         answering text: String,
         configuration: RewriteConfiguration? = nil
@@ -1715,64 +1713,16 @@ extension RewriteRunnerTests {
         runner.card?.versions.contains { !$0.isOriginal } == true
     }
 
-    /// A record with the block on, holding `rules`.
-    private func standing(_ rules: String) -> RewriteConfiguration {
-        var configuration = self.configuration
-        configuration.standingRulesEnabled = true
-        configuration.setStandingRules(rules)
-        return configuration
-    }
-
-    /// The version is the model's output, with nothing appended when the block
-    /// is off.
+    /// Copy and Paste deliver the selected version's text.
     ///
-    /// The Agent prompt asks the model for the task, and the block is a setting
-    /// the person may not have written: a text nobody typed has no place under
-    /// an answer.
-    func testThePromptStyleKeepsTheModelOutputAsItIs() async {
+    /// What a Paste sends and what Copy puts on the clipboard are the same
+    /// text the card shows.
+    func testCopyAndPasteCarryTheSelectedVersion() async {
         let local = makeLocalRunner(answering: aPrompt())
         local.runner.choose(.prompt, configuration: configuration)
         await expectTrue { self.hasGenerated(local.runner) }
-        XCTAssertEqual(local.runner.card?.selectedVersion.text, aPrompt())
-        XCTAssertFalse(
-            local.runner.card?.selectedVersion.text.contains("## House rules") == true,
-            "a block nobody wrote was appended to the model's answer"
-        )
-        XCTAssertEqual(local.fields.writes, [], "the version was written before an explicit Paste")
-    }
-
-    /// No style gets a block while the setting is off.
-    func testNoStyleGetsABlockAppended() async {
-        let local = makeLocalRunner(answering: rewritten)
-        local.runner.choose(.concise, configuration: configuration)
-        await expectTrue { self.hasGenerated(local.runner) }
-        XCTAssertEqual(local.runner.card?.selectedVersion.text, rewritten)
-        XCTAssertFalse(local.runner.card?.selectedVersion.text.contains("## House rules") == true)
-    }
-
-    /// The block Dot appends sits one blank line under the Agent prompt's answer.
-    func testTheStandingRulesAreAppendedToAnAgentPromptVersion() async {
-        let rules = "## House rules\n- Run the build and the tests.\n- Never touch main."
-        let local = makeLocalRunner(answering: aPrompt(), configuration: standing(rules))
-        local.runner.choose(.prompt, configuration: standing(rules))
-        await expectTrue { self.hasGenerated(local.runner) }
-        XCTAssertEqual(
-            local.runner.card?.selectedVersion.text,
-            aPrompt() + "\n\n" + rules
-        )
-    }
-
-    /// Copy and Paste deliver the version with the block in it.
-    ///
-    /// The block is part of the saved version, so what a Paste sends and what
-    /// Copy puts on the clipboard are the same text the card shows.
-    func testCopyAndPasteCarryTheBlock() async {
-        let rules = "- Run the build and the tests."
-        let local = makeLocalRunner(answering: aPrompt(), configuration: standing(rules))
-        local.runner.choose(.prompt, configuration: standing(rules))
-        await expectTrue { self.hasGenerated(local.runner) }
         let text = local.runner.card?.selectedVersion.text ?? ""
-        XCTAssertEqual(text, aPrompt() + "\n\n" + rules)
+        XCTAssertEqual(text, aPrompt())
 
         XCTAssertTrue(local.runner.copySelected(text))
         XCTAssertEqual(copied.last, text)
@@ -1784,22 +1734,12 @@ extension RewriteRunnerTests {
         XCTAssertEqual(
             sender.clipboardAtCall,
             [text],
-            "the clipboard did not hold the answer with the block when the command went out"
+            "the clipboard did not hold the answer when the command went out"
         )
         XCTAssertEqual(local.fields.writes, [], "the paste wrote through Accessibility")
         XCTAssertEqual(local.fields.selectCount, 0, "the card paste selected a range in the field")
         XCTAssertEqual(local.fields.setTextCount, 0, "the card paste wrote into the field")
     }
-
-    /// The block belongs to the Agent prompt and to nothing else.
-    func testNoOtherStyleCarriesTheBlock() async {
-        let rules = "- Run the build and the tests."
-        let local = makeLocalRunner(answering: rewritten, configuration: standing(rules))
-        local.runner.choose(.concise, configuration: standing(rules))
-        await expectTrue { self.hasGenerated(local.runner) }
-        XCTAssertEqual(local.runner.card?.selectedVersion.text, rewritten)
-    }
-
     /// A structured Agent prompt, as the style asks for it.
     private func aPrompt() -> String {
         """
@@ -1813,6 +1753,58 @@ extension RewriteRunnerTests {
         1. Send the report to Priya by 5 pm.
         2. Do not forget the appendix.
         """
+    }
+
+    /// The version is the model's output, with nothing appended.
+    ///
+    /// The Agent prompt asks the model for the task, and a text nobody typed
+    /// has no place under an answer.
+    func testThePromptStyleKeepsTheModelOutputAsItIs() async {
+        let local = makeLocalRunner(answering: aPrompt())
+        local.runner.choose(.prompt, configuration: configuration)
+        await expectTrue { self.hasGenerated(local.runner) }
+        XCTAssertEqual(local.runner.card?.selectedVersion.text, aPrompt())
+        XCTAssertEqual(local.fields.writes, [], "the version was written before an explicit Paste")
+    }
+
+    /// A rewrite block decoded from a file that still carries the removed
+    /// feature's keys.
+    ///
+    /// Built by decoding JSON through the configuration file's own loader, so
+    /// the test describes a file on disk rather than the configuration's
+    /// initializer.
+    private func retiredRulesConfiguration() throws -> RewriteConfiguration {
+        let enabledKey = "standing" + "RulesEnabled"
+        let rulesKey = "standing" + "Rules"
+        let json = """
+        {"assistant": {"rewrite": {
+          "styles": ["prompt", "concise"],
+          "\(enabledKey)": true,
+          "\(rulesKey)": "Always reply in French."
+        }}}
+        """
+        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("dot-rewrite-decoded-\(UUID().uuidString).json")
+        try json.write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        return DotConfig.load(from: url).assistant.rewrite
+    }
+
+    /// An Agent prompt version is the model's answer alone.
+    ///
+    /// A file that still carries the removed feature's keys changes nothing:
+    /// the version the card shows, the history keeps and a Paste writes is the
+    /// answer exactly as the model produced it, and Copy puts the same text on
+    /// the clipboard.
+    func testAnAgentPromptVersionIsTheModelsAnswerAlone() async throws {
+        let configuration = try retiredRulesConfiguration()
+        let local = makeLocalRunner(answering: aPrompt(), configuration: configuration)
+        local.runner.choose(.prompt, configuration: configuration)
+        await expectTrue { self.hasGenerated(local.runner) }
+        XCTAssertEqual(local.runner.card?.selectedVersion.text, aPrompt())
+
+        XCTAssertTrue(local.runner.copySelected(aPrompt()))
+        XCTAssertEqual(copied.last, aPrompt(), "Copy did not put the model's answer alone on the clipboard")
     }
 }
 

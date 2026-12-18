@@ -6,7 +6,7 @@ import XCTest
 @testable import Dot
 import DotCore
 
-/// Every General row, Reduce motion, Standing rules and the long-recordings row keep one
+/// Every General row, Reduce motion and the long-recordings row keep one
 /// complete line at the window's minimum width.
 ///
 /// The settings window is fixed at 820 points. Its 198 point sidebar and one
@@ -56,7 +56,7 @@ final class SettingsCopyFitTests: XCTestCase {
         MouseTriggerButton.allCases.map(\.title).max { $0.count < $1.count } ?? ""
     }
 
-    /// Every General row, Reduce motion, Standing rules and the long-recordings row, with the
+    /// Every General row, Reduce motion and the long-recordings row, with the
     /// strings the pages draw and the widest value each control can show.
     private static var fixtures: [RowFixture] {
         [
@@ -123,11 +123,6 @@ final class SettingsCopyFitTests: XCTestCase {
                 title: "Fix words Dot mishears",
                 subtitle: SettingsExplanation.wordsSubtitle,
                 control: nil
-            ),
-            RowFixture(
-                title: AssistantPage.standingRulesTitle,
-                subtitle: SettingsExplanation.standingRulesSubtitle,
-                control: .toggle
             ),
             RowFixture(
                 title: "Send long recordings in parts of",

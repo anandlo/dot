@@ -125,13 +125,6 @@ final class RewriteRunner {
     /// It is kept for the log line a deadline writes, so a request that ended
     /// before the answer started can be told from one that was cut mid-answer.
     private var streamedCharacters = 0
-    /// The standing rules the current request's version carries, when it is an
-    /// Agent prompt.
-    ///
-    /// The block is captured when the request starts rather than read when the
-    /// version is appended, so a settings change in between cannot rewrite a
-    /// version that was generated under other rules.
-    private var pendingStandingRules: String?
 
     /// The version being edited, tied to the take that offered it.
     private var versionEdit: VersionEditSession?
@@ -931,12 +924,6 @@ final class RewriteRunner {
         sawFirstToken = false
         sawActivity = false
         streamedCharacters = 0
-        // The Agent prompt is the one style whose answer carries a block Dot
-        // writes: the rules are held for the whole request, so the version and
-        // the words a Paste writes are the same text.
-        pendingStandingRules = style.kind == .builtIn(.prompt)
-            ? configuration.standingRulesText
-            : nil
         // One assignment, one change: the card goes from idle to running in a
         // single step, so the HUD is told once rather than once per field.
         var running = current
@@ -1255,22 +1242,7 @@ final class RewriteRunner {
             return
         }
         cancelWork()
-        appendVersion(style: style, text: deliveredWords(output, style: style))
-    }
-
-    /// The words a version carries: the model's answer, then Dot's block.
-    ///
-    /// Only the Agent prompt style has standing rules. Every other style
-    /// delivers the model's own text, because nothing in Dot's settings attaches
-    /// to it.
-    ///
-    /// - Parameters:
-    ///   - output: the model's answer.
-    ///   - style: the style that produced it.
-    /// - Returns: the text the card shows, the history saves and a Paste writes.
-    private func deliveredWords(_ output: String, style: RewriteStyle) -> String {
-        guard style.kind == .builtIn(.prompt) else { return output }
-        return RewritePrompt.delivered(output, standingRules: pendingStandingRules)
+        appendVersion(style: style, text: output)
     }
 
     private func appendVersion(style: RewriteStyle, text: String) {

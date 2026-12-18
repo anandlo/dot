@@ -78,7 +78,7 @@ final class SettingsToggleClickTests: XCTestCase {
 
     /// The default configuration plus the values that reveal the controls the
     /// page hides until they are set: the assistant on a keyless local service
-    /// (so the styles card and Standing rules draw without reading a Keychain)
+    /// (so the styles card draws without reading a Keychain)
     /// and ElevenLabs Speakers on (so Detect speaker roles and Speaker library
     /// draw).
     private var reveal: DotConfig {
@@ -422,7 +422,6 @@ final class SettingsToggleClickTests: XCTestCase {
         case "outputGrammarEnabled": return "Format for each app"
         case "reduceMotion": return "Reduce motion"
         case "assistant.rewrite.enabled": return "Offer rewrites after dictation"
-        case "assistant.rewrite.standingRulesEnabled": return "Standing rules"
         case "assistant.rewrite.styles": return "Agent prompt"
         default: break
         }
@@ -622,11 +621,11 @@ final class SettingsToggleClickTests: XCTestCase {
             "Speech to text (azure)": PageCount(switches: 1, login: 0),
             "Speech to text (elevenlabs)": PageCount(switches: 4, login: 0),
             "Speech to text (elevenlabs, Speakers on)": PageCount(switches: 6, login: 0),
-            "AI rewrite (all controls)": PageCount(switches: 3, login: 0),
+            "AI rewrite (all controls)": PageCount(switches: 2, login: 0),
             "General (owner config)": PageCount(switches: 4, login: 1),
             "Appearance (owner config)": PageCount(switches: 1, login: 0),
             "AI rewrite (owner config)": PageCount(switches: 1, login: 0),
-            "AI rewrite (owner config, keyless service)": PageCount(switches: 3, login: 0),
+            "AI rewrite (owner config, keyless service)": PageCount(switches: 2, login: 0),
         ]
         return Dictionary(uniqueKeysWithValues: Variant.allCases.map { ($0, pages) })
     }()
@@ -867,49 +866,6 @@ final class SettingsToggleClickTests: XCTestCase {
 
     // MARK: - Rendered state beyond switches
 
-    /// Turning Standing rules on draws its six-line editor under the Agent
-    /// prompt's field. A click on the switch writes the store and the visible
-    /// page installs the new root, so the editor appears in the same pass.
-    func testTheStandingRulesSwitchRevealsItsEditor() throws {
-        for motion in [false, true] {
-            DotMotion.reducesMotionOverride = motion
-            var config = reveal
-            config.reduceMotion = motion
-            let session = Session(config: config, bundle: bundle())
-            defer { session.close() }
-            session.show(5)
-            let before = try mounted(session)
-            XCTAssertNil(
-                textView(label: AssistantPage.standingRulesTitle, in: before.hosting),
-                "reduceMotion=\(motion): the Standing rules editor drew before its switch was on"
-            )
-            XCTAssertEqual(
-                textViews(in: before.hosting).count,
-                1,
-                "reduceMotion=\(motion): the AI rewrite page did not start with the Agent prompt editor alone"
-            )
-            let switches = switchProxies(in: before)
-            XCTAssertGreaterThanOrEqual(switches.count, 3, "reduceMotion=\(motion): the AI rewrite page drew \(switches.count) switches")
-            let target = try XCTUnwrap(switches.last, "the Standing rules switch was not drawn")
-            scrollIntoView(before, y: target.frame.midY)
-            let writesBefore = before.writes.count
-            try sendClick(before, at: CGPoint(x: target.frame.midX, y: target.frame.midY))
-            let settle = settleDrawn(before, target, untilMatches: true)
-            let after = try mounted(session)
-            let editor = textView(label: AssistantPage.standingRulesTitle, in: after.hosting)
-            let editorCount = textViews(in: after.hosting).count
-            print("STANDING-RULES-EDITOR reduceMotion=\(motion) store=\(session.store.config.assistant.rewrite.standingRulesEnabled) writes=\(after.writes.count - writesBefore) drawn=\(settle.drawn) settle_ms=\(Int((settle.elapsed * 1000).rounded())) editorBefore=false editorAfter=\(editor != nil) editors=\(editorCount)")
-            XCTAssertTrue(
-                session.store.config.assistant.rewrite.standingRulesEnabled,
-                "reduceMotion=\(motion): the click on the Standing rules switch did not reach the store"
-            )
-            XCTAssertEqual(after.writes.count - writesBefore, 1, "reduceMotion=\(motion): the click did not schedule one save")
-            XCTAssertTrue(settle.drawn, "reduceMotion=\(motion): the Standing rules switch did not draw on after the click")
-            XCTAssertNotNil(editor, "reduceMotion=\(motion): the Standing rules switch turned on without drawing its editor")
-            XCTAssertEqual(editorCount, 2, "reduceMotion=\(motion): the page drew \(editorCount) editors after the switch was on")
-        }
-    }
-
     /// A click on a built-in style's own switch, with Concise selected in the
     /// Styles card, removes and restores the style in the store and the drawn
     /// switch follows the store both ways.
@@ -1116,32 +1072,6 @@ final class SettingsToggleClickTests: XCTestCase {
         }
     }
 
-    /// A fresh configuration draws Standing rules off, with no editor, in the
-    /// rendered Assistant page. The configuration-level paths are pinned in
-    /// `StandingRulesDefaultPathsTests`.
-    func testAFreshConfigurationDrawsStandingRulesOff() throws {
-        XCTAssertFalse(DotConfig.default.assistant.rewrite.standingRulesEnabled, "a fresh configuration has Standing rules on")
-        for motion in [false, true] {
-            DotMotion.reducesMotionOverride = motion
-            var config = reveal
-            config.reduceMotion = motion
-            XCTAssertFalse(config.assistant.rewrite.standingRulesEnabled)
-            let session = Session(config: config, bundle: bundle())
-            defer { session.close() }
-            session.show(5)
-            let mounted = try mounted(session)
-            let switches = switchProxies(in: mounted)
-            let target = try XCTUnwrap(switches.last, "reduceMotion=\(motion): the Standing rules switch was not drawn")
-            scrollIntoView(mounted, y: target.frame.midY)
-            let drawn = renderedIsOn(mounted, target)
-            let editor = textView(label: AssistantPage.standingRulesTitle, in: mounted.hosting)
-            print("STANDING-RULES-FRESH reduceMotion=\(motion) store=\(session.store.config.assistant.rewrite.standingRulesEnabled) drawn=\(drawn) editor=\(editor != nil) writes=\(mounted.writes.count)")
-            XCTAssertFalse(drawn, "reduceMotion=\(motion): a fresh configuration drew Standing rules on")
-            XCTAssertNil(editor, "reduceMotion=\(motion): a fresh configuration drew the Standing rules editor")
-            XCTAssertEqual(mounted.writes.count, 0, "reduceMotion=\(motion): mounting the AI rewrite page wrote the store")
-        }
-    }
-
     // MARK: - View readers
 
     private func dotSelects(in view: NSView) -> [DotSelectAccessibilityView] {
@@ -1153,24 +1083,6 @@ final class SettingsToggleClickTests: XCTestCase {
 
     private func select(label: String, in view: NSView) -> DotSelectAccessibilityView? {
         dotSelects(in: view).first { $0.accessibilityLabel() == label }
-    }
-
-    private func textViews(in view: NSView) -> [NSTextView] {
-        if let scrollView = view as? DotTextEditorScrollView,
-           let textView = scrollView.documentView as? NSTextView {
-            return [textView]
-        }
-        return view.subviews.flatMap(textViews(in:))
-    }
-
-    private func textView(label: String, in view: NSView) -> NSTextView? {
-        if let textView = view as? NSTextView, textView.accessibilityLabel() == label {
-            return textView
-        }
-        for sub in view.subviews {
-            if let found = textView(label: label, in: sub) { return found }
-        }
-        return nil
     }
 
     /// The page's hosting view rendered into its own bitmap.
