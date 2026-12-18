@@ -689,46 +689,59 @@ final class RewriteRunner {
         return true
     }
 
-    /// Writes the selected version at the current cursor or selection.
-    ///
-    /// A Paste click is an explicit act, so it targets whatever is focused at
-    /// that moment, not the insertion of the previous dictation. There are two
-    /// ways it delivers. When Accessibility can read the focused text field and
-    /// the field passes every guard (it belongs to the frontmost application,
-    /// is not Dot's own HUD, is not secure and offers a sane UTF-16 range), the
-    /// version is written into the field once and read back. A field that is
-    /// readable but fails a guard goes to the clipboard and never falls through
-    /// to a keystroke.
-    ///
-    /// When no readable field is exposed at all, as an Electron editor does,
-    /// the version is put on the clipboard and Command-V is sent to the
-    /// frontmost application, the way auto-paste delivers. The command is sent
-    /// only when Dot has the Accessibility permission, the frontmost
-    /// application is not Dot, and the focused element is neither secure nor
-    /// owned by another process.
-    ///
-    /// Every fallback puts the version on the clipboard and says so on the card,
-    /// and every fallback logs its reason. Nothing is retried, and no phase
-    /// says PASTED before a write is read back and confirmed.
-    ///
-    /// - Parameter text: the words the button was drawn against.
-    /// - Returns: whether the version was written and verified in the field.
+    /// What one Paste click did.
     enum RewriteDeliveryOutcome: Equatable, Sendable {
         /// The version was written into a readable field and read back.
         case pasted
         /// No readable field was exposed, and the version went out as a
         /// Command-V to the frontmost application.
         case pastedByCommand
+        /// The version went to the clipboard instead.
         case fallbackCopied
+        /// The click named no version the card is showing.
         case ignored
     }
 
+    /// Writes the selected version at the current cursor or selection.
+    ///
+    /// - Returns: `true` only when the version was written into a readable
+    ///   field and read back; a paste sent as Command-V returns `false`.
     @discardableResult
     func pasteSelected(_ requestedText: String) async -> Bool {
         await pasteSelectedOutcome(requestedText) == .pasted
     }
 
     /// Writes the version and take the button named, resolving the words here.
+    ///
+    /// A Paste click is an explicit act, so it targets whatever is focused at
+    /// that moment, not the insertion of the previous dictation. There are two
+    /// ways it delivers.
+    ///
+    /// When Accessibility can read the focused text field and the field passes
+    /// every guard (it belongs to the frontmost application, is not Dot's own
+    /// HUD, is not secure and offers a sane UTF-16 range), the version is
+    /// written into the field once and read back. Only then does the card show
+    /// the phase `.applied` with the application's name in the header. A field
+    /// that is readable but fails a guard goes to the clipboard and never falls
+    /// through to a keystroke.
+    ///
+    /// When no readable field is exposed at all, as an Electron editor does,
+    /// the version is put on the clipboard and Command-V is sent to the
+    /// frontmost application. Nothing can be read back from such an app, so
+    /// the card reports the paste the way plain Paste and auto-paste report a
+    /// posted keystroke: the phase `.applied`, the header PASTED INTO <app> or
+    /// REWRITTEN IN <app>, with no read-back behind it. The command is withheld
+    /// only when Dot has no Accessibility permission, the frontmost application
+    /// is Dot, or the focused element is readable and is secure or owned by
+    /// another process. An element that cannot be read at all, which is the
+    /// Electron case, does not withhold it, because auto-paste sends there too.
+    ///
+    /// Every fallback puts the version on the clipboard, says so on the card and
+    /// logs its reason. Nothing is retried. The field path never reports the
+    /// paste before the read-back confirms the words.
+    ///
+    /// - Returns: what the click did: a verified field write, a Command-V, a
+    ///   clipboard fallback, or nothing when the click named no version.
     @discardableResult
     func pasteSelectedOutcome(versionID: Int, take: Int) async -> RewriteDeliveryOutcome {
         await pasteSelectedOutcome(versionID: versionID, take: take, matching: nil)
@@ -746,6 +759,7 @@ final class RewriteRunner {
         )
     }
 
+    /// Writes the version and take the button named, matching the button's text.
     private func pasteSelectedOutcome(
         versionID: Int,
         take: Int,
@@ -964,12 +978,17 @@ final class RewriteRunner {
         copyToClipboard(text)
         guard await sendPasteCommand() else {
             // The words are already on the clipboard: only the card is left to
-            // tell the person the paste did not go out.
-            showClipboardFallback(
-                version: version,
-                note: RewriteCard.pasteFailedNote,
-                reason: "command_failed"
-            )
+            // tell the person the paste did not go out, and only while that
+            // card is still the one the click was made on.
+            if take == self.take, card?.selectedVersionID == version.id {
+                showClipboardFallback(
+                    version: version,
+                    note: RewriteCard.pasteFailedNote,
+                    reason: "command_failed"
+                )
+            } else {
+                logFallback(version: version, reason: "command_failed", cardChanged: true)
+            }
             return .fallbackCopied
         }
 
@@ -1533,10 +1552,23 @@ final class RewriteRunner {
     private func showClipboardFallback(version: RewriteVersion, note: String, reason: String) {
         card?.phase = .copied(versionID: version.id)
         card?.note = note
-        Log.shared.info("rewrite.paste.fallback", [
+        logFallback(version: version, reason: reason)
+    }
+
+    /// Logs a clipboard fallback. `cardChanged` marks a fallback that was not
+    /// shown on the card because the card had moved on to another take or
+    /// version. The words are never logged.
+    private func logFallback(
+        version: RewriteVersion,
+        reason: String,
+        cardChanged: Bool = false
+    ) {
+        var fields: [String: LogValue] = [
             "version": .int(version.id),
             "reason": .string(reason),
-        ])
+        ]
+        if cardChanged { fields["card_changed"] = .bool(true) }
+        Log.shared.info("rewrite.paste.fallback", fields)
     }
 
     private func cancelAttemptTasks() {

@@ -1010,8 +1010,87 @@ final class RewriteRunnerTests: XCTestCase {
         XCTAssertEqual(local.card?.canUndo, false)
     }
 
+    /// The second read of the field comes back empty: the focus went away
+    /// between the click and the write, and nothing is written or sent.
+    func testPasteAbortsWhenTheSecondReadFindsNoFocusedField() async {
+        XCTAssertTrue(begin())
+        runner.choose(.concise, configuration: configuration)
+        await expectTrue { self.generated() }
+        fields.focusedFieldScript = [true, false]
+
+        let outcome = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
+
+        XCTAssertEqual(outcome, .fallbackCopied)
+        XCTAssertEqual(fields.writes, [])
+        XCTAssertEqual(copied, [rewritten])
+        XCTAssertEqual(sender.callCount, 0, "a readable field fell through to the paste command")
+        XCTAssertEqual(runner.card?.note, RewriteCard.pasteFailedNote)
+    }
+
+    /// A field that refuses the selection is not written and never falls
+    /// through to the paste command.
+    func testPasteAbortsWhenTheFieldRefusesTheSelection() async {
+        XCTAssertTrue(begin())
+        runner.choose(.concise, configuration: configuration)
+        await expectTrue { self.generated() }
+        fields.failsSelect = true
+
+        let outcome = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
+
+        XCTAssertEqual(outcome, .fallbackCopied)
+        XCTAssertEqual(fields.writes, [])
+        XCTAssertEqual(copied, [rewritten])
+        XCTAssertEqual(sender.callCount, 0, "a readable field fell through to the paste command")
+        XCTAssertEqual(runner.card?.note, RewriteCard.pasteFailedNote)
+    }
+
+    /// A refused command after the card moved on leaves the new card alone and
+    /// says on the log line that the card had changed.
+    func testARefusedCommandAfterTheCardChangedLeavesTheNewCardAlone() async throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("dot-rewrite-paste-log-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let previousLogURL = Log.shared.url
+        let logURL = directory.appendingPathComponent(Log.fileName)
+        XCTAssertTrue(Log.shared.openFile(at: logURL), "the test log could not be opened")
+        defer {
+            Log.shared.flush()
+            if let previousLogURL { _ = Log.shared.openFile(at: previousLogURL) }
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        let local = await noFieldRunner()
+        let other = "A different take entirely, said later in the day."
+        sender.succeeds = false
+        sender.during = { [weak self] in
+            guard let self else { return }
+            XCTAssertTrue(self.begin(runner: local, text: other, anchor: false))
+        }
+
+        let outcome = await local.pasteSelectedOutcome(versionID: 1, take: local.currentTake)
+
+        XCTAssertEqual(outcome, .fallbackCopied)
+        XCTAssertEqual(sender.callCount, 1)
+        XCTAssertEqual(local.card?.original, other)
+        XCTAssertEqual(local.card?.phase, .offered)
+        XCTAssertNil(local.card?.note, "the new take's card reported the old paste")
+        XCTAssertNil(local.card?.deliveryDestination)
+        XCTAssertEqual(local.card?.versions.count, 1)
+
+        Log.shared.flush()
+        let text = try String(contentsOf: logURL, encoding: .utf8)
+        let line = try XCTUnwrap(
+            text.split(separator: "\n").map(String.init)
+                .first { $0.contains("\"event\":\"rewrite.paste.fallback\"") },
+            "no rewrite.paste.fallback line was written"
+        )
+        XCTAssertTrue(line.contains("\"reason\":\"command_failed\""), line)
+        XCTAssertTrue(line.contains("\"card_changed\":true"), line)
+    }
+
     /// Every paste that does not write through Accessibility says why in the
-    /// log, and the command path says the version went out by Command-V.
+    /// log, the command path says the version went out by Command-V, and no
+    /// line carries the words.
     func testEveryPasteFallbackAndTheCommandPasteLogTheirReason() async throws {
         let directory = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("dot-rewrite-paste-log-\(UUID().uuidString)", isDirectory: true)
@@ -1025,24 +1104,50 @@ final class RewriteRunnerTests: XCTestCase {
             try? FileManager.default.removeItem(at: directory)
         }
 
+        /// Starts a fresh take with the fakes back in their neutral state.
         func startTake(_ local: RewriteRunner) async {
+            fields.hasFocusedField = true
+            fields.focusedFieldScript = []
+            fields.fieldSelectionScript = []
+            fields.secure = false
+            fields.failsSelect = false
+            fields.failsSetText = false
+            fields.readBackScript = []
+            fields.elementOwner = nil
+            fields.selection = NSRange(location: 0, length: 0)
             XCTAssertTrue(begin(runner: local))
             local.choose(.concise, configuration: configuration)
             await expectTrue { self.generated(local) }
         }
 
-        let noAccess = makeRunner(frontmost: { 77 }, accessibilityGranted: { false })
-        await startTake(noAccess)
-        fields.hasFocusedField = false
-        let refused = await noAccess.pasteSelectedOutcome(versionID: 1, take: noAccess.currentTake)
-        XCTAssertEqual(refused, .fallbackCopied, "the missing permission did not fall back")
-        fields.hasFocusedField = true
-
+        // The readable field path: one scenario for every guard.
         await startTake(runner)
         fields.secure = true
         let secure = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
         XCTAssertEqual(secure, .fallbackCopied, "the secure field did not fall back")
-        fields.secure = false
+
+        let dot = makeRunner(ownProcessIdentifier: 42)
+        await startTake(dot)
+        let inDot = await dot.pasteSelectedOutcome(versionID: 1, take: dot.currentTake)
+        XCTAssertEqual(inDot, .fallbackCopied, "the field of Dot's own process did not fall back")
+
+        let elsewhere = makeRunner(frontmost: { 99 })
+        await startTake(elsewhere)
+        let notFrontmost = await elsewhere.pasteSelectedOutcome(
+            versionID: 1,
+            take: elsewhere.currentTake
+        )
+        XCTAssertEqual(notFrontmost, .fallbackCopied, "the field of another app did not fall back")
+
+        await startTake(runner)
+        fields.selection = NSRange(location: Int.max, length: 1)
+        let overflow = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
+        XCTAssertEqual(overflow, .fallbackCopied, "the overflowing selection did not fall back")
+
+        await startTake(runner)
+        fields.focusedFieldScript = [true, false]
+        let gone = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
+        XCTAssertEqual(gone, .fallbackCopied, "the lost focus did not fall back")
 
         await startTake(runner)
         fields.fieldSelectionScript = [
@@ -1053,11 +1158,63 @@ final class RewriteRunnerTests: XCTestCase {
         XCTAssertEqual(moved, .fallbackCopied, "the moved selection did not fall back")
 
         await startTake(runner)
+        fields.failsSelect = true
+        let unselectable = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
+        XCTAssertEqual(unselectable, .fallbackCopied, "the refused selection did not fall back")
+
+        await startTake(runner)
+        fields.failsSetText = true
+        let unwritable = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
+        XCTAssertEqual(unwritable, .fallbackCopied, "the failed write did not fall back")
+
+        await startTake(runner)
         fields.readBackScript = ["garbage"]
         let unread = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
         XCTAssertEqual(unread, .fallbackCopied, "the mismatched read-back did not fall back")
 
+        // The command path: one scenario for every refusal.
+        let noAccess = makeRunner(frontmost: { 77 }, accessibilityGranted: { false })
+        await startTake(noAccess)
+        fields.hasFocusedField = false
+        let refused = await noAccess.pasteSelectedOutcome(versionID: 1, take: noAccess.currentTake)
+        XCTAssertEqual(refused, .fallbackCopied, "the missing permission did not fall back")
+
+        let noFront = makeRunner(frontmost: { nil })
+        await startTake(noFront)
+        fields.hasFocusedField = false
+        let orphaned = await noFront.pasteSelectedOutcome(versionID: 1, take: noFront.currentTake)
+        XCTAssertEqual(orphaned, .fallbackCopied, "the missing frontmost app did not fall back")
+
+        let dotFront = makeRunner(frontmost: { 1_000_000 })
+        await startTake(dotFront)
+        fields.hasFocusedField = false
+        let atDot = await dotFront.pasteSelectedOutcome(versionID: 1, take: dotFront.currentTake)
+        XCTAssertEqual(atDot, .fallbackCopied, "Dot being frontmost did not fall back")
+
         let command = makeRunner(frontmost: { 77 }, applicationName: { _ in "Code" })
+        await startTake(command)
+        fields.hasFocusedField = false
+        fields.elementOwner = FocusedElementOwner(processIdentifier: 77, isSecure: true)
+        let secureFocus = await command.pasteSelectedOutcome(versionID: 1, take: command.currentTake)
+        XCTAssertEqual(secureFocus, .fallbackCopied, "the secure focused element did not fall back")
+
+        await startTake(command)
+        fields.hasFocusedField = false
+        fields.elementOwner = FocusedElementOwner(processIdentifier: 78, isSecure: false)
+        let otherFocus = await command.pasteSelectedOutcome(versionID: 1, take: command.currentTake)
+        XCTAssertEqual(otherFocus, .fallbackCopied, "the focus in another app did not fall back")
+
+        await startTake(command)
+        fields.hasFocusedField = false
+        sender.succeeds = false
+        let commandRefused = await command.pasteSelectedOutcome(
+            versionID: 1,
+            take: command.currentTake
+        )
+        XCTAssertEqual(commandRefused, .fallbackCopied, "the refused command did not fall back")
+        sender.succeeds = true
+
+        // The command itself, which logs its own event.
         await startTake(command)
         fields.hasFocusedField = false
         let sent = await command.pasteSelectedOutcome(versionID: 1, take: command.currentTake)
@@ -1076,10 +1233,36 @@ final class RewriteRunnerTests: XCTestCase {
         }
         XCTAssertEqual(
             reasons("rewrite.paste.fallback").sorted(),
-            ["accessibility_missing", "field_secure", "readback_mismatch", "selection_moved"],
+            [
+                "accessibility_missing",
+                "command_failed",
+                "dot_frontmost",
+                "field_in_dot",
+                "field_not_frontmost",
+                "field_secure",
+                "focus_changed",
+                "focus_in_other_app",
+                "focused_secure",
+                "no_frontmost_app",
+                "readback_mismatch",
+                "select_failed",
+                "selection_invalid",
+                "selection_moved",
+                "write_failed",
+            ],
             "a fallback reason was missing or logged twice"
         )
         XCTAssertEqual(reasons("rewrite.version.pastedByCommand"), ["no_readable_field"])
+        for line in lines {
+            XCTAssertFalse(
+                line.contains(rewritten),
+                "a log line carried the version's words: \(line)"
+            )
+            XCTAssertFalse(
+                line.contains(original),
+                "a log line carried the transcript's words: \(line)"
+            )
+        }
     }
 
     // MARK: - Failure and staleness

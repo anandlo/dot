@@ -246,6 +246,10 @@ final class FakeTextFieldAccess: TextFieldAccess {
     var secure = false
     var bundleIdentifier = "com.apple.mail"
     var hasFocusedField = true
+    /// Whether each of the next `focusedField()` calls reports a field, in
+    /// order. An empty queue falls through to ``hasFocusedField``, so a test can
+    /// make the second read of one paste come back empty.
+    var focusedFieldScript: [Bool] = []
     /// When set, each `focusedField()` call takes the next selection, so a test
     /// can move the caret between the click and the write.
     var fieldSelectionScript: [NSRange] = []
@@ -274,7 +278,11 @@ final class FakeTextFieldAccess: TextFieldAccess {
 
     func focusedField() -> FocusedTextField? {
         calls.append("focusedField")
-        guard hasFocusedField else { return nil }
+        if focusedFieldScript.isEmpty {
+            guard hasFocusedField else { return nil }
+        } else {
+            guard focusedFieldScript.removeFirst() else { return nil }
+        }
         if !fieldSelectionScript.isEmpty {
             selection = fieldSelectionScript.removeFirst()
         }

@@ -343,9 +343,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The Command-V the card's Paste sends to the frontmost application.
     ///
     /// A test host shares the Mac with the person using it, so under XCTest
-    /// the command refuses instead of posting a real keystroke.
-    static func cardPasteCommand() async -> Bool {
-        SingleInstance.runsUnderXCTest() ? false : await Paste.pasteCommandAsync()
+    /// the command refuses instead of posting a real keystroke. Both answers
+    /// are injectable so a test can prove the refusal without reaching the
+    /// real key event.
+    static func cardPasteCommand(
+        underXCTest: () -> Bool = { SingleInstance.runsUnderXCTest() },
+        paste: @MainActor () async -> Bool = { await Paste.pasteCommandAsync() }
+    ) async -> Bool {
+        underXCTest() ? false : await paste()
     }
 
     /// The insertion the last paste made, kept for the rewrite that follows it.
@@ -860,6 +865,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     versionID: versionID,
                     take: take
                 )
+                guard !self.isTerminating else { return }
                 switch outcome {
                 case .pasted, .pastedByCommand:
                     self.hud.showActionFeedback(for: .paste, outcome: .pasted)
