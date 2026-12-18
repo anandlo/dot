@@ -5,10 +5,12 @@ import Foundation
 
 /// The one place in Dot that reads and writes another application's text field.
 ///
-/// Every call here can fail, and each failure means the rewrite goes to the
-/// clipboard instead: there is no retry, no fallback into a second AX
-/// attribute, and no synthetic keystroke. Writing into somebody else's editor
-/// is only ever done through the range the paste itself created.
+/// Every call here can fail, and each failure of the field path falls back to
+/// the clipboard: there is no retry and no fallback into a second AX
+/// attribute. When there is no readable focused element at all, a nil
+/// `focusedField()`, the paste takes the rewrite runner's Command-V path
+/// instead. Writing into somebody else's editor is only ever done through the
+/// range the paste itself created. This type never posts a key event.
 @MainActor
 final class AccessibilityTextFieldAccess: TextFieldAccess {
     /// The subrole macOS gives a password field.
@@ -24,6 +26,21 @@ final class AccessibilityTextFieldAccess: TextFieldAccess {
 
     func focusedField() -> FocusedTextField? {
         Self.readFocusedField()
+    }
+
+    func focusedElementOwner() -> FocusedElementOwner? {
+        Self.readFocusedElementOwner()
+    }
+
+    nonisolated static func readFocusedElementOwner() -> FocusedElementOwner? {
+        guard let element = focusedElement() else { return nil }
+        AXUIElementSetMessagingTimeout(element, messagingTimeoutSeconds)
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(element, &pid) == .success else { return nil }
+        return FocusedElementOwner(
+            processIdentifier: pid,
+            isSecure: subrole(of: element) == secureSubrole
+        )
     }
 
     nonisolated static func readFocusedField() -> FocusedTextField? {

@@ -28,6 +28,7 @@ final class RewriteRunnerEditTests: XCTestCase {
             factory: factory,
             textFields: fields,
             copy: { [weak self] text in self?.copied.append(text) },
+            sendPasteCommand: { false },
             frontmost: { 42 },
             now: Date.init,
             timing: RewriteRunner.Timing(total: 2, firstToken: 1, failureNote: 0.2),
@@ -74,7 +75,7 @@ final class RewriteRunnerEditTests: XCTestCase {
         runner.endVersionEdit()
     }
 
-    func testCopyAndPasteDeliverTheEditedWords() {
+    func testCopyAndPasteDeliverTheEditedWords() async {
         let runner = makeRunner()
         seed(runner)
         runner.beginVersionEdit(versionID: 1)
@@ -83,7 +84,8 @@ final class RewriteRunnerEditTests: XCTestCase {
         XCTAssertTrue(runner.copySelected(edited))
         XCTAssertEqual(copied, [edited])
         XCTAssertEqual(runner.card?.selectedVersion.text, edited)
-        XCTAssertTrue(runner.pasteSelected(edited))
+        let pasted = await runner.pasteSelected(edited)
+        XCTAssertTrue(pasted)
         XCTAssertEqual(fields.writes, [edited])
     }
 
@@ -102,7 +104,7 @@ final class RewriteRunnerEditTests: XCTestCase {
         XCTAssertFalse(prompt.contains(edited), "the edited words reached the model")
     }
 
-    func testABlankEditRevertsAndDeliveryUsesTheLastNonBlankWords() {
+    func testABlankEditRevertsAndDeliveryUsesTheLastNonBlankWords() async {
         let runner = makeRunner()
         seed(runner)
         runner.beginVersionEdit(versionID: 1)
@@ -116,7 +118,8 @@ final class RewriteRunnerEditTests: XCTestCase {
 
         runner.beginVersionEdit(versionID: 1)
         XCTAssertTrue(runner.editVersion(" \n "))
-        XCTAssertTrue(runner.pasteSelected(" \n "))
+        let pasted = await runner.pasteSelected(" \n ")
+        XCTAssertTrue(pasted)
         XCTAssertEqual(fields.writes, [edited])
         XCTAssertEqual(runner.card?.selectedVersion.text, edited)
     }
