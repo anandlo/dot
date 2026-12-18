@@ -5,12 +5,15 @@ import Foundation
 
 /// The one place in Dot that reads and writes another application's text field.
 ///
-/// Every call here can fail, and each failure of the field path falls back to
+/// The card's Paste never writes through a field: it always sends Command-V to
+/// the frontmost application, and this type only reports the focused element's
+/// owner, and whether that element is secure, for the command's refusals. The
+/// reads and writes here serve the anchored path instead, capturing where a
+/// transcript was inserted and replacing those words when the rewrite is
+/// undone. Every call can fail, and each failure of that path falls back to
 /// the clipboard: there is no retry and no fallback into a second AX
-/// attribute. When there is no readable focused element at all, a nil
-/// `focusedField()`, the paste takes the rewrite runner's Command-V path
-/// instead. Writing into somebody else's editor is only ever done through the
-/// range the paste itself created. This type never posts a key event.
+/// attribute. Writing into somebody else's editor is only ever done through
+/// the range the paste itself created. This type never posts a key event.
 @MainActor
 final class AccessibilityTextFieldAccess: TextFieldAccess {
     /// The subrole macOS gives a password field.

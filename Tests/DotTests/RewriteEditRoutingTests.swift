@@ -398,9 +398,9 @@ final class RewriteEditRoutingTests: XCTestCase {
         XCTAssertEqual(spy.calls, 2)
     }
 
-    /// A hosted delegate whose runner sees no readable field puts the version
-    /// on the clipboard instead of posting a keystroke.
-    func testACardPasteThroughTheDelegateFallsBackWhenNoFieldIsReadable() async {
+    /// The delegate's card Paste command refuses under XCTest, so the version
+    /// goes on the clipboard and no keystroke is posted.
+    func testACardPasteThroughTheDelegateFallsBackWhenTheCommandIsRefused() async {
         let hud = HUD(offscreen: true)
         let fields = FakeTextFieldAccess(document: original)
         fields.hasFocusedField = false
@@ -429,7 +429,11 @@ final class RewriteEditRoutingTests: XCTestCase {
 
         let outcome = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
 
-        XCTAssertEqual(outcome, .fallbackCopied, "a hosted delegate pasted without a readable field")
+        XCTAssertEqual(
+            outcome,
+            .fallbackCopied,
+            "a paste whose command XCTest refuses did not fall back to the clipboard"
+        )
         XCTAssertEqual(copied, [concise])
         XCTAssertEqual(runner.card?.note, RewriteCard.pasteFailedNote)
     }

@@ -500,9 +500,8 @@ final class RewriteRunnerTests: XCTestCase {
         XCTAssertTrue(begin())
         runner.choose(.concise, configuration: configuration)
         await expectTrue { self.generated() }
-        fields.selection = NSRange(location: 0, length: 0)
-        // The write reports success and the read-back returns other text.
-        fields.readBackScript = ["garbage"]
+        // The frontmost app exposes a readable focused field, as VS Code did.
+        XCTAssertNotNil(fields.focusedField(), "the readable focused field is the scenario")
 
         let outcome = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
 
@@ -1058,12 +1057,7 @@ final class RewriteRunnerTests: XCTestCase {
         /// Starts a fresh take with the fakes back in their neutral state.
         func startTake(_ local: RewriteRunner) async {
             fields.hasFocusedField = true
-            fields.focusedFieldScript = []
-            fields.fieldSelectionScript = []
             fields.secure = false
-            fields.failsSelect = false
-            fields.failsSetText = false
-            fields.readBackScript = []
             fields.elementOwner = nil
             fields.selection = NSRange(location: 0, length: 0)
             XCTAssertTrue(begin(runner: local))

@@ -89,9 +89,11 @@ final class RewriteRunnerEditTests: XCTestCase {
         XCTAssertTrue(runner.copySelected(edited))
         XCTAssertEqual(copied, [edited])
         XCTAssertEqual(runner.card?.selectedVersion.text, edited)
+        let copiedBeforePaste = copied.count
         let pasted = await runner.pasteSelected(edited)
         XCTAssertTrue(pasted)
         XCTAssertEqual(pasteCommands, 1, "the paste command was not sent exactly once")
+        XCTAssertEqual(copied.count, copiedBeforePaste + 1, "the paste did not copy the edited words")
         XCTAssertEqual(copied.last, edited, "the clipboard did not hold the edited words")
         XCTAssertEqual(fields.writes, [], "the paste wrote through Accessibility")
         XCTAssertEqual(fields.selectCount, 0, "the card paste selected a range in the field")
@@ -127,9 +129,15 @@ final class RewriteRunnerEditTests: XCTestCase {
 
         runner.beginVersionEdit(versionID: 1)
         XCTAssertTrue(runner.editVersion(" \n "))
+        let copiedBeforePaste = copied.count
         let pasted = await runner.pasteSelected(" \n ")
         XCTAssertTrue(pasted)
         XCTAssertEqual(pasteCommands, 1, "the paste command was not sent exactly once")
+        XCTAssertEqual(
+            copied.count,
+            copiedBeforePaste + 1,
+            "the paste did not copy the last non-blank words"
+        )
         XCTAssertEqual(copied.last, edited, "the clipboard did not hold the last non-blank words")
         XCTAssertEqual(fields.writes, [], "the paste wrote through Accessibility")
         XCTAssertEqual(fields.selectCount, 0, "the card paste selected a range in the field")
