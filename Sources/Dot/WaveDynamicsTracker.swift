@@ -25,10 +25,10 @@ import Foundation
 /// The level a mark's share is read from goes through two steps before the
 /// map. The contrast lifts a level that stands above the slow follower and
 /// never lowers one below it, so a dip keeps its own level. The fall limit then
-/// holds a fall to ``WaveDynamicsMap/fallLimitDBPerBin`` decibels per 50 ms
-/// bin, scaled by the time since the last paired bin, and lets a rise through
-/// unchanged. Both steps live here, before the map: the row draws the share it
-/// is given and knows nothing of either.
+/// holds a fall to the take's own limit, ``fallLimitDBPerBin``, in decibels
+/// per 50 ms bin, scaled by the time since the last paired bin, and lets a
+/// rise through unchanged. Both steps live here, before the map: the row
+/// draws the share it is given and knows nothing of either.
 ///
 /// Mapping decisions:
 ///
@@ -56,6 +56,15 @@ struct WaveDynamicsTracker: Sendable {
     private(set) var mapBottomDBFS: Double = LevelScale.fixedWindow.bottomDBFS
     /// The span `S` of the map the take is drawn on, in decibels.
     private(set) var mapSpanDB: Double = WaveDynamicsMap.spanDB
+    /// How fast the drawn level may fall on the take's map, in decibels per
+    /// 50 ms bin: the take's own limit, read once with the map in ``begin``
+    /// and frozen for the take. Before a take begins it is the limit of the
+    /// fixed span with no learned speech level.
+    private(set) var fallLimitDBPerBin: Double = WaveDynamicsMap.fallLimitDBPerBin(
+        learnedSpeechDBFS: nil,
+        windowBottomDBFS: LevelScale.fixedWindow.bottomDBFS,
+        spanDB: WaveDynamicsMap.spanDB
+    )
 
     /// Each mark's share, written on its three ticks; `NaN` while pending.
     private var shareRing = [Double](repeating: .nan, count: WaveDynamicsTracker.historyLength)
@@ -93,8 +102,9 @@ struct WaveDynamicsTracker: Sendable {
 
     /// Starts a take on the meter's window and the input's learned speech level.
     ///
-    /// The map is read once, here, and kept for the whole take: a calibration
-    /// change mid-take moves the meter's window but never this map.
+    /// The map is read once, here, and kept for the whole take, and the take's
+    /// fall limit with it: a calibration change mid-take moves the meter's
+    /// window but never this map or its limit.
     ///
     /// - Parameters:
     ///   - windowBottomDBFS: the bottom of the meter's window, in dBFS.
@@ -105,6 +115,11 @@ struct WaveDynamicsTracker: Sendable {
         mapSpanDB = WaveDynamicsMap.spanDB(
             learnedSpeechDBFS: learnedSpeechDBFS,
             windowBottomDBFS: windowBottomDBFS
+        )
+        fallLimitDBPerBin = WaveDynamicsMap.fallLimitDBPerBin(
+            learnedSpeechDBFS: learnedSpeechDBFS,
+            windowBottomDBFS: windowBottomDBFS,
+            spanDB: mapSpanDB
         )
         for index in shareRing.indices {
             shareRing[index] = .nan
@@ -311,7 +326,7 @@ struct WaveDynamicsTracker: Sendable {
             displayedDBFS = contrasted
             return contrasted
         }
-        let allowance = WaveDynamicsMap.fallLimitDBPerBin
+        let allowance = fallLimitDBPerBin
             * max(0, dt) / WaveDynamicsMap.fallLimitBinSeconds
         let displayed = max(contrasted, previous - allowance)
         displayedDBFS = displayed
