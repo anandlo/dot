@@ -347,6 +347,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static func cardPasteCommand() async -> Bool {
         SingleInstance.runsUnderXCTest() ? false : await Paste.pasteCommandAsync()
     }
+
     /// The insertion the last paste made, kept for the rewrite that follows it.
     private var rewriteAnchor: InsertionAnchor?
     /// Whether Accessibility permission has already been prompted during this session.
