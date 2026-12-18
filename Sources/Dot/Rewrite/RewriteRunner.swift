@@ -963,8 +963,9 @@ final class RewriteRunner {
         // because that is how the cursor receives them.
         copyToClipboard(text)
         guard await sendPasteCommand() else {
-            fallBackToClipboard(
-                text,
+            // The words are already on the clipboard: only the card is left to
+            // tell the person the paste did not go out.
+            showClipboardFallback(
                 version: version,
                 note: RewriteCard.pasteFailedNote,
                 reason: "command_failed"
@@ -1524,6 +1525,12 @@ final class RewriteRunner {
         reason: String
     ) {
         copyToClipboard(text)
+        showClipboardFallback(version: version, note: note, reason: reason)
+    }
+
+    /// Marks the card as fallen back and logs why, for a version that is
+    /// already on the clipboard.
+    private func showClipboardFallback(version: RewriteVersion, note: String, reason: String) {
         card?.phase = .copied(versionID: version.id)
         card?.note = note
         Log.shared.info("rewrite.paste.fallback", [
