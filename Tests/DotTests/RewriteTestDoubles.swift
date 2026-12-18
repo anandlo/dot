@@ -281,6 +281,14 @@ final class FakeTextFieldAccess: TextFieldAccess {
         return field
     }
 
+    /// What the system reports as the owner of the focused element.
+    var elementOwner: FocusedElementOwner?
+
+    func focusedElementOwner() -> FocusedElementOwner? {
+        calls.append("focusedElementOwner")
+        return elementOwner
+    }
+
     func isFocused(_ field: FocusedTextField) -> Bool {
         calls.append("isFocused")
         return focused
@@ -315,6 +323,31 @@ final class FakeTextFieldAccess: TextFieldAccess {
         writes.append(text)
         selection = NSRange(location: selection.location, length: (text as NSString).length)
         return true
+    }
+}
+
+/// The Command-V a card Paste sends, recorded with what the clipboard held.
+///
+/// A test never posts a real keystroke: the runner's command is this object,
+/// and the test reads its count and the clipboard it saw at the call.
+@MainActor
+final class FakePasteSender {
+    /// What the next command answers.
+    var succeeds = true
+    /// Runs inside the call before it returns, so a test can change the card
+    /// while the command is on its way.
+    var during: (@MainActor () -> Void)?
+    /// The clipboard the sender reads at the moment of the call.
+    var clipboard: @MainActor () -> String? = { nil }
+    /// What the clipboard held at each call, oldest first.
+    private(set) var clipboardAtCall: [String?] = []
+
+    var callCount: Int { clipboardAtCall.count }
+
+    func send() async -> Bool {
+        clipboardAtCall.append(clipboard())
+        during?()
+        return succeeds
     }
 }
 

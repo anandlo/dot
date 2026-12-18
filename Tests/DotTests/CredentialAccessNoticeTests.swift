@@ -752,6 +752,7 @@ final class CredentialAccessNoticeTests: XCTestCase {
             factory: factory,
             textFields: FakeTextFieldAccess(document: ""),
             copy: { _ in },
+            sendPasteCommand: { false },
             frontmost: { 42 },
             timing: RewriteRunner.Timing(total: 2, firstToken: 1, failureNote: 0.2)
         )

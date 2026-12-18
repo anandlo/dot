@@ -28,6 +28,7 @@ final class RewriteRunnerEditTests: XCTestCase {
             factory: factory,
             textFields: fields,
             copy: { [weak self] text in self?.copied.append(text) },
+            sendPasteCommand: { false },
             frontmost: { 42 },
             now: Date.init,
             timing: RewriteRunner.Timing(total: 2, firstToken: 1, failureNote: 0.2),
@@ -83,7 +84,7 @@ final class RewriteRunnerEditTests: XCTestCase {
         XCTAssertTrue(runner.copySelected(edited))
         XCTAssertEqual(copied, [edited])
         XCTAssertEqual(runner.card?.selectedVersion.text, edited)
-        XCTAssertTrue(runner.pasteSelected(edited))
+        XCTAssertTrue(await runner.pasteSelected(edited))
         XCTAssertEqual(fields.writes, [edited])
     }
 
@@ -116,7 +117,7 @@ final class RewriteRunnerEditTests: XCTestCase {
 
         runner.beginVersionEdit(versionID: 1)
         XCTAssertTrue(runner.editVersion(" \n "))
-        XCTAssertTrue(runner.pasteSelected(" \n "))
+        XCTAssertTrue(await runner.pasteSelected(" \n "))
         XCTAssertEqual(fields.writes, [edited])
         XCTAssertEqual(runner.card?.selectedVersion.text, edited)
     }

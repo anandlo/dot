@@ -26,6 +26,21 @@ final class AccessibilityTextFieldAccess: TextFieldAccess {
         Self.readFocusedField()
     }
 
+    func focusedElementOwner() -> FocusedElementOwner? {
+        Self.readFocusedElementOwner()
+    }
+
+    nonisolated static func readFocusedElementOwner() -> FocusedElementOwner? {
+        guard let element = focusedElement() else { return nil }
+        AXUIElementSetMessagingTimeout(element, messagingTimeoutSeconds)
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(element, &pid) == .success else { return nil }
+        return FocusedElementOwner(
+            processIdentifier: pid,
+            isSecure: subrole(of: element) == secureSubrole
+        )
+    }
+
     nonisolated static func readFocusedField() -> FocusedTextField? {
         guard let element = focusedElement() else { return nil }
         AXUIElementSetMessagingTimeout(element, messagingTimeoutSeconds)

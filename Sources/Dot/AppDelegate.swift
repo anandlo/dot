@@ -34,13 +34,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         endpoints: CredentialEndpointEnvironment = .live,
         readsStoredConfiguration: Bool = true,
         configuration: DotConfig? = nil,
-        configurationLoader: ((CredentialProbe) -> Void)? = nil
+        configurationLoader: ((CredentialProbe) -> Void)? = nil,
+        textFields: any TextFieldAccess = AccessibilityTextFieldAccess.shared,
+        copyToClipboard: @escaping (String) -> Void = Paste.copy
     ) {
         self.hud = hud
         self.recorder = recorder
         self.historyURL = historyURL
         self.access = access
         self.endpoints = endpoints
+        self.textFields = textFields
+        self.copyToClipboard = copyToClipboard
         self.configStore = configuration.map(ConfigStore.init(config:)) ?? ConfigStore()
         self.injectedConfigurationLoader = configurationLoader
         self.credentials = access.credentials
@@ -150,6 +154,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var microphoneAccess = MicrophoneAccess.system
     private(set) var hud: HUD
     private let recorder: Recorder
+    /// The Accessibility reader the rewrite runner writes through.
+    private let textFields: any TextFieldAccess
+    /// Where the card's Copy and its paste fallback put the words.
+    private let copyToClipboard: (String) -> Void
     private let keyWatcher = KeyWatcher()
     private let cancelWatcher = KeyWatcher()
     /// The API keys this session has resolved.
@@ -327,9 +335,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             endpointControl: endpoints.control,
             bundle: endpoints.bundle
         ),
-        textFields: AccessibilityTextFieldAccess.shared,
-        copy: { text in Paste.copy(text) }
+        textFields: textFields,
+        copy: copyToClipboard,
+        sendPasteCommand: { await AppDelegate.cardPasteCommand() }
     )
+
+    /// The Command-V the card's Paste sends to the frontmost application.
+    ///
+    /// A test host shares the Mac with the person using it, so under XCTest
+    /// the command refuses instead of posting a real keystroke.
+    static func cardPasteCommand() async -> Bool {
+        SingleInstance.runsUnderXCTest() ? false : await Paste.pasteCommandAsync()
+    }
     /// The insertion the last paste made, kept for the rewrite that follows it.
     private var rewriteAnchor: InsertionAnchor?
     /// Whether Accessibility permission has already been prompted during this session.
@@ -836,13 +853,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         actions.pasteVersion = { [weak self] versionID, take, _ in
             guard let self else { return }
             self.hud.endInlineEditing()
-            switch self.rewrite.pasteSelectedOutcome(versionID: versionID, take: take) {
-            case .pasted:
-                self.hud.showActionFeedback(for: .paste, outcome: .pasted)
-            case .fallbackCopied:
-                self.hud.showActionFeedback(for: .paste, outcome: .fallbackCopied)
-            case .ignored:
-                break
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let outcome = await self.rewrite.pasteSelectedOutcome(
+                    versionID: versionID,
+                    take: take
+                )
+                switch outcome {
+                case .pasted, .pastedByCommand:
+                    self.hud.showActionFeedback(for: .paste, outcome: .pasted)
+                case .fallbackCopied:
+                    self.hud.showActionFeedback(for: .paste, outcome: .fallbackCopied)
+                case .ignored:
+                    break
+                }
             }
         }
         actions.selectOriginal = { [weak self] in

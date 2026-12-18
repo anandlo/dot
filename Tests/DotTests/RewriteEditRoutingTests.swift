@@ -37,6 +37,7 @@ final class RewriteEditRoutingTests: XCTestCase {
             factory: factory,
             textFields: fields,
             copy: copy,
+            sendPasteCommand: { false },
             frontmost: { 42 },
             versionEditFlushDelay: delay
         )
@@ -349,6 +350,51 @@ final class RewriteEditRoutingTests: XCTestCase {
         XCTAssertNotNil(runner.card, "a press that never recorded cleared the rewrite card")
         XCTAssertEqual(runner.currentTake, take, "a press that never recorded started a new take")
         XCTAssertEqual(runner.card?.selectedVersion.text, "typed after press")
+    }
+
+    /// The Command-V a card Paste sends refuses under XCTest, so a hosted
+    /// delegate can never post a real keystroke to the machine running the
+    /// tests.
+    func testTheCardPasteCommandRefusesUnderXCTest() async {
+        let posted = await AppDelegate.cardPasteCommand()
+
+        XCTAssertFalse(posted, "the card's paste command posted a real Command-V under XCTest")
+    }
+
+    /// A hosted delegate whose runner sees no readable field puts the version
+    /// on the clipboard instead of posting a keystroke.
+    func testACardPasteThroughTheDelegateFallsBackWhenNoFieldIsReadable() async {
+        let hud = HUD(offscreen: true)
+        let fields = FakeTextFieldAccess(document: original)
+        fields.hasFocusedField = false
+        var copied: [String] = []
+        let delegate = AppDelegate(
+            hud: hud,
+            recorder: Recorder(),
+            historyURL: historyDirectory.appendingPathComponent("history.json"),
+            textFields: fields,
+            copyToClipboard: { copied.append($0) }
+        )
+        delegate.installHUDActions()
+        hud.showTranscript(text: original, delivery: .pasted, elapsed: "0:05")
+        let saved = RewriteSnapshot(
+            versions: [
+                RewriteVersion(id: 1, origin: .style("concise"), title: "Concise", text: concise)
+            ],
+            selectedVersionID: 1
+        )
+        XCTAssertTrue(delegate.rewriteRunner.restore(
+            original: original,
+            saved: saved,
+            configuration: .default
+        ))
+        let runner = delegate.rewriteRunner
+
+        let outcome = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
+
+        XCTAssertEqual(outcome, .fallbackCopied, "a hosted delegate pasted without a readable field")
+        XCTAssertEqual(copied, [concise])
+        XCTAssertEqual(runner.card?.note, RewriteCard.pasteFailedNote)
     }
 
 }
