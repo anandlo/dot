@@ -568,7 +568,7 @@ struct SettingsView: View {
 
     /// The General page's sections, top to bottom.
     enum GeneralSection: CaseIterable {
-        case recording, output, microphone, formatting
+        case recording, output, microphone, formatting, words
 
         var title: String {
             switch self {
@@ -576,6 +576,7 @@ struct SettingsView: View {
             case .output: "Output"
             case .microphone: "Microphone"
             case .formatting: "Formatting"
+            case .words: "Words"
             }
         }
     }
@@ -595,6 +596,7 @@ struct SettingsView: View {
         case .output: outputSection
         case .microphone: microphoneSection
         case .formatting: formattingSection
+        case .words: wordsSection
         }
     }
 
@@ -725,6 +727,70 @@ struct SettingsView: View {
                 addAppRow
             }
         }
+    }
+
+    private var wordsSection: some View {
+        SettingsSection(GeneralSection.words.title) {
+            SettingsRow(
+                "Fix words Dot mishears",
+                subtitle: SettingsExplanation.wordsSubtitle,
+                help: SettingsExplanation.wordsHelp
+            )
+            SettingsDivider()
+            if !config.wordReplacements.isEmpty {
+                wordsColumnHeaders
+                SettingsDivider()
+                ForEach(Array(config.wordReplacements.enumerated()), id: \.element.id) { index, replacement in
+                    let id = replacement.id
+                    HStack(spacing: 10) {
+                        TextField("Write", text: wordBinding(id, \.write))
+                            .modifier(DotFieldStyle(focused: focusedField == .wordWrite(id)))
+                            .focused($focusedField, equals: .wordWrite(id))
+                            .frame(width: 150)
+                            .accessibilityLabel("Write, correction \(index + 1)")
+                        TextField("When Dot hears, comma separated", text: wordBinding(id, \.heard))
+                            .modifier(DotFieldStyle(focused: focusedField == .wordHeard(id)))
+                            .focused($focusedField, equals: .wordHeard(id))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityLabel("When Dot hears, correction \(index + 1)")
+                        AppRemoveButton("Remove correction \(index + 1)") {
+                            removeWord(id)
+                        }
+                    }
+                    .padding(.vertical, 9)
+                    .frame(minHeight: 40)
+                    SettingsDivider()
+                }
+            }
+            HStack(spacing: 0) {
+                Button("Add word") {
+                    addWord()
+                }
+                .buttonStyle(DotSecondaryButtonStyle())
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 9)
+            .frame(minHeight: 40)
+        }
+    }
+
+    /// The labels over the two correction columns, in the secondary caption
+    /// face the rows use for their facts and aligned to the text fields below.
+    private var wordsColumnHeaders: some View {
+        HStack(spacing: 10) {
+            Text("Write")
+                .padding(.leading, 9)
+                .frame(width: 150, alignment: .leading)
+            Text("When Dot hears")
+                .padding(.leading, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Color.clear
+                .frame(width: 22, height: 22)
+        }
+        .font(DotType.tabularFont(11, .medium))
+        .foregroundStyle(DotTheme.ink2)
+        .padding(.vertical, 9)
+        .frame(minHeight: 40)
     }
 
     private var historyLimitRow: some View {
@@ -913,6 +979,50 @@ struct SettingsView: View {
     private func removeOverride(_ bundleID: String) {
         guard config.outputGrammarTargets[bundleID] != nil else { return }
         config.outputGrammarTargets.removeValue(forKey: bundleID)
+    }
+
+    /// One field of one correction, read and written only while its row is
+    /// still in the list.
+    ///
+    /// The binding finds its row by the row's id, not by the position it had
+    /// when the field was drawn: removing one row moves every row under it up
+    /// a place, and the fields left on the page must keep reading and writing
+    /// their own words. A row can also be removed while one of its fields still
+    /// holds focus, and that field reads its binding once more on the way out,
+    /// so both sides stop when the id no longer matches a row.
+    private func wordBinding(
+        _ id: UUID,
+        _ keyPath: WritableKeyPath<WordReplacement, String>
+    ) -> Binding<String> {
+        Binding(
+            get: {
+                guard let index = config.wordReplacements.firstIndex(where: { $0.id == id })
+                else { return "" }
+                return config.wordReplacements[index][keyPath: keyPath]
+            },
+            set: { value in
+                guard let index = config.wordReplacements.firstIndex(where: { $0.id == id })
+                else { return }
+                config.wordReplacements[index][keyPath: keyPath] = value
+            }
+        )
+    }
+
+    /// Adds an empty correction and puts the cursor in its write field, so the
+    /// person starts typing where the new row waits for them.
+    private func addWord() {
+        let added = WordReplacement()
+        config.wordReplacements.append(added)
+        focusedField = .wordWrite(added.id)
+    }
+
+    /// Drops the correction with this id. The focus is cleared first, because
+    /// the field it names belongs to the row that is about to go.
+    private func removeWord(_ id: UUID) {
+        focusedField = nil
+        guard let index = config.wordReplacements.firstIndex(where: { $0.id == id })
+        else { return }
+        config.wordReplacements.remove(at: index)
     }
 
     /// The retention choices. The list is short on purpose: a picker with twenty
@@ -2695,6 +2805,8 @@ struct SettingsView: View {
         case numSpeakers
         case transcriptEdit
         case groqPrompt
+        case wordWrite(UUID)
+        case wordHeard(UUID)
     }
 
     /// One page of the window.
@@ -3680,9 +3792,15 @@ private struct SwatchPalette {
 
 /// The remove control of a formatting row: quiet until the pointer reaches it.
 private struct AppRemoveButton: View {
+    let label: String
     let action: () -> Void
 
     @State private var hovering = false
+
+    init(_ label: String = "Remove", action: @escaping () -> Void) {
+        self.label = label
+        self.action = action
+    }
 
     var body: some View {
         Button(action: action) {
@@ -3700,7 +3818,7 @@ private struct AppRemoveButton: View {
             }
             self.hovering = hovering
         }
-        .accessibilityLabel("Remove")
+        .accessibilityLabel(label)
     }
 }
 
