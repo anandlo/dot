@@ -108,7 +108,7 @@ public enum WaveDynamicsMap {
     /// share 0.05, `u = 0.1`, which is `B + 6 + 0.1 S` dBFS, so seven draws a
     /// fall from the speech level to share 0.05 in 22.769 / 7 = 3.25 bins, and
     /// ``fallLimitDBPerBin(learnedSpeechDBFS:windowBottomDBFS:spanDB:)`` keeps
-    /// that time on every map.
+    /// that time on every map where its lower bound does not bind.
     ///
     /// Two bounds on that reference span, with the bar before a fall drawn at
     /// the speech level, are what seven satisfies:
@@ -117,7 +117,8 @@ public enum WaveDynamicsMap {
     ///   bins of fall cover the 22.769 dB, which needs r above about 5.7 dB
     ///   per bin. Seven covers it at the fourth bin, 200 ms.
     /// - A dip of three bins (150 ms) stays above share 0.05 only if three
-    ///   bins of fall stay short of it, which needs r below 7.6 dB per bin.
+    ///   bins of fall stay short of it, which needs r below 22.769 / 3, about
+    ///   7.59 dB per bin.
     ///   Seven keeps a 150 ms dip above share 0.05 at every depth.
     public static let referenceFallLimitDBPerBin: Double = 7
     /// How far above the level drawn at share 0.05 the speech level sits on
@@ -168,8 +169,9 @@ public enum WaveDynamicsMap {
     /// span clamps to 30 dB, `H` is 10.09 dB and the limit 3.10 dB per bin,
     /// even a dip from the speech level reaches the hairline once it is deep
     /// and long enough: a 15 dB dip of 200 ms or more draws a bar under share
-    /// 0.05 at its fourth bin, and a 100 ms dip whose preceding bar sits more
-    /// than 3.9 dB below the speech level crosses it in the second.
+    /// 0.05 at its fourth bin, and a 100 ms dip that goes more than 10.09 dB
+    /// below the speech level, from a bar more than 3.89 dB below it, crosses
+    /// it in the second.
     ///
     /// - Parameters:
     ///   - learnedSpeechDBFS: the speech level the calibration book learned
@@ -178,7 +180,10 @@ public enum WaveDynamicsMap {
     ///   - spanDB: the span `S` of the map in decibels; ``spanDB`` when it is
     ///     not finite or not positive.
     /// - Returns: the fall limit in decibels per 50 ms bin, positive and
-    ///   finite for every span the map builds.
+    ///   finite for every calibration the book can store (floor -90 to -30
+    ///   dBFS and speech -90 to 6 dBFS, `noiseFloorRange` and `peakRange` in
+    ///   Sources/DotCore/MicrophoneCalibration.swift:34,39, held by `.clamped`
+    ///   at :67-75) and every span the map builds.
     public static func fallLimitDBPerBin(
         learnedSpeechDBFS: Double?,
         windowBottomDBFS: Double,

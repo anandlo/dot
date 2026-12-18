@@ -1108,9 +1108,10 @@ final class WaveDynamicsTests: XCTestCase {
     /// The owner's built-in microphone calibration: the learned floor of the
     /// room the built-in mic hears and the speech level learned on it. The
     /// window bottom is `LevelScale.gate(floor:)` = -47.313 dBFS and the
-    /// speech level sits 23.09 dB above it, so the map clamps to its 30 dB
-    /// span and the speech level is 10.09 dB above the level drawn at share
-    /// 0.05, -38.313 dBFS.
+    /// speech level sits 19.09 dB above it, so the unclamped span
+    /// `L_s + 10 - (B + 6)` is 23.09 dB and the map clamps to its 30 dB span;
+    /// the speech level is then 10.09 dB above the level drawn at share 0.05,
+    /// -38.313 dBFS.
     private static let builtInFloor = -51.313134697652956
     private static let builtInSpeech = -28.221213491770698
     /// The owner's current AirPods calibration.
@@ -1313,7 +1314,7 @@ final class WaveDynamicsTests: XCTestCase {
     /// level to the room's floor, reaches share 0.05 within four bins, 200 ms:
     /// the speech level stands 10.09 dB above the level drawn at share 0.05
     /// and the limit is 3.10 dB per bin, so the third bar of the pause is
-    /// still 0.9 dB above that level and the fourth is 2.3 dB below it.
+    /// still 0.78 dB above that level and the fourth is 2.3 dB below it.
     func testAPauseOnTheBuiltInCalibrationReachesTheHairlineWithinFourBins() {
         let speech = Self.builtInSpeech
         var levels = [Double](repeating: speech, count: 12)
