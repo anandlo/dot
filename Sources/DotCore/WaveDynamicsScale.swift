@@ -99,30 +99,108 @@ public enum WaveDynamicsMap {
     /// How much of the distance a level stands above the slow follower is
     /// added back to it, in dB.
     public static let contrastGain: Double = 0.5
-    /// How fast the drawn level may fall, in decibels per 50 ms bin.
+    /// The fall limit the scaling was fitted to, in decibels per 50 ms bin.
+    ///
+    /// Seven is the limit chosen on the owner's AirPods trial calibration,
+    /// floor -54.29 dBFS and speech -17.88 dBFS, whose map bottom is -50.29
+    /// dBFS and whose span is 36.41 dB. On that map the speech level stands
+    /// ``referenceSpeechHeadroomDB``, 22.769 dB, above the level drawn at
+    /// share 0.05, `u = 0.1`, which is `B + 6 + 0.1 S` dBFS, so seven draws a
+    /// fall from the speech level to share 0.05 in 22.769 / 7 = 3.25 bins, and
+    /// ``fallLimitDBPerBin(learnedSpeechDBFS:windowBottomDBFS:spanDB:)`` keeps
+    /// that time on every map where its lower bound does not bind.
+    ///
+    /// Two bounds on that reference span, with the bar before a fall drawn at
+    /// the speech level, are what seven satisfies:
+    ///
+    /// - A pause reaches share 0.05 within 200 ms, four bins, only if four
+    ///   bins of fall cover the 22.769 dB, which needs r above about 5.7 dB
+    ///   per bin. Seven covers it at the fourth bin, 200 ms.
+    /// - A dip of three bins (150 ms) stays above share 0.05 only if three
+    ///   bins of fall stay short of it, which needs r below 22.769 / 3, about
+    ///   7.59 dB per bin.
+    ///   Seven keeps a 150 ms dip above share 0.05 at every depth.
+    public static let referenceFallLimitDBPerBin: Double = 7
+    /// How far above the level drawn at share 0.05 the speech level sits on
+    /// the calibration ``referenceFallLimitDBPerBin`` was chosen on, in dB.
+    ///
+    /// That level is `B + 6 + 0.1 S` dBFS, with `B` the window bottom and `S`
+    /// the span. On the reference calibration `B` is -50.29 dBFS and `S`
+    /// 36.41 dB, so the speech level -17.88 dBFS stands 22.769 dB above it.
+    public static let referenceSpeechHeadroomDB: Double = 22.769
+    /// How many 50 ms bins the slowest allowed fall may take from the top of
+    /// the map to share 0.05: twelve, 600 ms.
+    ///
+    /// A fall from the map's top, `u = 1`, to share 0.05, `u = 0.1`, covers
+    /// `0.9 S` dB, so `0.9 S / longestFallBins` dB per bin is the least the
+    /// fall limit may be.
+    public static let longestFallBins: Double = 12
+    /// The bin length the fall limit is stated over, in seconds.
+    public static let fallLimitBinSeconds: TimeInterval = 0.05
+
+    /// How fast the drawn level may fall on one take's map, in decibels per
+    /// 50 ms bin.
     ///
     /// The contrast only lifts: a level below the follower is drawn at its own
     /// level, so a dip is no longer deepened, and this limit is what eases a
-    /// fall. Its value sits between two bounds that come from the distance a
-    /// level falls from the speech level to the level drawn at share 0.05,
-    /// `u = 0.1`, which is `B + 6 + 0.1 S` dBFS and `0.9 S - 10` dB below the
-    /// speech level (about 23 dB on a 36.41 dB span). A pause reaches share
-    /// 0.05 within 200 ms only if four bins of fall cover that distance,
-    /// which needs r above about 5.7 dB per bin. A dip of three bins (150 ms)
-    /// stays above share 0.05 only if three bins of fall stay short of it,
-    /// which needs r below 7.6 dB per bin. On that span, with the bar before
-    /// the dip drawn at the speech level, seven keeps a 150 ms dip above
-    /// share 0.05 at every depth, and still draws a pause at the hairline,
-    /// share zero, within 200 ms. Both bounds move with the input: the speech
-    /// level sits `S - 10` dB above the hairline when the span is not
-    /// clamped and less when it is clamped up to 30, so an input whose speech
-    /// sits 23 dB above its floor (S = 30, 13 dB above the hairline) can
-    /// draw a 100 ms dip at the hairline, and a wider span takes longer to
-    /// draw a pause there. A dip that starts from a bar below the speech
-    /// level can also reach the hairline.
-    public static let fallLimitDBPerBin: Double = 7
-    /// The bin length the fall limit is stated over, in seconds.
-    public static let fallLimitBinSeconds: TimeInterval = 0.05
+    /// fall. It scales with the distance `H` the speech level stands above the
+    /// level drawn at share 0.05, `B + 6 + 0.1 S` dBFS, so that a fall from
+    /// the speech level to share 0.05 always takes the time it takes on the
+    /// reference calibration, 22.769 / 7 = 3.25 bins, while the scaled limit
+    /// is above the lower bound. With no learned speech level the speech level
+    /// is the one the map's top implies, `B + 6 + S - 10` dBFS, which gives
+    /// `H = 0.9 S - 10` and, on the fixed 36 dB span, 6.89 dB per bin.
+    ///
+    /// The limit is never below `0.9 S / longestFallBins` dB per bin, so a
+    /// fall from the top of the map to share 0.05 takes at most twelve bins,
+    /// 600 ms. That lower bound is what the map's own reach asks for, and it
+    /// keeps the limit positive where the speech level sits at or below the
+    /// level drawn at share 0.05: there `H` is zero or negative, so the scaled
+    /// limit would be zero or less and the drawn level could never fall. On a
+    /// map whose span is not clamped `H` is `0.9 S - 10`, at least 17 dB, so
+    /// the lower bound only binds on a span clamped up to 30 dB, where `H` is
+    /// under 7.32 dB.
+    ///
+    /// Neither bound keeps every dip off the hairline. The time the limit
+    /// fixes is measured from the speech level: a dip that starts from a bar
+    /// already below it, such as the bar just after a pause or the first bar
+    /// of a quiet syllable, falls from that lower level and can reach share
+    /// 0.05 sooner. On the owner's built-in microphone calibration, where the
+    /// span clamps to 30 dB, `H` is 10.09 dB and the limit 3.10 dB per bin,
+    /// even a dip from the speech level reaches the hairline once it is deep
+    /// and long enough: a 15 dB dip of 200 ms or more draws a bar under share
+    /// 0.05 at its fourth bin, and a 100 ms dip that goes more than 10.09 dB
+    /// below the speech level, from a bar more than 3.89 dB below it, crosses
+    /// it in the second.
+    ///
+    /// - Parameters:
+    ///   - learnedSpeechDBFS: the speech level the calibration book learned
+    ///     for the input, or `nil` when it has none.
+    ///   - windowBottomDBFS: the bottom `B` of the meter's window, in dBFS.
+    ///   - spanDB: the span `S` of the map in decibels; ``spanDB`` when it is
+    ///     not finite or not positive.
+    /// - Returns: the fall limit in decibels per 50 ms bin, positive and
+    ///   finite for every calibration the book can store (floor -90 to -30
+    ///   dBFS and speech -90 to 6 dBFS, `noiseFloorRange` and `peakRange` in
+    ///   Sources/DotCore/MicrophoneCalibration.swift:34,39, held by `.clamped`
+    ///   at :67-75) and every span the map builds.
+    public static func fallLimitDBPerBin(
+        learnedSpeechDBFS: Double?,
+        windowBottomDBFS: Double,
+        spanDB: Double
+    ) -> Double {
+        let span = spanDB.isFinite && spanDB > 0 ? spanDB : WaveDynamicsMap.spanDB
+        let headroom: Double
+        if let speech = learnedSpeechDBFS, speech.isFinite, windowBottomDBFS.isFinite {
+            headroom = speech - (windowBottomDBFS + offsetDB + toeEnd * span)
+        } else {
+            headroom = (1 - toeEnd) * span - speechHeadroomDB
+        }
+        return max(
+            referenceFallLimitDBPerBin * headroom / referenceSpeechHeadroomDB,
+            (1 - toeEnd) * span / longestFallBins
+        )
+    }
 
     /// One pole over a level series in decibels.
     ///
@@ -131,7 +209,9 @@ public enum WaveDynamicsMap {
     /// syllable stands above the voice it sits on and a sustained vowel
     /// settles back into the map instead of riding its top. A level below the
     /// follower is left at its own level, never pushed further down, and the
-    /// fall limit ``fallLimitDBPerBin`` eases the way down.
+    /// take's fall limit,
+    /// ``fallLimitDBPerBin(learnedSpeechDBFS:windowBottomDBFS:spanDB:)``, eases
+    /// the way down.
     ///
     /// - Parameters:
     ///   - value: the follower's state, in dBFS.
