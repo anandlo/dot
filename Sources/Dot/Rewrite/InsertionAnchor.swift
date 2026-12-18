@@ -29,6 +29,18 @@ struct InsertionAnchor {
     var field: FocusedTextField
 }
 
+/// Whose element the system has focused.
+///
+/// It is reported even when the element is not a readable text field, because
+/// an app can focus a control Accessibility cannot read. Whose it is and
+/// whether it is a password field is what decides if a paste command is safe.
+struct FocusedElementOwner {
+    /// The process the element belongs to.
+    var processIdentifier: Int32
+    /// Whether the element is a password field, which Dot never pastes into.
+    var isSecure: Bool
+}
+
 /// The Accessibility operations a rewrite needs.
 ///
 /// It is a protocol because the whole feature is a sequence of writes into
@@ -42,6 +54,12 @@ protocol TextFieldAccess: AnyObject {
     /// - Returns: the field, or `nil` when AX cannot read it: no permission, no
     ///   focused element, or no selected range to insert at.
     func focusedField() -> FocusedTextField?
+
+    /// The process that owns the system-wide focused element.
+    ///
+    /// - Returns: the owner, or `nil` when there is no focused element or
+    ///   Accessibility cannot read it.
+    func focusedElementOwner() -> FocusedElementOwner?
 
     /// Whether the focused element of the system is still this field.
     func isFocused(_ field: FocusedTextField) -> Bool

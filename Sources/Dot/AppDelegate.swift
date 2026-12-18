@@ -34,13 +34,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         endpoints: CredentialEndpointEnvironment = .live,
         readsStoredConfiguration: Bool = true,
         configuration: DotConfig? = nil,
-        configurationLoader: ((CredentialProbe) -> Void)? = nil
+        configurationLoader: ((CredentialProbe) -> Void)? = nil,
+        textFields: any TextFieldAccess = AccessibilityTextFieldAccess.shared,
+        copyToClipboard: @escaping (String) -> Void = Paste.copy
     ) {
         self.hud = hud
         self.recorder = recorder
         self.historyURL = historyURL
         self.access = access
         self.endpoints = endpoints
+        self.textFields = textFields
+        self.copyToClipboard = copyToClipboard
         self.configStore = configuration.map(ConfigStore.init(config:)) ?? ConfigStore()
         self.injectedConfigurationLoader = configurationLoader
         self.credentials = access.credentials
@@ -150,6 +154,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var microphoneAccess = MicrophoneAccess.system
     private(set) var hud: HUD
     private let recorder: Recorder
+    /// The Accessibility reader the rewrite runner writes through.
+    private let textFields: any TextFieldAccess
+    /// Where the card's Copy and its paste fallback put the words.
+    private let copyToClipboard: (String) -> Void
     private let keyWatcher = KeyWatcher()
     private let cancelWatcher = KeyWatcher()
     /// The API keys this session has resolved.
@@ -327,9 +335,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             endpointControl: endpoints.control,
             bundle: endpoints.bundle
         ),
-        textFields: AccessibilityTextFieldAccess.shared,
-        copy: { text in Paste.copy(text) }
+        textFields: textFields,
+        copy: copyToClipboard,
+        sendPasteCommand: { await AppDelegate.cardPasteCommand() }
     )
+
+    /// The Command-V the card's Paste sends to the frontmost application.
+    ///
+    /// A test host shares the Mac with the person using it, so under XCTest
+    /// the command refuses instead of posting a real keystroke. Both answers
+    /// are injectable so a test can prove the refusal without reaching the
+    /// real key event.
+    static func cardPasteCommand(
+        underXCTest: () -> Bool = { SingleInstance.runsUnderXCTest() },
+        paste: @MainActor () async -> Bool = { await Paste.pasteCommandAsync() }
+    ) async -> Bool {
+        underXCTest() ? false : await paste()
+    }
+
     /// The insertion the last paste made, kept for the rewrite that follows it.
     private var rewriteAnchor: InsertionAnchor?
     /// Whether Accessibility permission has already been prompted during this session.
@@ -836,13 +859,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         actions.pasteVersion = { [weak self] versionID, take, _ in
             guard let self else { return }
             self.hud.endInlineEditing()
-            switch self.rewrite.pasteSelectedOutcome(versionID: versionID, take: take) {
-            case .pasted:
-                self.hud.showActionFeedback(for: .paste, outcome: .pasted)
-            case .fallbackCopied:
-                self.hud.showActionFeedback(for: .paste, outcome: .fallbackCopied)
-            case .ignored:
-                break
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let outcome = await self.rewrite.pasteSelectedOutcome(
+                    versionID: versionID,
+                    take: take
+                )
+                guard !self.isTerminating else { return }
+                switch outcome {
+                case .pasted, .pastedByCommand:
+                    self.hud.showActionFeedback(for: .paste, outcome: .pasted)
+                case .fallbackCopied:
+                    self.hud.showActionFeedback(for: .paste, outcome: .fallbackCopied)
+                case .ignored:
+                    break
+                }
             }
         }
         actions.selectOriginal = { [weak self] in
@@ -2358,7 +2389,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     } else if !trimmed.isEmpty {
                         self.ledger?.recordProvisional(range: reqRange, text: trimmed)
                     }
-                    self.hud.showLiveText(self.ledger?.displayText ?? "")
+                    self.hud.showLiveText(
+                        WordReplacement.apply(self.config.wordReplacements, to: self.ledger?.displayText ?? "")
+                    )
                     let afterCommit = CFAbsoluteTimeGetCurrent()
                     self.hud.recordLiveTranscriptionMainActor(ms: (afterCommit - textReceived) * 1000)
                 } catch {
@@ -2461,7 +2494,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                 "ms": .int(Int(((CACurrentMediaTime() - startedAt) * 1000).rounded())),
                             ])
                         }
-                        self.hud.showLiveText(text)
+                        self.hud.showLiveText(WordReplacement.apply(self.config.wordReplacements, to: text))
                     }
                 },
                 onTermination: { [weak self] reason in
@@ -2924,6 +2957,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             abandonTranscription()
             return
         }
+        // This is the one place every finished take passes, so the paste, the
+        // history, the archive and the rewrite all get the corrected words.
+        let transcript = WordReplacement.apply(config.wordReplacements, to: transcript)
         cancelPendingDelivery()
         lastTranscript = transcript
         let deliveredAt = Date()
@@ -4495,14 +4531,27 @@ extension AppDelegate {
 
     /// Sets a take's configuration in memory, with no debounced disk write.
     func setConfigurationForTesting(provider: String) {
+        updateConfigurationForTesting {
+            $0.provider = provider
+            $0.autoPaste = false
+        }
+    }
+
+    /// Changes the live configuration in memory, with no debounced disk write.
+    func updateConfigurationForTesting(_ change: (inout DotConfig) -> Void) {
         let onWrite = configStore.onWrite
         configStore.onWrite = nil
         var value = configStore.config
-        value.provider = provider
-        value.autoPaste = false
+        change(&value)
         configStore.config = value
         configStore.onWrite = onWrite
     }
+
+    /// The transcript the last delivery stored after corrections.
+    var lastTranscriptForTesting: String? { lastTranscript }
+
+    /// The raw words the service left in the live ledger.
+    var ledgerTextForTesting: String? { ledger?.displayText }
 
     var applePreviewEngineFactoryForTesting: (@Sendable () -> any AppleLiveSpeechEngine)? {
         get { applePreviewEngineFactory }

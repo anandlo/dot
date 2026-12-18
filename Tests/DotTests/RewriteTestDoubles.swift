@@ -246,6 +246,10 @@ final class FakeTextFieldAccess: TextFieldAccess {
     var secure = false
     var bundleIdentifier = "com.apple.mail"
     var hasFocusedField = true
+    /// Whether each of the next `focusedField()` calls reports a field, in
+    /// order. An empty queue falls through to ``hasFocusedField``, so a test can
+    /// make the second read of one paste come back empty.
+    var focusedFieldScript: [Bool] = []
     /// When set, each `focusedField()` call takes the next selection, so a test
     /// can move the caret between the click and the write.
     var fieldSelectionScript: [NSRange] = []
@@ -274,11 +278,23 @@ final class FakeTextFieldAccess: TextFieldAccess {
 
     func focusedField() -> FocusedTextField? {
         calls.append("focusedField")
-        guard hasFocusedField else { return nil }
+        if focusedFieldScript.isEmpty {
+            guard hasFocusedField else { return nil }
+        } else {
+            guard focusedFieldScript.removeFirst() else { return nil }
+        }
         if !fieldSelectionScript.isEmpty {
             selection = fieldSelectionScript.removeFirst()
         }
         return field
+    }
+
+    /// What the system reports as the owner of the focused element.
+    var elementOwner: FocusedElementOwner?
+
+    func focusedElementOwner() -> FocusedElementOwner? {
+        calls.append("focusedElementOwner")
+        return elementOwner
     }
 
     func isFocused(_ field: FocusedTextField) -> Bool {
@@ -315,6 +331,31 @@ final class FakeTextFieldAccess: TextFieldAccess {
         writes.append(text)
         selection = NSRange(location: selection.location, length: (text as NSString).length)
         return true
+    }
+}
+
+/// The Command-V a card Paste sends, recorded with what the clipboard held.
+///
+/// A test never posts a real keystroke: the runner's command is this object,
+/// and the test reads its count and the clipboard it saw at the call.
+@MainActor
+final class FakePasteSender {
+    /// What the next command answers.
+    var succeeds = true
+    /// Runs inside the call before it returns, so a test can change the card
+    /// while the command is on its way.
+    var during: (@MainActor () -> Void)?
+    /// The clipboard the sender reads at the moment of the call.
+    var clipboard: @MainActor () -> String? = { nil }
+    /// What the clipboard held at each call, oldest first.
+    private(set) var clipboardAtCall: [String?] = []
+
+    var callCount: Int { clipboardAtCall.count }
+
+    func send() async -> Bool {
+        clipboardAtCall.append(clipboard())
+        during?()
+        return succeeds
     }
 }
 

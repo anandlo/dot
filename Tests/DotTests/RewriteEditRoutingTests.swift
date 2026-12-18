@@ -6,6 +6,19 @@ import XCTest
 
 @testable import Dot
 
+/// Counts the Command-V a card paste asks for and answers with a value the
+/// test sets, so no test ever posts a real key event.
+@MainActor
+private final class PasteCommandSpy {
+    var answer = true
+    private(set) var calls = 0
+
+    func send() async -> Bool {
+        calls += 1
+        return answer
+    }
+}
+
 /// A blank field must never be what history stores, and a callback from one
 /// editor must not land in another. The delegate is built
 /// with an offscreen HUD and its real action wiring; no take is recorded and
@@ -37,6 +50,7 @@ final class RewriteEditRoutingTests: XCTestCase {
             factory: factory,
             textFields: fields,
             copy: copy,
+            sendPasteCommand: { false },
             frontmost: { 42 },
             versionEditFlushDelay: delay
         )
@@ -349,6 +363,75 @@ final class RewriteEditRoutingTests: XCTestCase {
         XCTAssertNotNil(runner.card, "a press that never recorded cleared the rewrite card")
         XCTAssertEqual(runner.currentTake, take, "a press that never recorded started a new take")
         XCTAssertEqual(runner.card?.selectedVersion.text, "typed after press")
+    }
+
+    /// The Command-V a card Paste sends refuses under XCTest, so a hosted
+    /// delegate can never post a real keystroke to the machine running the
+    /// tests. The key event itself is a spy, so the guard is proven without
+    /// any chance of reaching the real one.
+    func testTheCardPasteCommandRefusesUnderXCTest() async {
+        let spy = PasteCommandSpy()
+
+        let underTest = await AppDelegate.cardPasteCommand(
+            underXCTest: { true },
+            paste: { await spy.send() }
+        )
+        XCTAssertFalse(underTest, "the card's paste command posted a real Command-V under XCTest")
+        XCTAssertEqual(spy.calls, 0, "the key event was asked for under XCTest")
+
+        XCTAssertTrue(SingleInstance.runsUnderXCTest(), "the test process is not recognised as XCTest")
+
+        spy.answer = true
+        let sent = await AppDelegate.cardPasteCommand(
+            underXCTest: { false },
+            paste: { await spy.send() }
+        )
+        XCTAssertTrue(sent)
+        XCTAssertEqual(spy.calls, 1)
+
+        spy.answer = false
+        let refused = await AppDelegate.cardPasteCommand(
+            underXCTest: { false },
+            paste: { await spy.send() }
+        )
+        XCTAssertFalse(refused)
+        XCTAssertEqual(spy.calls, 2)
+    }
+
+    /// A hosted delegate whose runner sees no readable field puts the version
+    /// on the clipboard instead of posting a keystroke.
+    func testACardPasteThroughTheDelegateFallsBackWhenNoFieldIsReadable() async {
+        let hud = HUD(offscreen: true)
+        let fields = FakeTextFieldAccess(document: original)
+        fields.hasFocusedField = false
+        var copied: [String] = []
+        let delegate = AppDelegate(
+            hud: hud,
+            recorder: Recorder(),
+            historyURL: historyDirectory.appendingPathComponent("history.json"),
+            textFields: fields,
+            copyToClipboard: { copied.append($0) }
+        )
+        delegate.installHUDActions()
+        hud.showTranscript(text: original, delivery: .pasted, elapsed: "0:05")
+        let saved = RewriteSnapshot(
+            versions: [
+                RewriteVersion(id: 1, origin: .style("concise"), title: "Concise", text: concise)
+            ],
+            selectedVersionID: 1
+        )
+        XCTAssertTrue(delegate.rewriteRunner.restore(
+            original: original,
+            saved: saved,
+            configuration: .default
+        ))
+        let runner = delegate.rewriteRunner
+
+        let outcome = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
+
+        XCTAssertEqual(outcome, .fallbackCopied, "a hosted delegate pasted without a readable field")
+        XCTAssertEqual(copied, [concise])
+        XCTAssertEqual(runner.card?.note, RewriteCard.pasteFailedNote)
     }
 
 }
