@@ -156,12 +156,11 @@ final class RewriteConfigurationTests: XCTestCase {
 extension RewriteConfigurationTests {
     // MARK: - The previous build's generated instruction
 
-    /// The four keys the removed rules feature wrote, spelled in two pieces so
-    /// the retired names appear nowhere in this file.
-    private static let retiredEnabledKey = "standing" + "RulesEnabled"
-    private static let retiredRulesKey = "standing" + "Rules"
-    private static let retiredLegacyEnabledKey = "working" + "RulesEnabled"
-    private static let retiredLegacyRulesKey = "working" + "Rules"
+    /// The four keys the removed rules feature wrote.
+    private static let retiredEnabledKey = "standingRulesEnabled"
+    private static let retiredRulesKey = "standingRules"
+    private static let retiredLegacyEnabledKey = "workingRulesEnabled"
+    private static let retiredLegacyRulesKey = "workingRules"
     private static let retiredRulesKeys = [
         retiredEnabledKey,
         retiredRulesKey,

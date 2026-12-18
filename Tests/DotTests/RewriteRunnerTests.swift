@@ -1774,13 +1774,11 @@ extension RewriteRunnerTests {
     /// the test describes a file on disk rather than the configuration's
     /// initializer.
     private func retiredRulesConfiguration() throws -> RewriteConfiguration {
-        let enabledKey = "standing" + "RulesEnabled"
-        let rulesKey = "standing" + "Rules"
         let json = """
         {"assistant": {"rewrite": {
           "styles": ["prompt", "concise"],
-          "\(enabledKey)": true,
-          "\(rulesKey)": "Always reply in French."
+          "standingRulesEnabled": true,
+          "standingRules": "Always reply in French."
         }}}
         """
         let url = URL(fileURLWithPath: NSTemporaryDirectory())

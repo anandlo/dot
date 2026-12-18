@@ -1072,6 +1072,22 @@ final class SettingsToggleClickTests: XCTestCase {
         }
     }
 
+    /// Opening the AI rewrite page saves nothing: mounting it leaves the store
+    /// equal to the configuration it was given and schedules no write.
+    func testMountingTheAIRewritePageWritesNothing() throws {
+        for motion in [false, true] {
+            DotMotion.reducesMotionOverride = motion
+            var config = reveal
+            config.reduceMotion = motion
+            let session = Session(config: config, bundle: bundle())
+            defer { session.close() }
+            session.show(5)
+            let mounted = try mounted(session)
+            XCTAssertTrue(mounted.store.config == config, "reduceMotion=\(motion): mounting the AI rewrite page changed the store")
+            XCTAssertEqual(mounted.writes.count, 0, "reduceMotion=\(motion): mounting the AI rewrite page wrote the store")
+        }
+    }
+
     // MARK: - View readers
 
     private func dotSelects(in view: NSView) -> [DotSelectAccessibilityView] {
