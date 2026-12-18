@@ -153,22 +153,6 @@ public enum RewritePrompt {
             .joined(separator: "\n\n")
     }
 
-    /// The words a version carries, from the model's answer to the person's paste.
-    ///
-    /// The standing rules are Dot's, not the model's: the request never carries
-    /// them, the answer is measured on its own, and the block is copied under
-    /// the finished answer here. One blank line separates the two, and the
-    /// stored text is copied word for word.
-    ///
-    /// - Parameters:
-    ///   - output: the model's answer, trimmed.
-    ///   - standingRules: the rules to append, or `nil` when there are none.
-    /// - Returns: the text the card shows, the history saves and a Paste writes.
-    public static func delivered(_ output: String, standingRules: String?) -> String {
-        guard let standingRules, !standingRules.isEmpty else { return output }
-        return output + "\n\n" + standingRules
-    }
-
     /// The conversation a rewrite sends.
     ///
     /// A rewrite is one turn with no tools: the model has nothing to call and

@@ -2,8 +2,7 @@ import XCTest
 
 @testable import DotCore
 
-/// The rewrite prompts ask for nothing the speaker did not say, and the block
-/// Dot adds under an Agent prompt is Dot's own text.
+/// The rewrite prompts ask for nothing the speaker did not say.
 ///
 /// The phrases checked here are the ones the retired Agent prompt used to ask
 /// for: a line per detail the task was missing, a section of open questions and
@@ -84,73 +83,5 @@ final class RewriteNoAdditionsTests: XCTestCase {
             5,
             "the Agent prompt asks for a number of sections it does not describe"
         )
-    }
-}
-
-extension RewriteNoAdditionsTests {
-    // MARK: - The standing rules Dot appends
-
-    /// A configuration with the block on and one line of text.
-    private func configuration(rules: String?, enabled: Bool = true) -> RewriteConfiguration {
-        var configuration = RewriteConfiguration.default
-        configuration.standingRulesEnabled = enabled
-        if let rules { configuration.setStandingRules(rules) }
-        return configuration
-    }
-
-    /// The delivered text is the answer, one blank line, then the block.
-    func testTheStandingRulesSitUnderTheAnswer() {
-        let rules = "## House rules\n- Run the build and the tests.\n- Never touch main."
-        let configuration = self.configuration(rules: rules)
-        XCTAssertEqual(configuration.standingRulesText, rules)
-        let output = "## Goal\nShip the settings card."
-        XCTAssertEqual(
-            RewritePrompt.delivered(output, standingRules: configuration.standingRulesText),
-            output + "\n\n" + rules
-        )
-        // The block is the person's own lines: nothing rewraps or trims it.
-        let stored = "  - indented line  \n- second line\n"
-        let verbatim = self.configuration(rules: stored)
-        XCTAssertEqual(
-            RewritePrompt.delivered("Answer.", standingRules: verbatim.standingRulesText),
-            "Answer.\n\n" + stored
-        )
-    }
-
-    /// Off, or on with nothing written, leaves the answer as it is.
-    func testTheBlockIsLeftOutWhenItIsOffOrBlank() {
-        for configuration in [
-            self.configuration(rules: "- One.", enabled: false),
-            self.configuration(rules: nil),
-            self.configuration(rules: ""),
-            self.configuration(rules: "   \n\t "),
-        ] {
-            XCTAssertNil(configuration.standingRulesText)
-            XCTAssertEqual(
-                RewritePrompt.delivered("Answer.", standingRules: configuration.standingRulesText),
-                "Answer."
-            )
-        }
-    }
-
-    /// The block is held to the length the settings keep.
-    func testTheStandingRulesAreCappedAtTwoThousandCharacters() {
-        XCTAssertEqual(RewriteConfiguration.maximumStandingRulesLength, 2_000)
-        let configuration = self.configuration(rules: String(repeating: "a", count: 2_500))
-        XCTAssertEqual(configuration.standingRules.count, 2_000)
-        var direct = RewriteConfiguration.default
-        direct.setStandingRules(String(repeating: "b", count: 2_500))
-        XCTAssertEqual(direct.standingRules.count, 2_000)
-        let built = RewriteConfiguration(standingRules: String(repeating: "c", count: 2_500))
-        XCTAssertEqual(built.standingRules.count, 2_000)
-    }
-
-    /// A fresh configuration carries no block, and the Agent prompt is the only
-    /// style whose delivery could ever carry one.
-    func testTheBlockIsOffInAFreshConfiguration() {
-        let configuration = RewriteConfiguration.default
-        XCTAssertFalse(configuration.standingRulesEnabled)
-        XCTAssertEqual(configuration.standingRules, "")
-        XCTAssertNil(configuration.standingRulesText)
     }
 }

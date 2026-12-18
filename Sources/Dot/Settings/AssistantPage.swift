@@ -1062,10 +1062,6 @@ struct AssistantPage: View {
             }
             SettingsDivider()
             promptEditor(for: id)
-            if id == .prompt {
-                SettingsDivider()
-                standingRulesControls
-            }
         case .some(.custom(let id)):
             if config.assistant.rewrite.custom.contains(where: { $0.id == id }) {
                 SettingsRow("Name") {
@@ -1106,11 +1102,6 @@ struct AssistantPage: View {
     /// registered when something first asked for it.
     static var promptEditorHeight: CGFloat {
         promptEditorHeight(lines: 12)
-    }
-
-    /// The height of the standing rules field, which is six whole lines.
-    static var standingRulesEditorHeight: CGFloat {
-        promptEditorHeight(lines: 6)
     }
 
     /// The height a field of `lines` whole lines of the editor's type needs.
@@ -1169,36 +1160,6 @@ struct AssistantPage: View {
     private func deleteStyleButton(_ id: String) -> some View {
         deleteButton(help: "Delete this style") {
             deleteStyle(id)
-        }
-    }
-
-    /// The title of the standing rules switch.
-    static let standingRulesTitle = "Standing rules"
-
-    /// What the label, the switch and the editor explain about the block.
-    static let standingRulesHelp = SettingsExplanation.standingRulesHelp
-
-    private var standingRulesControls: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            SettingsRow(
-                Self.standingRulesTitle,
-                subtitle: SettingsExplanation.standingRulesSubtitle,
-                help: Self.standingRulesHelp
-            ) {
-                Toggle("", isOn: standingRulesEnabledBinding)
-                    .labelsHidden()
-                    .toggleStyle(DotToggleStyle())
-                    .accessibilityLabel(Self.standingRulesTitle)
-            }
-            if config.assistant.rewrite.standingRulesEnabled {
-                DotTextEditor(
-                    text: standingRulesBinding,
-                    height: Self.standingRulesEditorHeight,
-                    accessibilityLabel: Self.standingRulesTitle,
-                    accessibilityHelp: Self.standingRulesHelp
-                )
-                .padding(.bottom, 10)
-            }
         }
     }
 
@@ -1430,35 +1391,6 @@ struct AssistantPage: View {
         guard config.assistant.rewrite.builtInInstructions[id.rawValue] != nil else { return }
         Self.resetInstruction(for: id, in: &config.assistant.rewrite)
         onChange()
-    }
-
-    /// Whether Dot puts the standing rules under an Agent prompt.
-    ///
-    /// The switch reads and writes the stored field rather than a preview, so
-    /// the field beside it is drawn from the same answer the next rewrite
-    /// reads.
-    private var standingRulesEnabledBinding: Binding<Bool> {
-        Binding(
-            get: { config.assistant.rewrite.standingRulesEnabled },
-            set: { isOn in
-                guard config.assistant.rewrite.standingRulesEnabled != isOn else { return }
-                config.assistant.rewrite.standingRulesEnabled = isOn
-                onChange()
-            }
-        )
-    }
-
-    /// The standing rules, held to the length the block keeps.
-    private var standingRulesBinding: Binding<String> {
-        Binding(
-            get: { config.assistant.rewrite.standingRules },
-            set: { value in
-                let capped = String(value.prefix(RewriteConfiguration.maximumStandingRulesLength))
-                guard config.assistant.rewrite.standingRules != capped else { return }
-                config.assistant.rewrite.setStandingRules(capped)
-                onChange()
-            }
-        )
     }
 
     /// A custom style's name, held to the length the catalogue keeps.

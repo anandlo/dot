@@ -154,7 +154,19 @@ final class RewriteConfigurationTests: XCTestCase {
 }
 
 extension RewriteConfigurationTests {
-    // MARK: - The retired working-rules block
+    // MARK: - The previous build's generated instruction
+
+    /// The four keys the removed rules feature wrote.
+    private static let retiredEnabledKey = "standingRulesEnabled"
+    private static let retiredRulesKey = "standingRules"
+    private static let retiredLegacyEnabledKey = "workingRulesEnabled"
+    private static let retiredLegacyRulesKey = "workingRules"
+    private static let retiredRulesKeys = [
+        retiredEnabledKey,
+        retiredRulesKey,
+        retiredLegacyEnabledKey,
+        retiredLegacyRulesKey,
+    ]
 
     /// A rewrite block read from a fixture file, the way a file on disk is read.
     ///
@@ -165,7 +177,7 @@ extension RewriteConfigurationTests {
             Bundle.module.url(
                 forResource: name,
                 withExtension: "json",
-                subdirectory: "Fixtures/StandingRules"
+                subdirectory: "Fixtures/GeneratedPrompt"
             ),
             "the fixture \(name).json is missing from the test bundle"
         )
@@ -184,7 +196,7 @@ extension RewriteConfigurationTests {
             Bundle.module.url(
                 forResource: name,
                 withExtension: "json",
-                subdirectory: "Fixtures/StandingRules"
+                subdirectory: "Fixtures/GeneratedPrompt"
             ),
             "the fixture \(name).json is missing from the test bundle"
         )
@@ -195,95 +207,40 @@ extension RewriteConfigurationTests {
         return try XCTUnwrap(instructions["prompt"] as? String)
     }
 
-    /// A file whose block carried the person's own rules hands them to the
-    /// block the model never sees.
-    ///
-    /// The text is theirs, so it is not dropped when the editor moves: the
-    /// switch comes on and the stored text is carried as it was written. The
-    /// Agent prompt's instruction is not rewritten to hold the rules, which is
-    /// what the build before this one did.
-    func testAFileWithItsOwnRulesTurnsTheStandingBlockOn() throws {
-        let rewrite = try fixture("legacy-own-rules-on")
-        XCTAssertTrue(rewrite.standingRulesEnabled)
-        XCTAssertEqual(rewrite.standingRules, "## Working rules\n- Mine.\n- Keep it short.")
-        XCTAssertEqual(rewrite.standingRulesText, rewrite.standingRules)
-        XCTAssertTrue(rewrite.enabled)
-        XCTAssertEqual(rewrite.styles, [.prompt, .concise])
-        XCTAssertNil(
-            rewrite.builtInInstructions["prompt"],
-            "the migration wrote the rules into the prompt instruction"
-        )
-        XCTAssertEqual(rewrite.instruction(for: .prompt), RewriteStyleID.prompt.template)
-    }
-
-    /// The rules the retired block shipped with were never a choice, so a file
-    /// that kept them starts with the block off.
-    func testAFileWithTheShippedRulesStartsTheBlockOff() throws {
-        let rewrite = try fixture("legacy-default-rules-on")
-        XCTAssertFalse(rewrite.standingRulesEnabled)
-        XCTAssertEqual(rewrite.standingRules, "")
-        XCTAssertNil(rewrite.standingRulesText)
-        XCTAssertNil(rewrite.builtInInstructions["prompt"])
-        XCTAssertEqual(
-            rewrite.instruction(for: .prompt),
-            RewriteStyleID.prompt.template,
-            "the shipped prompt was replaced by the retired rules"
-        )
-        XCTAssertEqual(rewrite.styles, [.prompt, .concise, .formal])
-    }
-
-    /// A file that turned the block off keeps everything else it stored.
-    func testAFileWithTheBlockOffStartsTheBlockOffAndKeepsEverySetting() throws {
-        let rewrite = try fixture("legacy-block-off")
-        XCTAssertFalse(rewrite.standingRulesEnabled)
-        XCTAssertEqual(rewrite.standingRules, "")
-        XCTAssertFalse(rewrite.enabled)
-        XCTAssertEqual(rewrite.styles, [.prompt, .concise, .formal])
-        XCTAssertEqual(rewrite.custom.map(\.id), ["haiku"])
-        XCTAssertEqual(rewrite.builtInInstructions["formal"], "Be brief.")
-        XCTAssertEqual(rewrite.deletedBuiltIns, [.casual])
-        XCTAssertEqual(rewrite.visibleBuiltIns, [.prompt, .concise, .formal, .genZ])
-    }
-
-    /// A file that says nothing about either block reads as a fresh record.
-    func testAFileWithoutEitherBlockUsesTheDefaults() throws {
+    /// A file that names only its styles decodes to exactly that.
+    func testAFileWithStylesAloneDecodesToThatConfiguration() throws {
         let config = try load(#"""
         {"assistant": {"rewrite": {"enabled": true, "styles": ["prompt", "concise"]}}}
         """#)
-        let rewrite = config.assistant.rewrite
-        XCTAssertFalse(rewrite.standingRulesEnabled)
-        XCTAssertEqual(rewrite.standingRules, "")
-        XCTAssertNil(rewrite.standingRulesText)
-        XCTAssertEqual(rewrite, RewriteConfiguration(
-            styles: [.prompt, .concise]
-        ))
+        XCTAssertEqual(
+            config.assistant.rewrite,
+            RewriteConfiguration(styles: [.prompt, .concise])
+        )
     }
 
     /// A stored edit of the Agent prompt is the person's own words and stays
-    /// untouched by the migration beside it.
-    func testAStoredAgentPromptEditIsNotRewrittenByTheMigration() throws {
+    /// untouched beside the keys the removed feature wrote.
+    func testAStoredAgentPromptEditSurvivesARetiredRulesBlock() throws {
         let config = try load(#"""
         {"assistant": {"rewrite": {
           "styles": ["prompt"],
           "builtInInstructions": {"prompt": "Write the task as a checklist."},
-          "workingRulesEnabled": true,
-          "workingRules": "- Mine."
+          "\#(Self.retiredLegacyEnabledKey)": true,
+          "\#(Self.retiredLegacyRulesKey)": "- Mine."
         }}}
         """#)
         let rewrite = config.assistant.rewrite
         XCTAssertEqual(rewrite.builtInInstructions["prompt"], "Write the task as a checklist.")
         XCTAssertEqual(rewrite.instruction(for: .prompt), "Write the task as a checklist.")
-        XCTAssertTrue(rewrite.standingRulesEnabled)
-        XCTAssertEqual(rewrite.standingRules, "- Mine.")
     }
 
-    /// A file the previous build saved after converting the rules into a prompt
-    /// instruction gets the new template back.
+    /// A file the previous build saved after generating a prompt instruction
+    /// gets the new template back.
     ///
     /// That build removed the rules section from a stamped-in template and
     /// stored the result as the person's instruction, saving nothing else. Read
     /// as an edit, it would outrank the new template for ever, so the exact
-    /// value that build generated is recognised and dropped.
+    /// value that build generated is recognised and cleared.
     func testAPromptOverrideFromThePreviousBuildWithoutRulesIsRemoved() throws {
         let rewrite = try fixture("previous-build-without-rules")
         XCTAssertNil(
@@ -291,77 +248,57 @@ extension RewriteConfigurationTests {
             "the value the previous build generated was kept as an edit"
         )
         XCTAssertEqual(rewrite.instruction(for: .prompt), RewriteStyleID.prompt.template)
-        XCTAssertFalse(rewrite.standingRulesEnabled)
-        XCTAssertEqual(rewrite.standingRules, "")
         XCTAssertEqual(rewrite.styles, [.prompt, .concise])
     }
 
-    /// A file the previous build saved with the person's own rules in the prompt
-    /// hands those rules to the block the model never sees.
-    ///
-    /// The rules were written for exactly that place, and the new template has
-    /// no rules section, so they move to standing rules rather than disappear.
-    func testAPromptOverrideFromThePreviousBuildWithThePersonsRulesTurnsTheBlockOn() throws {
+    /// A file the previous build saved with rules of the person's own in the
+    /// prompt is recognised too, because the producer wrote exactly those bytes.
+    func testAPromptOverrideFromThePreviousBuildWithThePersonsRulesIsRemoved() throws {
         let rewrite = try fixture("previous-build-own-rules")
         XCTAssertNil(
             rewrite.builtInInstructions["prompt"],
             "the value the previous build generated was kept as an edit"
         )
-        XCTAssertTrue(rewrite.standingRulesEnabled)
-        XCTAssertEqual(rewrite.standingRules, "- Mine.\n- Keep it short.")
         XCTAssertEqual(rewrite.instruction(for: .prompt), RewriteStyleID.prompt.template)
     }
 
-    /// An override that is the whole previous template is migrated, because the
-    /// previous producer wrote exactly those bytes.
+    /// An override that is the whole previous template is recognised, because
+    /// the previous producer wrote exactly those bytes.
     ///
-    /// Its default-rules comparison used the retired text with the heading in
-    /// it, and its strip never removed a heading, so a rules payload holding
-    /// the shipped bullets without the heading survived that comparison and was
+    /// Its default-rules comparison used the shipped list with the heading in
+    /// it, and its strip never removed a heading, so a payload holding the
+    /// shipped bullets without the heading survived that comparison and was
     /// assembled into the full template. Replaying the producer reproduces the
     /// stored bytes, which is what makes it recognisable as machine-written
-    /// rather than pasted. The rules the person had become standing rules.
-    func testAPromptOverrideThatIsTheWholePreviousTemplateIsMigrated() throws {
+    /// rather than pasted.
+    func testAPromptOverrideThatIsTheWholePreviousTemplateIsRemoved() throws {
         let rewrite = try fixture("previous-build-default-rules")
         XCTAssertNil(
             rewrite.builtInInstructions["prompt"],
             "the value the previous producer wrote was kept as an edit"
         )
-        XCTAssertTrue(rewrite.standingRulesEnabled)
-        XCTAssertEqual(
-            rewrite.standingRules,
-            """
-            - Read the relevant code before you change it.
-            - Keep changes within the scope of this request.
-            - Ask before adding a dependency or changing a public interface.
-            - Run the build and the tests, and report the results.
-            - If something is unclear, ask instead of guessing.
-            """
-        )
         XCTAssertEqual(rewrite.instruction(for: .prompt), RewriteStyleID.prompt.template)
     }
 
-    /// A lone carriage return inside the rules is migrated.
+    /// A lone carriage return inside the rules is recognised.
     ///
     /// The previous producer replaced CRLF pairs and nothing else, so a return
     /// that stood on its own survived into the value it wrote. Recognising the
     /// value is the replay's job, not a scan for a character: a rule here that
     /// rejected every return would throw away a file that build really saved.
-    func testAnOverrideWithALoneCarriageReturnIsMigrated() throws {
+    func testAnOverrideWithALoneCarriageReturnIsRemoved() throws {
         let rewrite = try fixture("previous-build-lone-cr-rules")
         XCTAssertNil(
             rewrite.builtInInstructions["prompt"],
             "a value the previous producer wrote was kept as an edit"
         )
-        XCTAssertTrue(rewrite.standingRulesEnabled)
-        XCTAssertEqual(rewrite.standingRules, "- A.\r- B.")
         XCTAssertEqual(rewrite.instruction(for: .prompt), RewriteStyleID.prompt.template)
     }
 
-    /// An override holding the retired rules with their heading twice over is a
+    /// An override holding the shipped rules with their heading twice over is a
     /// person's edit: that is the payload the previous producer refused.
     ///
-    /// It compared the rules against the retired text with the heading in it,
+    /// It compared the rules against the shipped text with the heading in it,
     /// so a payload that still carried the heading matched and produced no
     /// instruction at all. A file holding that value was written by a person.
     func testAnOverrideHoldingTheDefaultRulesUnderTheirHeadingIsKept() throws {
@@ -371,12 +308,13 @@ extension RewriteConfigurationTests {
             try fixtureInstruction("previous-build-heading-default-rules"),
             "a value the previous producer refused was read as its own"
         )
-        XCTAssertFalse(rewrite.standingRulesEnabled)
-        XCTAssertEqual(rewrite.standingRules, "")
-        XCTAssertEqual(rewrite.instruction(for: .prompt), try fixtureInstruction("previous-build-heading-default-rules"))
+        XCTAssertEqual(
+            rewrite.instruction(for: .prompt),
+            try fixtureInstruction("previous-build-heading-default-rules")
+        )
     }
 
-    /// A rules payload past the retired 1 200-character cap cannot be what the
+    /// A payload past the retired 1 200-character cap cannot be what the
     /// previous build stored: it cut every payload to that length.
     func testAnOverrideWhoseRulesExceedTheRetiredCapIsKept() throws {
         let rewrite = try fixture("previous-build-long-rules")
@@ -385,8 +323,6 @@ extension RewriteConfigurationTests {
             try fixtureInstruction("previous-build-long-rules"),
             "a payload the previous build would have cut was read as its own"
         )
-        XCTAssertFalse(rewrite.standingRulesEnabled)
-        XCTAssertEqual(rewrite.standingRules, "")
     }
 
     /// A payload with Windows line endings cannot be what the previous build
@@ -399,8 +335,6 @@ extension RewriteConfigurationTests {
             try fixtureInstruction("previous-build-crlf-rules"),
             "a payload the previous build would have rewritten was read as its own"
         )
-        XCTAssertFalse(rewrite.standingRulesEnabled)
-        XCTAssertEqual(rewrite.standingRules, "")
     }
 
     /// The previous template with one line of it edited is a person's copy, not
@@ -410,28 +344,24 @@ extension RewriteConfigurationTests {
         XCTAssertEqual(
             rewrite.builtInInstructions["prompt"],
             try fixtureInstruction("previous-build-edited-goal"),
-            "an edited copy of the old template was migrated"
+            "an edited copy of the old template was cleared"
         )
-        XCTAssertFalse(rewrite.standingRulesEnabled)
-        XCTAssertEqual(rewrite.standingRules, "")
     }
 
     /// An instruction the person wrote is not one of the generated shapes and is
     /// never touched.
-    func testAHandEditedPromptOverrideIsKeptAndNoRulesAreInvented() throws {
+    func testAHandEditedPromptOverrideIsKept() throws {
         let rewrite = try fixture("previous-build-user-edit")
         XCTAssertEqual(rewrite.builtInInstructions["prompt"], "Write the task as a checklist.")
         XCTAssertEqual(rewrite.instruction(for: .prompt), "Write the task as a checklist.")
-        XCTAssertFalse(rewrite.standingRulesEnabled)
-        XCTAssertEqual(rewrite.standingRules, "")
     }
 
-    /// A migrated file is saved without the instruction the previous build wrote.
+    /// A file whose generated instruction was cleared is saved without it.
     ///
-    /// The migration has to survive its own save: a file that keeps the
+    /// The clearing has to survive its own save: a file that keeps the
     /// generated instruction would be read as an edit next time, and the new
     /// template would be lost again.
-    func testAMigratedPreviousFileReEncodesWithoutTheOverride() throws {
+    func testAPreviousFileReEncodesWithoutTheOverride() throws {
         for name in [
             "previous-build-without-rules",
             "previous-build-own-rules",
@@ -441,7 +371,7 @@ extension RewriteConfigurationTests {
                 Bundle.module.url(
                     forResource: name,
                     withExtension: "json",
-                    subdirectory: "Fixtures/StandingRules"
+                    subdirectory: "Fixtures/GeneratedPrompt"
                 ),
                 "the fixture \(name).json is missing from the test bundle"
             ))
@@ -452,8 +382,6 @@ extension RewriteConfigurationTests {
             let assistant = try XCTUnwrap(payload?["assistant"] as? [String: Any])
             let block = try XCTUnwrap(assistant["rewrite"] as? [String: Any], name)
             XCTAssertNil(block["builtInInstructions"], "the generated instruction was written back: \(name)")
-            XCTAssertNil(block["workingRulesEnabled"], name)
-            XCTAssertNil(block["workingRules"], name)
 
             let restored = try JSONDecoder().decode(DotConfig.self, from: data)
             XCTAssertEqual(restored.assistant.rewrite, config.assistant.rewrite, name)
@@ -467,7 +395,7 @@ extension RewriteConfigurationTests {
 
     /// A kept override survives the save it is written back in.
     ///
-    /// The negatives are the person's text: the migration must not quietly
+    /// The negatives are the person's text: the clearing must not quietly
     /// remove them on the next save either.
     func testAKentOverrideIsWrittenBackUnchanged() throws {
         for name in [
@@ -481,7 +409,7 @@ extension RewriteConfigurationTests {
                 Bundle.module.url(
                     forResource: name,
                     withExtension: "json",
-                    subdirectory: "Fixtures/StandingRules"
+                    subdirectory: "Fixtures/GeneratedPrompt"
                 ),
                 "the fixture \(name).json is missing from the test bundle"
             ))
@@ -498,70 +426,14 @@ extension RewriteConfigurationTests {
         }
     }
 
-    /// The keys this build writes answer for the block even when a generated
-    /// instruction is found beside them.
-    func testTheStandingKeysWinOverAGeneratedPromptOverride() throws {
-        let config = try load(#"""
-        {"assistant": {"rewrite": {
-          "styles": ["prompt"],
-          "standingRulesEnabled": false,
-          "standingRules": "- Mine now.",
-          "builtInInstructions": {"prompt": "Write the task as a checklist."}
-        }}}
-        """#)
-        XCTAssertEqual(config.assistant.rewrite.builtInInstructions["prompt"], "Write the task as a checklist.")
-        XCTAssertFalse(config.assistant.rewrite.standingRulesEnabled)
-        XCTAssertEqual(config.assistant.rewrite.standingRules, "- Mine now.")
-    }
-
-    /// The new keys are written and the retired ones never are.
-    func testEncodingWritesTheStandingRulesAndNeverTheRetiredKeys() throws {
-        for name in ["legacy-own-rules-on", "legacy-default-rules-on", "legacy-block-off"] {
-            let config = DotConfig.load(from: try XCTUnwrap(
-                Bundle.module.url(
-                    forResource: name,
-                    withExtension: "json",
-                    subdirectory: "Fixtures/StandingRules"
-                ),
-                "the fixture \(name).json is missing from the test bundle"
-            ))
-            let data = try JSONEncoder().encode(config)
-            let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let assistant = try XCTUnwrap(payload?["assistant"] as? [String: Any])
-            let block = try XCTUnwrap(assistant["rewrite"] as? [String: Any], name)
-            XCTAssertEqual(
-                block["standingRulesEnabled"] as? Bool,
-                config.assistant.rewrite.standingRulesEnabled,
-                name
-            )
-            XCTAssertEqual(
-                block["standingRules"] as? String,
-                config.assistant.rewrite.standingRules,
-                name
-            )
-            XCTAssertNil(block["workingRulesEnabled"], "the retired switch is written: \(name)")
-            XCTAssertNil(block["workingRules"], "the retired field is written: \(name)")
-
-            let restored = try JSONDecoder().decode(DotConfig.self, from: data)
-            XCTAssertEqual(restored.assistant.rewrite, config.assistant.rewrite, name)
-        }
-    }
-
-    /// The stored text is held to the length the block keeps.
-    func testAStoredStandingTextIsCappedOnDecode() throws {
-        let long = String(repeating: "a", count: 2_500)
-        let config = try load(#"""
-        {"assistant": {"rewrite": {"standingRulesEnabled": true, "standingRules": "\#(long)"}}}
-        """#)
-        XCTAssertEqual(config.assistant.rewrite.standingRules.count, 2_000)
-        XCTAssertEqual(config.assistant.rewrite.standingRulesText?.count, 2_000)
-    }
-
-    /// A value of the new keys this build cannot read falls back to the default
-    /// rather than failing the block.
-    func testABadStandingValueDoesNotFailTheBlock() throws {
-        for bad in [#""standingRulesEnabled": "yes""#, #""standingRules": 42"#,
-                    #""standingRulesEnabled": [true], "standingRules": {"a": 1}"#] {
+    /// A value of the removed feature's keys this build cannot read falls back
+    /// to the default rather than failing the block.
+    func testABadRemovedRulesValueDoesNotFailTheBlock() throws {
+        for bad in [
+            "\"\(Self.retiredEnabledKey)\": \"yes\"",
+            "\"\(Self.retiredRulesKey)\": 42",
+            "\"\(Self.retiredEnabledKey)\": [true], \"\(Self.retiredRulesKey)\": {\"a\": 1}",
+        ] {
             let config = try load(#"""
             {"assistant": {"rewrite": {
               "enabled": false,
@@ -571,15 +443,16 @@ extension RewriteConfigurationTests {
             """#)
             XCTAssertFalse(config.assistant.rewrite.enabled, "the value: \(bad)")
             XCTAssertEqual(config.assistant.rewrite.styles, [.concise], "the value: \(bad)")
-            XCTAssertFalse(config.assistant.rewrite.standingRulesEnabled, "the value: \(bad)")
-            XCTAssertEqual(config.assistant.rewrite.standingRules, "", "the value: \(bad)")
         }
     }
 
-    /// A bad value in either retired key cannot take the block with it.
-    func testABadLegacyRulesValueDoesNotFailTheBlock() throws {
-        for bad in [#""workingRulesEnabled": "yes""#, #""workingRules": 42"#,
-                    #""workingRulesEnabled": [true], "workingRules": {"a": 1}"#] {
+    /// A bad value in the other removed key cannot take the block with it.
+    func testABadRetiredRulesValueDoesNotFailTheBlock() throws {
+        for bad in [
+            "\"\(Self.retiredLegacyEnabledKey)\": \"yes\"",
+            "\"\(Self.retiredLegacyRulesKey)\": 42",
+            "\"\(Self.retiredLegacyEnabledKey)\": [true], \"\(Self.retiredLegacyRulesKey)\": {\"a\": 1}",
+        ] {
             let config = try load(#"""
             {"assistant": {"rewrite": {
               "enabled": false,
@@ -589,15 +462,6 @@ extension RewriteConfigurationTests {
             """#)
             XCTAssertFalse(config.assistant.rewrite.enabled, "the value: \(bad)")
             XCTAssertEqual(config.assistant.rewrite.styles, [.concise], "the value: \(bad)")
-            XCTAssertFalse(
-                config.assistant.rewrite.standingRulesEnabled,
-                "a value this build cannot read turned the block on: \(bad)"
-            )
-            XCTAssertEqual(
-                config.assistant.rewrite.standingRules,
-                "",
-                "a value this build cannot read became a block: \(bad)"
-            )
             XCTAssertNil(
                 config.assistant.rewrite.builtInInstructions["prompt"],
                 "a value this build cannot read became a prompt edit: \(bad)"
@@ -681,6 +545,79 @@ extension RewriteConfigurationTests {
         )
         XCTAssertEqual(RewriteStyleID(rawValue: "warm"), .warm)
         XCTAssertEqual(RewriteStyleID(rawValue: "gen-z"), .genZ)
+    }
+}
+
+extension RewriteConfigurationTests {
+    // MARK: - A file that still carries the removed rules keys
+
+    /// A whole configuration file whose rewrite block carries the four keys the
+    /// removed feature wrote, beside one custom style, one person-edited
+    /// built-in instruction and one removed style.
+    private func retiredConfigJSON() -> String {
+        """
+        {
+          "provider": "deepgram",
+          "assistant": {
+            "rewrite": {
+              "enabled": false,
+              "styles": ["prompt", "concise", "formal"],
+              "custom": [
+                {"id": "haiku", "title": "Haiku", "instruction": "Rewrite as a haiku."}
+              ],
+              "builtInInstructions": {"formal": "Be brief."},
+              "deletedBuiltIns": ["casual"],
+              "\(Self.retiredEnabledKey)": true,
+              "\(Self.retiredRulesKey)": "Always reply in French.",
+              "\(Self.retiredLegacyEnabledKey)": true,
+              "\(Self.retiredLegacyRulesKey)": "Run the tests."
+            }
+          }
+        }
+        """
+    }
+
+    /// An old file carrying the removed feature's keys still opens, with every
+    /// field it stored beside them.
+    ///
+    /// The file is written to disk and read through ``DotConfig/load(from:)``:
+    /// that decoder discards the whole file on any throw, so a field from
+    /// another block surviving is what proves the keys were ignored rather than
+    /// the decode failed.
+    func testAFileWithRetiredRulesKeysStillOpensWithItsOtherFields() throws {
+        let config = try load(retiredConfigJSON())
+        let rewrite = config.assistant.rewrite
+        XCTAssertFalse(rewrite.enabled, "the switch the person turned off is still off")
+        XCTAssertEqual(rewrite.styles, [.prompt, .concise, .formal])
+        XCTAssertEqual(rewrite.custom.map(\.id), ["haiku"])
+        XCTAssertEqual(rewrite.custom.first?.title, "Haiku")
+        XCTAssertEqual(rewrite.custom.first?.instruction, "Rewrite as a haiku.")
+        XCTAssertEqual(rewrite.builtInInstructions, ["formal": "Be brief."])
+        XCTAssertEqual(rewrite.instruction(for: .formal), "Be brief.")
+        XCTAssertEqual(rewrite.instruction(for: .prompt), RewriteStyleID.prompt.template)
+        XCTAssertEqual(rewrite.deletedBuiltIns, [.casual])
+        XCTAssertEqual(rewrite.visibleBuiltIns, [.prompt, .concise, .formal, .genZ])
+        XCTAssertEqual(config.provider, "deepgram", "a field from another block was lost")
+    }
+
+    /// The next save writes none of the removed feature's keys.
+    func testSavingWritesNoRulesKeys() throws {
+        let config = try load(retiredConfigJSON())
+        let data = try JSONEncoder().encode(config)
+        let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let assistant = try XCTUnwrap(payload?["assistant"] as? [String: Any])
+        let block = try XCTUnwrap(assistant["rewrite"] as? [String: Any])
+        for key in Self.retiredRulesKeys {
+            XCTAssertNil(block[key], "the removed key is written: \(key)")
+        }
+        XCTAssertEqual(block["enabled"] as? Bool, false)
+        XCTAssertEqual(block["styles"] as? [String], ["prompt", "concise", "formal"])
+        XCTAssertEqual(
+            (block["builtInInstructions"] as? [String: String])?["formal"],
+            "Be brief."
+        )
+        XCTAssertEqual(block["deletedBuiltIns"] as? [String], ["casual"])
+        XCTAssertEqual((block["custom"] as? [[String: String]])?.first?["id"], "haiku")
     }
 }
 

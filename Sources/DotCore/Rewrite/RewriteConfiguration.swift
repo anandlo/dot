@@ -10,13 +10,6 @@ public struct RewriteConfiguration: Codable, Sendable, Equatable {
     /// The most characters a built-in instruction may carry.
     public static let maximumBuiltInInstructionLength = 4_000
 
-    /// The most characters the standing rules may carry.
-    ///
-    /// The block is appended to every Agent prompt verbatim, so it is a short
-    /// set of rules rather than a second instruction: a longer text belongs in
-    /// the prompt itself, where the model can read it.
-    public static let maximumStandingRulesLength = 2_000
-
     /// Whether the card offers the chips at all.
     public var enabled: Bool
     /// The built-in styles that are offered, in the order the person kept them.
@@ -40,15 +33,6 @@ public struct RewriteConfiguration: Codable, Sendable, Equatable {
     /// save instead of being dropped: a newer build's style keeps its
     /// instruction when an older build rewrites the file.
     public var builtInInstructions: [String: String]
-    /// Whether Dot puts the standing rules under an Agent prompt.
-    public var standingRulesEnabled: Bool
-    /// The text Dot appends to an Agent prompt, word for word.
-    ///
-    /// The model never reads it and never writes it: it is copied under the
-    /// answer after the model has finished, so the rules cannot change what the
-    /// model says. The block belongs to the version Dot keeps, so the saved
-    /// versions and a Paste carry it too.
-    public var standingRules: String
 
     /// A fresh configuration: every built-in style, no custom ones.
     public static let `default` = RewriteConfiguration()
@@ -58,9 +42,7 @@ public struct RewriteConfiguration: Codable, Sendable, Equatable {
         styles: [RewriteStyleID] = RewriteStyleID.shippedCases,
         custom: [CustomRewriteStyle] = [],
         deletedBuiltIns: [RewriteStyleID] = [],
-        builtInInstructions: [String: String] = [:],
-        standingRulesEnabled: Bool = false,
-        standingRules: String = ""
+        builtInInstructions: [String: String] = [:]
     ) {
         self.enabled = enabled
         self.styles = styles.filter { !deletedBuiltIns.contains($0) }
@@ -69,34 +51,6 @@ public struct RewriteConfiguration: Codable, Sendable, Equatable {
         self.builtInInstructions = builtInInstructions.mapValues {
             String($0.prefix(Self.maximumBuiltInInstructionLength))
         }
-        self.standingRulesEnabled = standingRulesEnabled
-        self.standingRules = Self.cappedStandingRules(standingRules)
-    }
-
-    /// The text Dot appends under an Agent prompt, or `nil` when it is off.
-    ///
-    /// The switch is what decides whether the block is part of the delivery,
-    /// and a block with no text in it is the same as no block: a person who
-    /// turned the switch on before writing anything does not get a blank line
-    /// under every answer. The stored text is returned as it was written, so
-    /// the block is the person's own lines rather than a reformatted copy.
-    public var standingRulesText: String? {
-        guard standingRulesEnabled,
-              !standingRules.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else { return nil }
-        return standingRules
-    }
-
-    /// Replaces the standing rules, capped at ``maximumStandingRulesLength``.
-    ///
-    /// - Parameter rules: the text to store.
-    public mutating func setStandingRules(_ rules: String) {
-        standingRules = Self.cappedStandingRules(rules)
-    }
-
-    /// The text held to the length the block keeps.
-    private static func cappedStandingRules(_ rules: String) -> String {
-        String(rules.prefix(maximumStandingRulesLength))
     }
 
     /// The built-in styles the page still offers, in the build's order.
@@ -204,22 +158,14 @@ public struct RewriteConfiguration: Codable, Sendable, Equatable {
         case custom
         case builtInInstructions
         case deletedBuiltIns
-        case standingRulesEnabled
-        case standingRules
-        // Read once, never written: the build before this one kept a block of
-        // working rules that the model wove into its answer, and the block the
-        // model never sees replaces it. They stay on the enum so a file that
-        // carries them still opens and its text is not dropped.
-        case workingRulesEnabled
-        case workingRules
     }
 
-    /// The rules the retired block shipped with.
+    /// The rules list the previous build shipped with.
     ///
-    /// A file whose rules are exactly these never chose anything: the block was
-    /// the default, so the block the model never sees starts off rather than
-    /// repeating the shipped list under every answer.
-    private static let legacyDefaultWorkingRules = """
+    /// A payload holding exactly these lines never chose anything: the
+    /// previous build refused to write an instruction for the rules it shipped
+    /// with, so a stored value carrying them cannot be one it generated.
+    private static let legacyDefaultRules = """
     ## Working rules
     - Read the relevant code before you change it.
     - Keep changes within the scope of this request.
@@ -228,17 +174,17 @@ public struct RewriteConfiguration: Codable, Sendable, Equatable {
     - If something is unclear, ask instead of guessing.
     """
 
-    /// The most characters the retired working rules could carry.
-    private static let maximumLegacyWorkingRulesLength = 1_200
+    /// The most characters of rules the previous build would store.
+    private static let maximumLegacyRulesLength = 1_200
 
     /// The Agent prompt the build before this one shipped.
     ///
-    /// It exists only to recognise the files that build wrote. It converted the
-    /// retired working rules into a stored instruction for this style, and a
-    /// stored instruction outlives the template it replaced: without this copy,
-    /// the template that build generated would be read as the person's own edit
-    /// and the new template would never reach them. Nothing sends this text to a
-    /// model; ``RewriteStyleID/prompt`` is the template that does.
+    /// It exists only to recognise the files that build wrote. That build
+    /// generated a stored instruction for this style from a payload of rules,
+    /// and a stored instruction outlives the template it replaced: without this
+    /// copy, the template that build generated would be read as the person's
+    /// own edit and the new template would never reach them. Nothing sends this
+    /// text to a model; ``RewriteStyleID/prompt`` is the template that does.
     private static let previousPromptTemplate = """
     You turn a developer's spoken request into a precise task prompt for an AI coding agent.
     Rules:
@@ -270,20 +216,20 @@ public struct RewriteConfiguration: Codable, Sendable, Equatable {
     """
 
     /// The heading the previous build wrote its rules section under.
-    private static let previousWorkingRulesHeading = "## Working rules"
+    private static let previousRulesHeading = "## Working rules"
 
     /// The last line of the previous template, where its rules section ended.
     private static let previousPromptOutputLine = "\nOutput only the prompt."
 
-    /// The sentence the previous build wrote over the person's rules.
-    private static let previousWorkingRulesIntro =
+    /// The sentence the previous build wrote over the person's rules payload.
+    private static let previousRulesIntro =
         "\nInclude the relevant working rules for the task, drawing from:\n"
 
     /// The previous template with its rules section taken out.
     ///
     /// Built with the same split the previous build used, so the value a file
     /// carries can be recognised as that build's own.
-    private static let previousPromptWithoutWorkingRules: String = {
+    private static let previousPromptWithoutRules: String = {
         guard let split = previousPromptRulesSplit else { return previousPromptTemplate }
         return split.prefix + split.suffix
     }()
@@ -294,7 +240,7 @@ public struct RewriteConfiguration: Codable, Sendable, Equatable {
     /// line, so a stored instruction that begins and ends with them was written
     /// by the previous build rather than by a person.
     private static let previousPromptRulesSplit: (prefix: String, suffix: String)? = {
-        guard let start = previousPromptTemplate.range(of: previousWorkingRulesHeading),
+        guard let start = previousPromptTemplate.range(of: previousRulesHeading),
               let end = previousPromptTemplate.range(
                   of: previousPromptOutputLine,
                   range: start.upperBound ..< previousPromptTemplate.endIndex
@@ -306,17 +252,9 @@ public struct RewriteConfiguration: Codable, Sendable, Equatable {
         )
     }()
 
-    /// A stored Agent prompt instruction the build before this one generated.
-    private enum GeneratedPromptOverride {
-        /// The template with its rules section removed.
-        case withoutRules
-        /// The person's rules, under the section the previous template had.
-        case withRules(String)
-    }
-
     // MARK: - The previous build's producer, copied
 
-    /// The instruction the previous build assembled from a rules payload.
+    /// The instruction the previous build assembled from a payload of rules.
     ///
     /// It reproduces the previous build's output so its files can be recognised:
     /// the same strip, the same 1 200-character cap, the same refusal to write
@@ -329,13 +267,13 @@ public struct RewriteConfiguration: Codable, Sendable, Equatable {
     private static func previousProducerPrompt(rules payload: String) -> String? {
         let rules = previousProducerRules(payload)
         guard !rules.isEmpty else { return nil }
-        guard normalizedRules(rules) != normalizedRules(legacyDefaultWorkingRules) else {
+        guard normalizedRules(rules) != normalizedRules(legacyDefaultRules) else {
             return nil
         }
         guard let split = previousPromptRulesSplit else { return nil }
         return split.prefix
-            + previousWorkingRulesHeading
-            + previousWorkingRulesIntro
+            + previousRulesHeading
+            + previousRulesIntro
             + rules
             + split.suffix
     }
@@ -351,18 +289,26 @@ public struct RewriteConfiguration: Codable, Sendable, Equatable {
     /// - Parameter payload: the rules as a file held them.
     /// - Returns: the rules after that build's cap, CRLF repair and trim.
     private static func previousProducerRules(_ payload: String) -> String {
-        var lines = String(payload.prefix(maximumLegacyWorkingRulesLength))
+        var lines = String(payload.prefix(maximumLegacyRulesLength))
             .replacingOccurrences(of: "\r\n", with: "\n")
             .components(separatedBy: "\n")
         if let first = lines.first,
-           first.trimmingCharacters(in: .whitespaces).lowercased() == previousWorkingRulesHeading {
+           first.trimmingCharacters(in: .whitespaces).lowercased() == previousRulesHeading {
             lines.removeFirst()
         }
         return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// What the previous build wrote into the prompt's instruction, if that is
-    /// what a stored value is.
+    /// Whether a stored Agent prompt instruction is one the build before this
+    /// one generated.
+    ///
+    /// That build wrote a stored instruction for the Agent prompt from a
+    /// payload of rules, and a stored instruction outlives the template it
+    /// replaced: read as the person's own edit, the value it wrote would
+    /// outrank every template this build ships and the shipped prompt would
+    /// never reach the file. The values it could have written are therefore
+    /// recognised here and cleared when the file is read; anything else in the
+    /// field is the person's own edit and stays.
     ///
     /// Only values that build could have written are recognised, and they are
     /// recognised by rebuilding them with its own producer and requiring the
@@ -370,25 +316,22 @@ public struct RewriteConfiguration: Codable, Sendable, Equatable {
     /// section is compared the way that build compared rules, line by line and
     /// trimmed, so a trailing newline an editor added does not turn its own
     /// value into a person's. A user who typed exactly what the previous build
-    /// generated cannot be told apart from it; such an instruction is migrated.
-    /// Everything else is a person's edit and is returned as `nil`.
+    /// generated cannot be told apart from it; such an instruction is cleared.
     ///
     /// - Parameter stored: the instruction the file holds for the Agent prompt.
-    /// - Returns: the generated value it is, or `nil` when it is a person's.
-    private static func generatedPromptOverride(
-        in stored: String
-    ) -> GeneratedPromptOverride? {
-        if normalizedRules(stored) == normalizedRules(previousPromptWithoutWorkingRules) {
-            return .withoutRules
+    /// - Returns: `true` when that build generated the value.
+    private static func isGeneratedPromptOverride(_ stored: String) -> Bool {
+        if normalizedRules(stored) == normalizedRules(previousPromptWithoutRules) {
+            return true
         }
-        guard let split = previousPromptRulesSplit else { return nil }
+        guard let split = previousPromptRulesSplit else { return false }
         let opening = split.prefix
-            + previousWorkingRulesHeading
-            + previousWorkingRulesIntro
+            + previousRulesHeading
+            + previousRulesIntro
         guard stored.count > opening.count + split.suffix.count,
               stored.hasPrefix(opening),
               stored.hasSuffix(split.suffix)
-        else { return nil }
+        else { return false }
         let rules = String(stored.dropFirst(opening.count).dropLast(split.suffix.count))
         // The producer's own limits, stated before the rebuild: a payload past
         // its cap was cut, a payload with space at its ends was trimmed, and the
@@ -401,11 +344,11 @@ public struct RewriteConfiguration: Codable, Sendable, Equatable {
         // value from one a person typed, and it rejects the CRLF pair on its
         // own because the producer would have rewritten it.
         guard !rules.isEmpty,
-              rules.count <= maximumLegacyWorkingRulesLength,
+              rules.count <= maximumLegacyRulesLength,
               previousProducerRules(rules) == rules,
               previousProducerPrompt(rules: rules) == stored
-        else { return nil }
-        return .withRules(rules)
+        else { return false }
+        return true
     }
 
     /// One entry of the removed-style list, read without failing the list.
@@ -482,44 +425,9 @@ public struct RewriteConfiguration: Codable, Sendable, Equatable {
         return decoded
     }
 
-    /// The standing rules a file written with a separate working-rules block
-    /// asks for.
-    ///
-    /// The retired block held the same kind of text: rules Dot put under the
-    /// answer, never words of the speaker. A file that wrote its own rules and
-    /// left the block on becomes a file with the block the model never sees on,
-    /// carrying the person's text as it was stored. A file that turned the
-    /// block off, or that never changed the rules it shipped with, becomes a
-    /// file with the block off: there is nothing the person chose to keep.
-    ///
-    /// - Parameter container: the rewrite block being decoded.
-    /// - Returns: the settings to adopt, or `nil` when the file says nothing
-    ///   about the retired block or a value cannot be read.
-    private static func migratedLegacyStandingRules(
-        from container: KeyedDecodingContainer<CodingKeys>
-    ) -> (enabled: Bool, text: String)? {
-        let hasEnabled = container.contains(.workingRulesEnabled)
-        let hasRules = container.contains(.workingRules)
-        guard hasEnabled || hasRules else { return nil }
-        let enabled = (try? container.decodeIfPresent(Bool.self, forKey: .workingRulesEnabled)) ?? nil
-        let stored = (try? container.decodeIfPresent(String.self, forKey: .workingRules)) ?? nil
-        // A value this build cannot read says nothing about the rules, and a
-        // block written from a guess would be worse than none.
-        if hasEnabled, enabled == nil { return nil }
-        if hasRules, stored == nil { return nil }
-        guard enabled ?? true else { return (false, "") }
-        guard let stored else { return (false, "") }
-        let rules = String(stored.prefix(maximumLegacyWorkingRulesLength))
-        guard !normalizedRules(rules).isEmpty else { return (false, "") }
-        guard normalizedRules(rules) != normalizedRules(legacyDefaultWorkingRules) else {
-            return (false, "")
-        }
-        return (true, cappedStandingRules(rules))
-    }
-
     /// Rules compared by their lines rather than their spacing.
     ///
-    /// - Parameter text: a rules block.
+    /// - Parameter text: a text of rules.
     /// - Returns: the non-empty lines, trimmed and joined.
     private static func normalizedRules(_ text: String) -> String {
         text.replacingOccurrences(of: "\r\n", with: "\n")
@@ -569,43 +477,15 @@ public struct RewriteConfiguration: Codable, Sendable, Equatable {
             ?? []
         custom = Array(storedCustom.map(\.sanitized).prefix(CustomRewriteStyle.maximumCount))
         builtInInstructions = Self.decodeBuiltInInstructions(from: container)
-        // The build before this one turned the retired rules into a stored
-        // instruction for this style and saved no retired keys beside it. Left
-        // alone, that instruction would outrank every template this build
-        // ships, so a file it saved would never see the new prompt. The two
-        // values that build generated are therefore recognised and removed;
-        // anything else in the field is the person's own edit and stays.
-        let generated = builtInInstructions[RewriteStyleID.prompt.rawValue]
-            .flatMap(Self.generatedPromptOverride(in:))
-        if generated != nil {
+        // The build before this one generated a stored instruction for the
+        // Agent prompt from a payload of rules. Left alone, that instruction
+        // would outrank every template this build ships, so a file it saved
+        // would never see the new prompt. The values that build generated are
+        // therefore recognised and cleared; anything else in the field is the
+        // person's own edit and stays.
+        if let stored = builtInInstructions[RewriteStyleID.prompt.rawValue],
+           Self.isGeneratedPromptOverride(stored) {
             builtInInstructions[RewriteStyleID.prompt.rawValue] = nil
-        }
-        // The retired block is read only for a file that does not carry either
-        // of the keys that replaced it: a file this build wrote is answered by
-        // its own values, not by what an older build left beside them.
-        if container.contains(.standingRulesEnabled) || container.contains(.standingRules) {
-            standingRulesEnabled = ((try? container.decodeIfPresent(
-                Bool.self,
-                forKey: .standingRulesEnabled
-            )) ?? nil) ?? fallback.standingRulesEnabled
-            let stored = ((try? container.decodeIfPresent(String.self, forKey: .standingRules)) ?? nil)
-                ?? fallback.standingRules
-            standingRules = Self.cappedStandingRules(stored)
-        } else if let generated {
-            switch generated {
-            case .withoutRules:
-                standingRulesEnabled = false
-                standingRules = ""
-            case .withRules(let rules):
-                standingRulesEnabled = true
-                standingRules = Self.cappedStandingRules(rules)
-            }
-        } else if let migrated = Self.migratedLegacyStandingRules(from: container) {
-            standingRulesEnabled = migrated.enabled
-            standingRules = migrated.text
-        } else {
-            standingRulesEnabled = fallback.standingRulesEnabled
-            standingRules = fallback.standingRules
         }
         deletedBuiltIns = Self.decodeDeletedBuiltIns(from: container)
         // A style the person removed is not offered, even by a list that still
@@ -627,8 +507,6 @@ public struct RewriteConfiguration: Codable, Sendable, Equatable {
         if !deletedBuiltIns.isEmpty {
             try container.encode(deletedBuiltIns, forKey: .deletedBuiltIns)
         }
-        try container.encode(standingRulesEnabled, forKey: .standingRulesEnabled)
-        try container.encode(standingRules, forKey: .standingRules)
     }
 }
 

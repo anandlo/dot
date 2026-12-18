@@ -401,9 +401,8 @@ enum HUDPreview {
 
     /// The Agent prompt render's words.
     ///
-    /// The render is the model's own answer. Dot's standing rules are a block
-    /// the person writes and the model never sees, and they are off in a fresh
-    /// configuration, so the still shows the answer as the style produced it.
+    /// The render is the model's own answer: the still shows the answer as the
+    /// style produced it.
     private static var promptText: String {
         promptRewrite
     }
