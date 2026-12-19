@@ -451,7 +451,10 @@ final class RewriteRunner {
     /// A restored version may name a style the person has since removed, or one
     /// that cannot run right now. The version stays reviewable and the arrows
     /// still reach it; the rerun says why it cannot ask again instead of
-    /// inventing an instruction for a style that is gone.
+    /// inventing an instruction for a style that is gone. Both sentences are
+    /// information rather than a failure: no attempt was made and nothing
+    /// answered, so the note carries the information glyph and the same three
+    /// seconds as a failed rerun.
     func rerun(configuration: RewriteConfiguration) {
         guard let current = card,
               current.canDeliverSelected,
@@ -463,7 +466,8 @@ final class RewriteRunner {
             showNote(
                 configuration.style(for: styleID) == nil
                     ? Self.unavailableStyleNote
-                    : Self.unavailableNowNote
+                    : Self.unavailableNowNote,
+                kind: .information
             )
             Log.shared.info("rewrite.rerun.unavailable", ["style": .string(styleID)])
             return
