@@ -633,6 +633,119 @@ final class UIPreviewTests: XCTestCase {
         }
     }
 
+    /// The note strip that takes the chip row's place, on both materials.
+    ///
+    /// The four states are one card with a different row under the body: the
+    /// chips, the refusal the owner saw, a service that was never reached with
+    /// its retry, and the information note an inline edit leaves. Each is drawn
+    /// on Black and on Glass, where the strip lays a wash under its tint, and
+    /// every picture is the same card height because a note never resizes the
+    /// card.
+    func testTheRewriteNoteStripRendersOnBothMaterials() throws {
+        guard let value = DotMigration.environment("RENDER_UI_DIR"),
+              !value.isEmpty
+        else {
+            throw XCTSkip("Set DOT_RENDER_UI_DIR to render the rewrite note strip.")
+        }
+        let directory = URL(fileURLWithPath: value, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let states: [(state: HUDPreview.State, name: String)] = [
+            (.rewriteOffered, "hud-rewrite-chips"),
+            (.rewriteRefused, "hud-rewrite-refused"),
+            (.rewriteUnreachable, "hud-rewrite-unreachable"),
+            (.rewriteRebase, "hud-rewrite-rebase"),
+        ]
+        var sizes: [String: (width: Int, height: Int)] = [:]
+        for entry in states {
+            for material in [HUDMaterial.black, .glass] {
+                let suffix = material == .glass ? "-glass" : "-black"
+                let name = "\(entry.name)\(suffix)"
+                let image = try HUDPreview.render(state: entry.state, material: material)
+                let data = try XCTUnwrap(
+                    image.representation(using: .png, properties: [:]),
+                    "\(name) could not be encoded"
+                )
+                try data.write(
+                    to: directory.appendingPathComponent("\(name).png"),
+                    options: .atomic
+                )
+                sizes[name] = (image.pixelsWide, image.pixelsHigh)
+                XCTAssertGreaterThan(data.count, 10_240, "\(name).png is too small")
+            }
+        }
+        let heights = Set(sizes.values.map(\.height))
+        XCTAssertEqual(
+            heights.count,
+            1,
+            "a note changed the card's height: \(sizes)"
+        )
+        let widths = Set(sizes.values.map(\.width))
+        XCTAssertEqual(widths.count, 1, "a note changed the card's width: \(sizes)")
+    }
+
+    /// The note strip on Glass, composited by the window server.
+    ///
+    /// `HUDPreview.render` draws the card into a bitmap with no window behind
+    /// it, so the system's Liquid Glass material has nothing to sample and the
+    /// Glass card comes out as its own black shape. The strip's black wash only
+    /// means anything over the material, so these four pictures are taken
+    /// through an offscreen window over a patterned backdrop, the way the glass
+    /// tests take theirs.
+    func testTheRewriteNoteStripRendersOnCompositedGlass() throws {
+        guard let value = DotMigration.environment("RENDER_UI_DIR"),
+              !value.isEmpty
+        else {
+            throw XCTSkip("Set DOT_RENDER_UI_DIR to render the rewrite note strip on Glass.")
+        }
+        let directory = URL(fileURLWithPath: value, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let states: [(state: HUDPreview.State, name: String)] = [
+            (.rewriteOffered, "hud-rewrite-chips-glass-live"),
+            (.rewriteRefused, "hud-rewrite-refused-glass-live"),
+            (.rewriteUnreachable, "hud-rewrite-unreachable-glass-live"),
+            (.rewriteRebase, "hud-rewrite-rebase-glass-live"),
+        ]
+        let margin: CGFloat = 24
+        for entry in states {
+            let model = HUDPreview.makeModel(state: entry.state)
+            model.material = .glass
+            let size = model.cardSize
+            let canvas = CGSize(
+                width: size.width + 2 * margin,
+                height: size.height + 2 * margin
+            )
+            let view = ZStack {
+                GlassBackdrop.colour
+                HUDView(
+                    model: model,
+                    showsShadow: false,
+                    animated: false,
+                    actions: HUDPreview.previewActions
+                )
+                .frame(width: size.width, height: size.height)
+            }
+            .frame(width: canvas.width, height: canvas.height)
+            let window = WindowCapture.show(view, size: canvas)
+            defer { WindowCapture.hide(window) }
+            let picture = try XCTUnwrap(
+                WindowCapture.capture(window),
+                "the window server returned no picture of \(entry.name)"
+            )
+            try WindowCapture.requireUsableCapture(picture, requiresContent: true)
+            XCTAssertTrue(
+                WindowCapture.write(
+                    picture,
+                    to: directory.appendingPathComponent("\(entry.name).png")
+                ),
+                "\(entry.name).png was not written"
+            )
+            print(
+                "glass render \(entry.name): \(picture.width)x\(picture.height) px "
+                    + "for a \(Int(canvas.width))x\(Int(canvas.height)) pt canvas"
+            )
+        }
+    }
+
     private func bitmap(in url: URL) throws -> NSBitmapImageRep {
         let data = try Data(contentsOf: url)
         return try XCTUnwrap(NSBitmapImageRep(data: data), "\(url.lastPathComponent) is not a PNG")

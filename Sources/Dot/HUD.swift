@@ -4151,6 +4151,24 @@ final class HUD {
         return aligned == next
     }
 
+    /// How a note under the body is announced to VoiceOver.
+    ///
+    /// It is the HUD's own announcement path, the one the action feedback
+    /// uses. A test replaces the closure to read what would have been said
+    /// without posting to the system.
+    static var announce: (String, RewriteCard.NoteKind) -> Void = { note, kind in
+        NSAccessibility.post(
+            element: NSApp as Any,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: note,
+                .priority: (kind == .failure
+                    ? NSAccessibilityPriorityLevel.high
+                    : NSAccessibilityPriorityLevel.medium).rawValue,
+            ]
+        )
+    }
+
     /// Publishes a held draft at the start of a frame, when it still belongs
     /// to the card on screen.
     private func publishPendingDraft() {
@@ -4177,6 +4195,13 @@ final class HUD {
             model.rewriteEnding = RewriteEnding(styleID: styleID, at: CACurrentMediaTime())
         }
         model.rewrite = card
+        // A note is the only place the card says why a rewrite did not finish,
+        // and the card never moves to point at it: VoiceOver gets the sentence
+        // when it appears, urgently for a failure and quietly for information.
+        // The same sentence shown again is the same note and says nothing new.
+        if let note = card?.note, note != previous?.note {
+            Self.announce(note, card?.noteKind ?? .failure)
+        }
         if previous?.selectedVersionID != card?.selectedVersionID {
             clearActionFeedback()
         }
@@ -4238,19 +4263,13 @@ final class HUD {
             let bodyText = rewrite.bodyText
             contentHeight = transcriptContentHeight(text: bodyText.isEmpty ? text : bodyText)
         }
-        // A failure is reported on the card that is already open: its note
-        // takes its line out of the body's viewport instead of growing the
-        // card, so the chips cannot be pushed past the bottom edge in the frame
-        // the failure arrives. Every other note grows the card as it always has.
-        let noteReserve = rewrite.phase == .failed && rewrite.note != nil
-            ? HUDRewriteLayout.extraHeight(showsChips: rewrite.showsChips, noteLines: 1)
-                - HUDRewriteLayout.extraHeight(showsChips: rewrite.showsChips, noteLines: 0)
-            : 0
-        // One budget for the header, the body and every row under it.
+        // One budget for the header, the body and every row under it. The
+        // note strip takes the chip row's place, so a note never changes the
+        // number `extra` is: the card is the same height with and without one.
         let body = min(
             HUDTranscript.bodyHeight(contentHeight: contentHeight),
-            HUDRewriteLayout.maximumBodyHeight(extraHeight: extra - noteReserve)
-        ) - noteReserve
+            HUDRewriteLayout.maximumBodyHeight(extraHeight: extra)
+        )
         return CGSize(
             width: HUDState.transcriptWidth,
             height: HUDTheme.headerHeight + 1 + max(0, body) + extra
@@ -4261,7 +4280,7 @@ final class HUD {
     static func rewriteExtraHeight(_ card: RewriteCard) -> CGFloat {
         HUDRewriteLayout.extraHeight(
             showsChips: card.showsChips,
-            noteLines: card.note == nil ? 0 : 1
+            showsNote: card.note != nil
         )
     }
 

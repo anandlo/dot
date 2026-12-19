@@ -961,6 +961,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.chooseRewrite(style)
         }
         actions.cancelRewrite = { [weak self] in self?.rewrite.cancelStream() }
+        actions.noteHover = { [weak self] inside in self?.rewrite.noteHover(inside) }
+        actions.dismissNote = { [weak self] in self?.rewrite.dismissNote() }
         actions.undoRewrite = { [weak self] in self?.rewrite.undo() }
         hud.actions = actions
         rewrite.onChange = { [weak self] card in
