@@ -204,34 +204,83 @@ extension HUDView {
         return "Version \(index) of \(card.versions.count)"
     }
 
-    /// Everything under the body: the note and the version row.
+    /// Everything under the body: one row, either the chips or the strip that
+    /// says why a rewrite did not finish.
+    ///
+    /// The strip takes the chip row's place in the same 24 points, so a note
+    /// never changes the card's height: nothing grows when it arrives and
+    /// nothing shrinks when it goes, and the body keeps its lines.
     @ViewBuilder
     func rewriteSection(_ card: RewriteCard) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let note = card.note {
-                Text(note)
-                    .font(DotType.font(HUDRewriteLayout.noteFontSize, .regular))
-                    .hudInk(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, HUDTheme.padding)
-                    .padding(.top, HUDRewriteLayout.noteGap)
+        if card.showsChips || card.note != nil {
+            let still = reduceMotion || DotMotion.reducesMotion
+            ZStack(alignment: .leading) {
+                if let note = card.note {
+                    noteStrip(card, note: note, still: still)
+                        .transition(
+                            still
+                                ? .identity
+                                : .asymmetric(
+                                    insertion: .opacity
+                                        .combined(with: .scale(scale: RewriteNoteMotion.entryScale))
+                                        .animation(RewriteNoteMotion.entry),
+                                    removal: .opacity
+                                        .combined(with: .scale(scale: RewriteNoteMotion.entryScale))
+                                        .animation(RewriteNoteMotion.exit)
+                                )
+                        )
+                } else {
+                    chipRow(card)
+                        .transition(
+                            still
+                                ? .identity
+                                : .asymmetric(
+                                    insertion: .opacity.animation(RewriteNoteMotion.exit),
+                                    removal: .opacity.animation(RewriteNoteMotion.chipsOut)
+                                )
+                        )
+                }
             }
-
-            if card.showsChips {
-                chipRow(card)
-                    .padding(.horizontal, HUDTheme.padding)
-                    .padding(.top, card.note == nil
-                        ? HUDRewriteLayout.rowTopGap
-                        : HUDRewriteLayout.rowGap)
-            }
+            .frame(height: HUDRewriteLayout.chipHeight)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, HUDTheme.padding)
+            .padding(.top, HUDRewriteLayout.rowTopGap)
+            .padding(.bottom, HUDState.verticalPadding)
+            .animation(
+                still ? nil : RewriteNoteMotion.entry,
+                value: RewriteNoteRowKey(note: card.note, kind: card.noteKind)
+            )
         }
-        .padding(.bottom, HUDRewriteLayout.extraHeight(
-            showsChips: card.showsChips,
-            noteLines: noteLineCount(card)
-        ) > 0 ? HUDState.verticalPadding : 0)
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The strip that stands in for the chips while a note is up.
+    ///
+    /// The retry is offered only when the runner says it could succeed, and it
+    /// calls what the style's own chip calls. The pointer's presence is passed
+    /// on, because the strip is the only place the failure is explained and the
+    /// countdown behind it holds while a person is reading it.
+    ///
+    /// - Parameters:
+    ///   - card: the layer the card is drawing.
+    ///   - note: the sentence the note carries.
+    ///   - still: whether motion is reduced.
+    /// - Returns: the strip, in the row's 24 points.
+    @ViewBuilder
+    func noteStrip(_ card: RewriteCard, note: String, still: Bool) -> some View {
+        let retryStyle = card.noteRetryStyleID.flatMap { id in
+            card.choices.first { $0.id == id }
+        }
+        RewriteNoteStrip(
+            note: note,
+            kind: card.noteKind,
+            onGlass: model.material == .glass,
+            reduceMotion: still,
+            retry: retryStyle.map { style in
+                (title: style.title, perform: { actions.rewrite?(style) })
+            },
+            dismiss: { actions.dismissNote?() },
+            hover: { inside in actions.noteHover?(inside) }
+        )
     }
 
     /// The pinned original, the scrollable style chips and the arrows, in one
@@ -245,10 +294,186 @@ extension HUDView {
             actions: actions
         )
     }
+}
 
-    /// How many lines the section under the body draws.
-    func noteLineCount(_ card: RewriteCard) -> Int {
-        card.note == nil ? 0 : 1
+/// The motion of the strip that takes the chip row's place.
+///
+/// The strip arrives over the 160 ms curve the card's tooltip uses, the chips
+/// it replaces fade out faster, and the strip leaves over 180 ms while the
+/// chips fade back in under it. Nothing here animates the card's size: the
+/// strip and the chips are one row of the same height.
+enum RewriteNoteMotion {
+    /// The curve the strip arrives on.
+    static let entry = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.16)
+    /// The curve the strip leaves on, and the chips come back on.
+    static let exit = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.18)
+    /// How long the chips take to fade out under the arriving strip.
+    static let chipsOut = Animation.easeOut(duration: 0.12)
+    /// How far the strip is scaled as it arrives and as it leaves.
+    static let entryScale: CGFloat = 0.98
+}
+
+/// What the note row's animation is keyed by.
+///
+/// The note's text and its kind, so the same sentence shown again animates
+/// nothing while the countdown behind it restarts, and a second note changes
+/// only the strip's content.
+struct RewriteNoteRowKey: Equatable {
+    var note: String?
+    var kind: RewriteCard.NoteKind
+}
+
+/// The strip that takes the chip row's place while a note is up.
+///
+/// One capsule the width of the row: the note's glyph, its sentence in the
+/// card's primary ink, and at the trailing end a retry when one could succeed
+/// and always a dismiss. The strip is the only place Dot says why a rewrite did
+/// not finish, so it is also the thing that holds the note on screen while the
+/// pointer rests on it.
+struct RewriteNoteStrip: View {
+    let note: String
+    let kind: RewriteCard.NoteKind
+    /// Whether the strip is drawn on the Glass material.
+    let onGlass: Bool
+    let reduceMotion: Bool
+    /// The retry, when a click could succeed, with the title of the style it
+    /// runs. `nil` for a refusal a retry cannot answer.
+    var retry: (title: String, perform: () -> Void)?
+    let dismiss: () -> Void
+    let hover: (Bool) -> Void
+
+    /// The capsule's tint.
+    ///
+    /// A failure is the warning colour at a wash, information is the card's own
+    /// ink at a quieter one, so the two read apart at a glance without either
+    /// competing with the words.
+    private var tint: Color {
+        kind == .failure
+            ? HUDTheme.warning.opacity(0.14)
+            : HUDTheme.ink.opacity(0.08)
+    }
+
+    /// The capsule's fill: the tint, over a black wash on Glass.
+    ///
+    /// The system material is lighter than the card's own surface, so a tint
+    /// laid straight on it reads as neither the warning nor the card's ink.
+    @ViewBuilder
+    private var fill: some View {
+        ZStack {
+            if onGlass {
+                Capsule(style: .circular)
+                    .fill(Color.black.opacity(0.50))
+            }
+            Capsule(style: .circular)
+                .fill(tint)
+        }
+    }
+
+    /// The note's glyph, in the warning colour for a failure and the card's
+    /// secondary ink for information.
+    @ViewBuilder
+    private var glyph: some View {
+        if kind == .failure {
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(DotType.font(12, .medium))
+                .foregroundStyle(HUDTheme.warning)
+        } else {
+            Image(systemName: "info.circle")
+                .font(DotType.font(12, .medium))
+                .hudInk(.secondary)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            glyph
+                .frame(width: HUDRewriteLayout.noteGlyphWidth)
+                .accessibilityHidden(true)
+
+            // The id is the sentence, so a second note crosses over to its own
+            // words inside the strip rather than swapping them in place.
+            Text(note)
+                .font(DotType.font(HUDRewriteLayout.noteFontSize, .regular))
+                .hudInk(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, HUDRewriteLayout.noteGlyphGap)
+                .padding(.trailing, HUDRewriteLayout.noteControlGap)
+                .id(note)
+                .transition(.opacity.animation(reduceMotion ? nil : RewriteNoteMotion.entry))
+
+            if let retry {
+                RewriteNoteButton(
+                    symbol: "arrow.clockwise",
+                    label: "Try again",
+                    reduceMotion: reduceMotion,
+                    perform: retry.perform
+                )
+                    .help("Run \(retry.title) again")
+            }
+
+            RewriteNoteButton(
+                symbol: "xmark",
+                label: "Dismiss",
+                glyphSize: 9,
+                reduceMotion: reduceMotion,
+                perform: dismiss
+            )
+        }
+        .padding(.leading, HUDRewriteLayout.chipHPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: HUDRewriteLayout.chipHeight)
+        .background(fill)
+        .contentShape(Capsule(style: .circular))
+        .onHover { hover($0) }
+    }
+}
+
+/// One control at the trailing end of the note strip.
+///
+/// It is the version arrows' 24 point target and their quiet ink, which rises
+/// to the primary ink while the pointer is on it. A click is the only way in:
+/// nothing here takes the keyboard's focus, so the HUD's key window during an
+/// inline edit never draws a focus ring on a note.
+struct RewriteNoteButton: View {
+    let symbol: String
+    let label: String
+    /// The glyph's point size.
+    var glyphSize: CGFloat = 9.5
+    /// The weight the glyph is drawn at.
+    var weight: DotType.Weight = .semibold
+    let reduceMotion: Bool
+    let perform: () -> Void
+
+    @Environment(\.hudUsesSystemInk) private var usesSystemInk
+    @State private var hovering = false
+
+    /// The glyph's ink: quiet until the pointer is on the control, then the
+    /// card's primary ink.
+    private var ink: AnyShapeStyle {
+        if hovering {
+            return usesSystemInk ? AnyShapeStyle(.primary) : AnyShapeStyle(HUDTheme.ink)
+        }
+        return usesSystemInk ? AnyShapeStyle(.secondary) : AnyShapeStyle(HUDTheme.ink2)
+    }
+
+    var body: some View {
+        Button(action: perform) {
+            Image(systemName: symbol)
+                .font(DotType.font(glyphSize, weight))
+                .foregroundStyle(ink)
+                .frame(
+                    width: HUDRewriteLayout.versionArrowWidth,
+                    height: HUDRewriteLayout.chipHeight
+                )
+                .contentShape(Rectangle())
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
+        }
+        .buttonStyle(DotPressStyle())
+        .onHover { hovering = $0 }
+        .accessibilityLabel(Text(label))
     }
 }
 

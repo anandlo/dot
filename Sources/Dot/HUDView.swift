@@ -58,6 +58,10 @@ struct HUDActions {
     var rewrite: ((RewriteStyle) -> Void)? = nil
     /// Stops the rewrite that is running.
     var cancelRewrite: (() -> Void)? = nil
+    /// Holds the note's countdown while the pointer is inside its strip.
+    var noteHover: ((Bool) -> Void)? = nil
+    /// Clears the note under the body now.
+    var dismissNote: (() -> Void)? = nil
     /// Legacy anchored undo. Kept for the dead internal path; a cursor paste
     /// never sets `canUndo`, so the button is not drawn.
     var undoRewrite: (() -> Void)? = nil

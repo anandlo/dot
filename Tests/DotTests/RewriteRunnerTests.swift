@@ -1158,6 +1158,414 @@ final class RewriteRunnerTests: XCTestCase {
         }
     }
 
+    // MARK: - The reason a rewrite was refused
+
+    /// What OpenCode Go answers when the weekly allowance is spent.
+    ///
+    /// The message names the way out: wait for the reset, or have an owner turn
+    /// on Use balance. The card has one line for it and the log has one line.
+    private static let openCodeRefusal = "OpenCode Go usage limit reached (weekly, resets in 3d 13h). To keep going now, an owner or admin can turn on Use balance at https://opencode.ai/console/org_X/go (it switches back to your Go allowance when the limit resets)."
+
+    /// The card names the service's reason for a 429 instead of the generic
+    /// sentence, and the reason is the first sentence of what the service said.
+    func testAFourTwoNineRefusalShowsTheServiceReasonOnTheCard() async {
+        let failing = RewriteStreamSpy(
+            deltas: [],
+            error: ProviderError.rejected(status: 429, message: Self.openCodeRefusal)
+        )
+        let local = makeRunner(factory: RewriteFactorySpy(provider: failing))
+        XCTAssertTrue(begin(runner: local))
+        local.choose(.concise, configuration: configuration)
+        await expectTrue { self.cards.contains { $0.note != nil } }
+        XCTAssertEqual(
+            cards.compactMap(\.note).last,
+            "Rewrite refused: OpenCode Go usage limit reached (weekly, resets in 3d 13h)."
+        )
+        XCTAssertEqual(local.card?.phase, .offered)
+        XCTAssertEqual(local.card?.versions.count, 1, "a refused rewrite became a version")
+    }
+
+    /// A refusal with no body still names the status, so a spent allowance can
+    /// be told from a key the service does not accept.
+    func testARefusalWithoutAMessageNamesTheStatus() async {
+        let failing = RewriteStreamSpy(
+            deltas: [],
+            error: ProviderError.rejected(status: 401, message: nil)
+        )
+        let local = makeRunner(factory: RewriteFactorySpy(provider: failing))
+        XCTAssertTrue(begin(runner: local))
+        local.choose(.concise, configuration: configuration)
+        await expectTrue { local.card?.note != nil }
+        XCTAssertEqual(local.card?.note, "Rewrite refused (HTTP 401).")
+    }
+
+    /// A service Dot never reached is a different sentence from a refusal: the
+    /// request arrived nowhere, so there is no reason to quote.
+    func testAnUnreachableServiceSaysSoOnTheCard() async {
+        let failing = RewriteStreamSpy(deltas: [], error: ProviderError.transport("offline"))
+        let local = makeRunner(factory: RewriteFactorySpy(provider: failing))
+        XCTAssertTrue(begin(runner: local))
+        local.choose(.concise, configuration: configuration)
+        await expectTrue { local.card?.note != nil }
+        XCTAssertEqual(local.card?.note, "Couldn't reach the service for the rewrite.")
+    }
+
+    /// The reason outlasts the note a generic failure leaves, because it is the
+    /// only place Dot says what to do about the refusal.
+    func testTheRefusalNoteOutlastsTheFailureNote() async {
+        let failing = RewriteStreamSpy(
+            deltas: [],
+            error: ProviderError.rejected(status: 429, message: Self.openCodeRefusal)
+        )
+        let local = makeRunner(
+            factory: RewriteFactorySpy(provider: failing),
+            timing: RewriteRunner.Timing(
+                total: 2,
+                firstToken: 1,
+                failureNote: 0.05,
+                reasonNote: 0.3
+            )
+        )
+        XCTAssertTrue(begin(runner: local))
+        local.choose(.concise, configuration: configuration)
+        await expectTrue { local.card?.note != nil }
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(
+            local.card?.note,
+            "Rewrite refused: OpenCode Go usage limit reached (weekly, resets in 3d 13h).",
+            "the refusal note went when the failure note's time ran out"
+        )
+        try? await Task.sleep(for: .milliseconds(400))
+        XCTAssertNil(local.card?.note, "the refusal note stayed past its own time")
+    }
+
+    /// An error Dot did not raise itself keeps the generic sentence and the
+    /// failure note's own time: there is no reason in it to repeat.
+    func testAnUnknownErrorKeepsTheGenericNoteAndTheFailureTime() async {
+        let failing = RewriteStreamSpy(deltas: [], error: UnrecognisedFailure())
+        let local = makeRunner(
+            factory: RewriteFactorySpy(provider: failing),
+            timing: RewriteRunner.Timing(
+                total: 2,
+                firstToken: 1,
+                failureNote: 0.05,
+                reasonNote: 0.3
+            )
+        )
+        XCTAssertTrue(begin(runner: local))
+        local.choose(.formal, configuration: configuration)
+        await expectTrue { local.card?.note != nil }
+        XCTAssertEqual(local.card?.note, RewriteCard.failureNote)
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertNil(local.card?.note, "an unknown error's note stayed for the reason's time")
+    }
+
+    /// A failure Dot has no explanation for.
+    private struct UnrecognisedFailure: Error {}
+
+    /// The log keeps the status and the reason a refusal came with, and never
+    /// the words that were being rewritten.
+    func testARefusalWritesTheStatusAndTheServiceReasonToTheLog() async throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("dot-rewrite-refusal-log-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let previousLogURL = Log.shared.url
+        let logURL = directory.appendingPathComponent(Log.fileName)
+        XCTAssertTrue(Log.shared.openFile(at: logURL), "the test log could not be opened")
+        defer {
+            Log.shared.flush()
+            if let previousLogURL { _ = Log.shared.openFile(at: previousLogURL) }
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        let failing = RewriteStreamSpy(
+            deltas: [],
+            error: ProviderError.rejected(status: 429, message: Self.openCodeRefusal)
+        )
+        let local = makeRunner(factory: RewriteFactorySpy(provider: failing))
+        XCTAssertTrue(begin(runner: local))
+        local.choose(.concise, configuration: configuration)
+        await expectTrue { local.card?.note != nil }
+
+        Log.shared.flush()
+        let text = try String(contentsOf: logURL, encoding: .utf8)
+        let line = try XCTUnwrap(
+            text.split(separator: "\n").map(String.init)
+                .first { $0.contains("\"event\":\"rewrite.attempt.failed\"") },
+            "no rewrite.attempt.failed line was written"
+        )
+        XCTAssertTrue(line.contains("\"reason\":\"rejected\""), line)
+        XCTAssertTrue(line.contains("\"status\":429"), line)
+        XCTAssertTrue(
+            line.contains("\"detail\":\"OpenCode Go usage limit reached"),
+            "the service's reason was not logged: \(line)"
+        )
+        XCTAssertTrue(line.contains("\"style\":\"concise\""), line)
+        XCTAssertTrue(line.contains("\"model\":\"claude-3-5-haiku-20241022\""), line)
+        XCTAssertFalse(line.contains(original), "a log line carried the transcript's words: \(line)")
+    }
+
+    /// An answer with nothing in it is logged as its own reason: nothing went
+    /// wrong with the service, and the card still only says the rewrite did not
+    /// finish.
+    func testAnEmptyAnswerIsLoggedAndKeepsTheFailureNote() async throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("dot-rewrite-empty-log-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let previousLogURL = Log.shared.url
+        let logURL = directory.appendingPathComponent(Log.fileName)
+        XCTAssertTrue(Log.shared.openFile(at: logURL), "the test log could not be opened")
+        defer {
+            Log.shared.flush()
+            if let previousLogURL { _ = Log.shared.openFile(at: previousLogURL) }
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        let empty = RewriteStreamSpy(deltas: [])
+        let local = makeRunner(
+            factory: RewriteFactorySpy(provider: empty),
+            timing: RewriteRunner.Timing(
+                total: 2,
+                firstToken: 1,
+                failureNote: 0.05,
+                reasonNote: 0.3
+            )
+        )
+        XCTAssertTrue(begin(runner: local))
+        local.choose(.formal, configuration: configuration)
+        await expectTrue { local.card?.note != nil }
+        XCTAssertEqual(local.card?.note, RewriteCard.failureNote)
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertNil(local.card?.note, "the empty answer's note stayed for the reason's time")
+
+        Log.shared.flush()
+        let text = try String(contentsOf: logURL, encoding: .utf8)
+        let line = try XCTUnwrap(
+            text.split(separator: "\n").map(String.init)
+                .first { $0.contains("\"event\":\"rewrite.attempt.failed\"") },
+            "no rewrite.attempt.failed line was written"
+        )
+        XCTAssertTrue(line.contains("\"reason\":\"empty_answer\""), line)
+        XCTAssertTrue(line.contains("\"style\":\"formal\""), line)
+        XCTAssertTrue(line.contains("\"model\":\"claude-3-5-haiku-20241022\""), line)
+        XCTAssertFalse(line.contains("\"status\""), "an empty answer carried an HTTP status: \(line)")
+    }
+
+    /// Every kind of provider failure has its own name in the log, and the
+    /// detail is what the service said or the error's own type.
+    func testEveryProviderFailureIsNamedInItsLogFields() {
+        let refusal = RewriteRunner.failureFields(
+            for: ProviderError.rejected(status: 503, message: "overloaded"),
+            style: "concise",
+            model: "a-model"
+        )
+        XCTAssertEqual(logText(refusal["reason"]), "rejected")
+        XCTAssertEqual(logText(refusal["status"]), "503")
+        XCTAssertEqual(logText(refusal["detail"]), "overloaded")
+
+        let silentRefusal = RewriteRunner.failureFields(
+            for: ProviderError.rejected(status: 401, message: nil),
+            style: "concise",
+            model: "a-model"
+        )
+        XCTAssertEqual(logText(silentRefusal["reason"]), "rejected")
+        XCTAssertEqual(logText(silentRefusal["status"]), "401")
+        XCTAssertNil(logText(silentRefusal["detail"]), "a refusal with no body logged a detail")
+
+        let cases: [(ProviderError, String, String?)] = [
+            (.transport("offline"), "transport", "offline"),
+            (.missingCredential("Add a key."), "missing_credential", "Add a key."),
+            (.invalidResponse("no HTTP status"), "invalid_response", "no HTTP status"),
+            (.unavailable("There is no provider."), "unavailable", "There is no provider."),
+            (.unsupported("This provider needs macOS 15."), "unsupported", "This provider needs macOS 15."),
+            (.noSpeech, "no_speech", nil),
+        ]
+        for (error, reason, detail) in cases {
+            let fields = RewriteRunner.failureFields(for: error, style: "formal", model: "a-model")
+            XCTAssertEqual(logText(fields["reason"]), reason, "\(error)")
+            XCTAssertEqual(logText(fields["detail"]), detail, "\(error)")
+            XCTAssertNil(logText(fields["status"]), "\(error) logged a status")
+            XCTAssertEqual(logText(fields["style"]), "formal", "\(error)")
+            XCTAssertEqual(logText(fields["model"]), "a-model", "\(error)")
+        }
+
+        let unknown = RewriteRunner.failureFields(
+            for: UnrecognisedFailure(),
+            style: "concise",
+            model: "a-model"
+        )
+        XCTAssertEqual(logText(unknown["reason"]), "error")
+        XCTAssertEqual(logText(unknown["detail"]), "UnrecognisedFailure")
+        XCTAssertNil(logText(unknown["status"]))
+    }
+
+    /// A log field as text, so a field can be compared without a conformance
+    /// added to the logger's own value type.
+    private func logText(_ value: LogValue?) -> String? {
+        guard let value else { return nil }
+        switch value {
+        case .string(let text): return text
+        case .int(let number): return String(number)
+        case .double(let number): return String(number)
+        case .bool(let flag): return String(flag)
+        case .null: return nil
+        }
+    }
+
+    // MARK: - The note's kind, its retry and its countdown
+
+    /// A refusal the service will repeat carries the failure mark and no retry.
+    func testARefusedFourTwoNineIsAFailureWithNoRetry() async {
+        let failing = RewriteStreamSpy(
+            deltas: [],
+            error: ProviderError.rejected(status: 429, message: Self.openCodeRefusal)
+        )
+        let local = makeRunner(factory: RewriteFactorySpy(provider: failing))
+        XCTAssertTrue(begin(runner: local))
+        local.choose(.concise, configuration: configuration)
+        await expectTrue { local.card?.note != nil }
+        XCTAssertEqual(local.card?.noteKind, .failure)
+        XCTAssertNil(
+            local.card?.noteRetryStyleID,
+            "a spent allowance offered a retry the service would refuse again"
+        )
+    }
+
+    /// A service that failed on its own side offers a retry of the style that
+    /// was running.
+    func testAServerFailureOffersARetryOfTheRunningStyle() async {
+        let failing = RewriteStreamSpy(
+            deltas: [],
+            error: ProviderError.rejected(status: 503, message: "overloaded")
+        )
+        let local = makeRunner(factory: RewriteFactorySpy(provider: failing))
+        XCTAssertTrue(begin(runner: local))
+        local.choose(.formal, configuration: configuration)
+        await expectTrue { local.card?.note != nil }
+        XCTAssertEqual(local.card?.note, "Rewrite refused: overloaded")
+        XCTAssertEqual(local.card?.noteKind, .failure)
+        XCTAssertEqual(local.card?.noteRetryStyleID, RewriteStyle.formal.id)
+    }
+
+    /// A service Dot never reached offers the retry too: the request never
+    /// arrived, so the same style may well go through next time.
+    func testATransportFailureOffersARetryOfTheRunningStyle() async {
+        let failing = RewriteStreamSpy(deltas: [], error: ProviderError.transport("offline"))
+        let local = makeRunner(factory: RewriteFactorySpy(provider: failing))
+        XCTAssertTrue(begin(runner: local))
+        local.choose(.formal, configuration: configuration)
+        await expectTrue { local.card?.note != nil }
+        XCTAssertEqual(local.card?.note, "Couldn't reach the service for the rewrite.")
+        XCTAssertEqual(local.card?.noteKind, .failure)
+        XCTAssertEqual(local.card?.noteRetryStyleID, RewriteStyle.formal.id)
+    }
+
+    /// An error Dot knows nothing about keeps the generic sentence and still
+    /// offers the retry.
+    func testAnUnknownErrorOffersARetryOfTheRunningStyle() async {
+        let failing = RewriteStreamSpy(deltas: [], error: UnrecognisedFailure())
+        let local = makeRunner(factory: RewriteFactorySpy(provider: failing))
+        XCTAssertTrue(begin(runner: local))
+        local.choose(.formal, configuration: configuration)
+        await expectTrue { local.card?.note != nil }
+        XCTAssertEqual(local.card?.note, RewriteCard.failureNote)
+        XCTAssertEqual(local.card?.noteKind, .failure)
+        XCTAssertEqual(local.card?.noteRetryStyleID, RewriteStyle.formal.id)
+    }
+
+    /// A cut-off answer offers the retry, because a longer cap or another
+    /// answer may complete it.
+    func testACutOffAnswerOffersARetryOfTheRunningStyle() async {
+        let provider = ScriptedChatProvider(events: [
+            .textDelta(rewritten),
+            .done(.length),
+        ])
+        let local = makeRunner(factory: ScriptedRewriteFactory(provider: provider))
+        XCTAssertTrue(begin(runner: local))
+        local.choose(.concise, configuration: configuration)
+        await expectTrue { local.card?.note != nil }
+        XCTAssertEqual(local.card?.note, RewriteCard.truncationNote)
+        XCTAssertEqual(local.card?.noteRetryStyleID, RewriteStyle.concise.id)
+    }
+
+    /// The note that explains cleared versions is information, with no retry,
+    /// and the next note that replaces it is a failure again.
+    func testARebaseIsInformationWithNoRetry() async {
+        XCTAssertTrue(begin())
+        runner.choose(.concise, configuration: configuration)
+        await expectTrue { self.generated() }
+        runner.rebaseOriginal("Send the report to Priya by 5 pm.")
+        XCTAssertEqual(runner.card?.note, RewriteCard.rebaseNote)
+        XCTAssertEqual(runner.card?.noteKind, .information)
+        XCTAssertNil(runner.card?.noteRetryStyleID)
+
+        // A refusal after it carries its own kind and retry: nothing of the
+        // information note is left on the card.
+        let failing = RewriteStreamSpy(
+            deltas: [],
+            error: ProviderError.rejected(status: 429, message: Self.openCodeRefusal)
+        )
+        let local = makeRunner(factory: RewriteFactorySpy(provider: failing))
+        XCTAssertTrue(begin(runner: local))
+        local.choose(.concise, configuration: configuration)
+        await expectTrue { local.card?.note != nil }
+        local.dismissNote()
+        XCTAssertNil(local.card?.note)
+        XCTAssertEqual(local.card?.noteKind, .failure, "the cleared note kept the information's kind")
+        XCTAssertNil(local.card?.noteRetryStyleID)
+    }
+
+    /// Dismissing the note clears it now and stops the countdown behind it, so
+    /// the countdown cannot take a later note away.
+    func testDismissingANoteStopsItsCountdown() async {
+        let refusal = RewriteStreamSpy(
+            deltas: [],
+            error: ProviderError.rejected(status: 429, message: Self.openCodeRefusal)
+        )
+        let unknown = RewriteStreamSpy(deltas: [], error: UnrecognisedFailure())
+        let factory = RewriteFactorySpy(provider: refusal)
+        factory.queue = [unknown]
+        let local = makeRunner(
+            factory: factory,
+            timing: RewriteRunner.Timing(total: 2, firstToken: 1, failureNote: 5, reasonNote: 0.2)
+        )
+        XCTAssertTrue(begin(runner: local))
+        local.choose(.concise, configuration: configuration)
+        await expectTrue { local.card?.note != nil }
+        local.dismissNote()
+        XCTAssertNil(local.card?.note)
+
+        local.choose(.formal, configuration: configuration)
+        await expectTrue { local.card?.note == RewriteCard.failureNote }
+        try? await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(
+            local.card?.note,
+            RewriteCard.failureNote,
+            "the dismissed note's countdown cleared the note after it"
+        )
+    }
+
+    /// The countdown holds while the pointer is on the strip and goes on with
+    /// the time that was left when it leaves.
+    func testTheNoteCountdownHoldsWhileThePointerIsOnTheStrip() async {
+        let failing = RewriteStreamSpy(
+            deltas: [],
+            error: ProviderError.rejected(status: 429, message: Self.openCodeRefusal)
+        )
+        let local = makeRunner(
+            factory: RewriteFactorySpy(provider: failing),
+            timing: RewriteRunner.Timing(total: 2, firstToken: 1, failureNote: 5, reasonNote: 0.2)
+        )
+        XCTAssertTrue(begin(runner: local))
+        local.choose(.concise, configuration: configuration)
+        await expectTrue { local.card?.note != nil }
+        local.noteHover(true)
+        try? await Task.sleep(for: .milliseconds(400))
+        XCTAssertNotNil(local.card?.note, "the note cleared while the pointer was on it")
+        local.noteHover(false)
+        await expectTrue({ local.card?.note == nil }, "the note did not clear after the pointer left")
+    }
+
     // MARK: - Failure and staleness
 
     func testProviderFailurePreservesTheVersionsAlreadyKept() async {
