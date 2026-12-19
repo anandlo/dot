@@ -1647,8 +1647,11 @@ final class HUDMotionPolishTests: XCTestCase {
     /// and crossfades in over it. The row that fades out is the row for the
     /// failed card, so the running chip's arc is gone in that frame too: the
     /// amber the strip draws is its own glyph at the leading edge, so the
-    /// failure case reads the amber over the running chip's own columns, taken
-    /// from the row's layout.
+    /// failure case reads the running chip's own columns, taken from the row's
+    /// layout. That reading is the arc's own stroke (``isArcInk``), not the
+    /// card's amber at a wash: the strip's warning tint and glyph are the same
+    /// hue at a lower strength, and only the stroke says the chip is still
+    /// working.
     func testThePhaseChangeTakesTheArcOffTheSameView() throws {
         let running = Self.reviewingCard()
         var completed = running
@@ -1707,9 +1710,11 @@ final class HUDMotionPolishTests: XCTestCase {
             }
             let runningChipCols = Self.pixels(runningChipLeading)
                 ..< Self.pixels(runningChipLeading + RewriteChipMetrics.chipWidth(runningStyle.title))
-            let firstCols = name == "failed" ? runningChipCols : 0 ..< first.pixelsWide
+            let firstInk = name == "failed"
+                ? arcPixels(of: first, rows: chipRows, cols: runningChipCols)
+                : amberPixels(of: first, rows: chipRows, cols: 0 ..< first.pixelsWide)
             XCTAssertEqual(
-                amberPixels(of: first, rows: chipRows, cols: firstCols),
+                firstInk,
                 0,
                 "the \(name) state still draws the arc in its first changed frame"
             )
@@ -1756,9 +1761,11 @@ final class HUDMotionPolishTests: XCTestCase {
             live.host.layoutSubtreeIfNeeded()
             live.window.displayIfNeeded()
             let settled = try capture(live, named: "phase-\(name)-settled")
-            let settledCols = name == "failed" ? runningChipCols : 0 ..< settled.pixelsWide
+            let settledInk = name == "failed"
+                ? arcPixels(of: settled, rows: chipRows, cols: runningChipCols)
+                : amberPixels(of: settled, rows: chipRows, cols: 0 ..< settled.pixelsWide)
             XCTAssertEqual(
-                amberPixels(of: settled, rows: chipRows, cols: settledCols),
+                settledInk,
                 0,
                 "the \(name) state draws the arc once settled"
             )
@@ -2761,6 +2768,27 @@ final class HUDMotionPolishTests: XCTestCase {
         for y in rows where y >= 0 && y < bitmap.pixelsHigh {
             for x in cols where x >= 0 && x < bitmap.pixelsWide {
                 guard let colour = bitmap.colorAt(x: x, y: y), isCardAmber(colour) else { continue }
+                count += 1
+            }
+        }
+        return count
+    }
+
+    /// How many pixels of a rectangle are drawn in the arc's own stroke.
+    ///
+    /// The same rectangle read with ``isArcInk`` rather than ``isCardAmber``:
+    /// the note strip draws its tint and its glyph in the warning colour, which
+    /// is the arc's amber at a wash, so a row a note covers is read for the
+    /// stroke alone.
+    private func arcPixels(
+        of bitmap: NSBitmapImageRep,
+        rows: Range<Int>,
+        cols: Range<Int>
+    ) -> Int {
+        var count = 0
+        for y in rows where y >= 0 && y < bitmap.pixelsHigh {
+            for x in cols where x >= 0 && x < bitmap.pixelsWide {
+                guard let colour = bitmap.colorAt(x: x, y: y), isArcInk(colour) else { continue }
                 count += 1
             }
         }

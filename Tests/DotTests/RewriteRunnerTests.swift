@@ -1467,6 +1467,62 @@ final class RewriteRunnerTests: XCTestCase {
         XCTAssertEqual(local.card?.versions.last?.text, formal)
     }
 
+    /// The retry the HUD offers runs the style again from the action itself.
+    ///
+    /// This starts where the click does: the action the delegate installs on
+    /// the HUD, invoked with the id the strip carries. Concise already has a
+    /// version, so the action must ask the service again and append one
+    /// version, rather than select the version the style's chip would select.
+    func testTheHUDsRetryActionRunsTheStyleAgain() async throws {
+        let first = RewriteStreamSpy(deltas: [rewritten])
+        let failing = RewriteStreamSpy(
+            deltas: [],
+            error: ProviderError.rejected(status: 503, message: "overloaded")
+        )
+        let retried = RewriteStreamSpy(deltas: [formal])
+        let factory = RewriteFactorySpy(provider: first)
+        factory.queue = [failing, retried]
+        let local = makeRunner(factory: factory)
+        XCTAssertTrue(begin(runner: local))
+        local.choose(.concise, configuration: configuration)
+        await expectTrue { self.generated(local) }
+        XCTAssertEqual(local.card?.versions.count, 2, "the first rewrite did not append a version")
+
+        local.choose(.concise, configuration: configuration)
+        await expectTrue { local.card?.note == "Rewrite refused: overloaded" }
+        XCTAssertEqual(local.card?.noteRetryStyleID, RewriteStyle.concise.id)
+        XCTAssertEqual(factory.makeCount, 2)
+        XCTAssertEqual(local.card?.versions.count, 2, "a failed rerun appended a version")
+
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("dot-retry-action-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // A service on this Mac needs no key, so the action runs the style
+        // without an access explanation an offscreen test cannot answer.
+        var config = DotConfig.default
+        config.assistant.chat = AssistantSettings(providerID: "ollama", model: "llama3.2")
+        let hud = HUD(offscreen: true)
+        let delegate = AppDelegate(
+            hud: hud,
+            recorder: Recorder(),
+            historyURL: directory.appendingPathComponent("history.json"),
+            readsStoredConfiguration: false,
+            configuration: config
+        )
+        delegate.setRewriteRunnerForTesting(local)
+        delegate.installHUDActions()
+
+        hud.actions.retryNote?(RewriteStyle.concise.id)
+        await expectTrue(
+            { factory.makeCount == 3 && local.card?.versions.count == 3 },
+            "the HUD's retry action did not ask the service again and append a version"
+        )
+        XCTAssertEqual(factory.makeCount, 3, "the HUD's retry action made more than one attempt")
+        XCTAssertEqual(local.card?.versions.count, 3, "the HUD's retry action did not append exactly one version")
+        XCTAssertEqual(local.card?.versions.last?.styleID, RewriteStyle.concise.id)
+        XCTAssertEqual(local.card?.versions.last?.text, formal)
+    }
 
     /// A refusal the service will repeat carries the failure mark and no retry.
     func testARefusedFourTwoNineIsAFailureWithNoRetry() async {
@@ -2447,6 +2503,11 @@ extension RewriteRunnerTests {
         XCTAssertEqual(factory.makeCount, 0, "a switched-off rewrite asked for a provider")
         XCTAssertEqual(stream.callCount, 0, "a switched-off rewrite asked the service")
         XCTAssertEqual(runner.card?.note, RewriteRunner.unavailableNowNote)
+        XCTAssertEqual(
+            runner.card?.noteKind,
+            .information,
+            "a rewrite that is off was reported as a failure"
+        )
     }
 
     func testARestoredCardIsReadOnlyWithoutAKey() {
@@ -2493,6 +2554,11 @@ extension RewriteRunnerTests {
         XCTAssertEqual(runner.card?.selectedVersionID, 1)
         runner.rerun(configuration: configuration)
         XCTAssertEqual(runner.card?.note, RewriteRunner.unavailableStyleNote)
+        XCTAssertEqual(
+            runner.card?.noteKind,
+            .information,
+            "a style that is gone was reported as a failure"
+        )
         XCTAssertEqual(factory.makeCount, 0, "a removed style was asked for anyway")
         XCTAssertEqual(stream.callCount, 0)
         XCTAssertEqual(runner.card?.versions.count, 2, "the note dropped a version")

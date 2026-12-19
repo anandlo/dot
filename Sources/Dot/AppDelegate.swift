@@ -4558,6 +4558,16 @@ extension AppDelegate {
         self.provider = provider
     }
 
+    /// Hands the rewrite layer a runner a test can watch.
+    ///
+    /// The HUD's actions call the delegate, the delegate calls its runner, and
+    /// the runner is built over the live provider factory. A test that starts
+    /// from the action installs one built over its fakes here, before the
+    /// actions are installed, so the click reaches a stream the test drives.
+    func setRewriteRunnerForTesting(_ runner: RewriteRunner) {
+        rewrite = runner
+    }
+
     /// Sets a take's configuration in memory, with no debounced disk write.
     func setConfigurationForTesting(provider: String) {
         updateConfigurationForTesting {
