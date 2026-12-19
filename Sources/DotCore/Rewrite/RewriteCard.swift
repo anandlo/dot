@@ -75,12 +75,14 @@ public struct RewriteCard: Equatable, Sendable {
     public static let originalDiffersNote =
         "The original is not the text that was inserted. It is on the clipboard."
 
-    /// The longest reason note the card shows, in characters.
+    /// The longest reason note the card states, in characters.
     ///
-    /// The note is one line under the body, so a message longer than this is
-    /// cut and marked: a note the card has to truncate on its own hides the end
-    /// of the reason without saying it did.
-    static let refusalNoteMaximumCharacters = 96
+    /// It is a safety bound and not the measurement of a line: the sanitizer
+    /// already caps a service's message at this length, and the strip fits the
+    /// sentence to the width it has in the face it draws, so the card states the
+    /// whole sentence a message can hold and the view cuts it where it stops
+    /// fitting.
+    static let refusalNoteMaximumCharacters = ProviderErrorText.maximumCharacters
 
     /// The sentence the card shows for an attempt that threw.
     ///

@@ -158,6 +158,83 @@ final class HUDRewriteLayoutTests: XCTestCase {
         XCTAssertEqual(available, 469, accuracy: 0.001)
     }
 
+    /// The width a sentence measures in the face the strip draws it in.
+    private func noteWidth(_ text: String) -> CGFloat {
+        let font = DotType.nsFont(HUDRewriteLayout.noteFontSize, .regular)
+        return (text as NSString).size(withAttributes: [.font: font]).width
+    }
+
+    /// A refusal longer than the strip's line is fitted to the strip's width.
+    ///
+    /// The card's 240-character bound is a safety bound, not a measurement: a
+    /// sentence of 240 characters is about 1,100 points of type, and the strip
+    /// gives its text 469 points with no retry and 445 with one. The strip
+    /// therefore fits the sentence to the width it has, in the face it draws,
+    /// and marks the cut with one ellipsis; the sentence is never handed to the
+    /// view to be cut a second time.
+    func testALongRefusalFitsTheStripsTextWidth() {
+        XCTAssertTrue(
+            FontFixture.register(),
+            "the repository font did not register, so the note would be measured in the system font"
+        )
+        let message = String(
+            repeating: "the workspace quota is spent and the allowance resets on Monday ",
+            count: 6
+        ) + "morning."
+        let note = RewriteCard.refusalNote(
+            for: ProviderError.rejected(status: 429, message: message)
+        )
+        XCTAssertEqual(note.count, 240, "the card did not state the sentence up to its cap")
+        XCTAssertGreaterThan(noteWidth(note), HUDRewriteLayout.noteTextWidth(showsRetry: true) * 2)
+
+        for showsRetry in [false, true] {
+            // On a26420a the note went to the strip as it was, cut by nothing
+            // but its characters.
+            let fitted = RewriteNoteFit.fitted(note, showsRetry: showsRetry)
+            let width = noteWidth(fitted)
+            let budget = HUDRewriteLayout.noteTextWidth(showsRetry: showsRetry)
+            print("fitted note: \(fitted.count) characters, \(width) pt of \(budget) pt (retry: \(showsRetry))")
+            XCTAssertLessThanOrEqual(
+                width,
+                budget,
+                "a 240-character refusal needs \(width) pt of the \(budget) pt the strip gives its text (retry: \(showsRetry))"
+            )
+            XCTAssertTrue(fitted.hasSuffix("…"), "the fitted refusal does not say it was cut: \(fitted)")
+            XCTAssertEqual(
+                fitted.filter { $0 == "…" }.count,
+                1,
+                "the fitted refusal carries \(fitted.filter { $0 == "…" }.count) ellipses: \(fitted)"
+            )
+            XCTAssertTrue(
+                note.hasPrefix(String(fitted.dropLast())),
+                "the fitted refusal is not the sentence's own head: \(fitted)"
+            )
+        }
+
+        // The 429 the owner saw already fits and is left whole, as is a short
+        // note.
+        let refusal = RewriteCard.refusalNote(
+            for: ProviderError.rejected(status: 429, message: HUDPreview.openCodeRefusal)
+        )
+        XCTAssertEqual(refusal, "Rewrite refused: OpenCode Go usage limit reached (weekly, resets in 3d 13h).")
+        XCTAssertEqual(
+            RewriteNoteFit.fitted(refusal, showsRetry: false),
+            refusal,
+            "a refusal that fits was cut to the strip"
+        )
+        XCTAssertLessThanOrEqual(noteWidth(refusal), HUDRewriteLayout.noteTextWidth(showsRetry: false))
+        let short = "Rewrite refused (HTTP 401)."
+        XCTAssertEqual(
+            RewriteNoteFit.fitted(short, showsRetry: true),
+            short,
+            "a short note was cut to the strip"
+        )
+        XCTAssertLessThanOrEqual(
+            noteWidth(short),
+            HUDRewriteLayout.noteTextWidth(showsRetry: true)
+        )
+    }
+
     /// A running card pays for the chip row and for nothing above the draft.
     ///
     /// The click frame and the hundredth token must measure the same card, or

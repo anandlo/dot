@@ -109,6 +109,14 @@ final class RewriteRunner {
     private var watchdog: Task<Void, Never>?
     /// The task that clears the notice under the body.
     private var noteTask: Task<Void, Never>?
+    /// Which note's countdown is the card's.
+    ///
+    /// A countdown belongs to its note, not to the attempt: selecting a version
+    /// stops the request and leaves the note to its own clock. The token is what
+    /// tells a countdown that was replaced or cancelled from the one that is
+    /// still the card's, which the attempt's generation cannot do because a
+    /// selection advances it too.
+    private var noteGeneration = 0
     /// How much of the note's time is left.
     ///
     /// It is the countdown the notice runs on, kept apart from the task so the
@@ -283,6 +291,9 @@ final class RewriteRunner {
     ) -> Bool {
         endVersionEdit()
         cancelWork()
+        // A new take has its own notes: the countdown of the last take's note
+        // cannot reach this one.
+        cancelNoteCountdown()
         take += 1
         self.destination = destination
         self.delivery = delivery
@@ -339,6 +350,7 @@ final class RewriteRunner {
         guard seeded.versions.count > 1 else { return false }
         endVersionEdit()
         cancelWork()
+        cancelNoteCountdown()
         take += 1
         destination = nil
         delivery = .copied
@@ -398,6 +410,7 @@ final class RewriteRunner {
     func reset() {
         endVersionEdit()
         cancelWork()
+        cancelNoteCountdown()
         take += 1
         anchor = nil
         secureFocus = false
@@ -917,6 +930,9 @@ final class RewriteRunner {
         guard var current = card else { return }
         endVersionEdit()
         cancelWork()
+        // The rebase note replaces whatever note was there and is not on a
+        // countdown: a countdown still running would take the new note away.
+        cancelNoteCountdown()
         anchor = nil
         nextVersionID = 1
         current.rebase(original: text)
@@ -939,6 +955,7 @@ final class RewriteRunner {
                   .contains(where: { $0.id == style.id })
         else { return }
         cancelWork()
+        cancelNoteCountdown()
         generation += 1
         let token = generation
         let takeToken = take
@@ -1044,6 +1061,19 @@ final class RewriteRunner {
             switch self {
             case .outputCap, .providerLength: RewriteCard.truncationNote
             case .contentFilter, .toolCalls, .unexpectedStop, .missingStop: RewriteCard.failureNote
+            }
+        }
+
+        /// Whether asking the same style again could answer differently.
+        ///
+        /// A cut-off answer and a stream that ended early may come out
+        /// differently the next time. A content filter and a tool call are the
+        /// model's answer about this request rather than a failure to answer
+        /// it, so a retry would be sent to the same end and is not offered.
+        var offersRetry: Bool {
+            switch self {
+            case .outputCap, .providerLength, .unexpectedStop, .missingStop: true
+            case .contentFilter, .toolCalls: false
             }
         }
 
@@ -1160,7 +1190,8 @@ final class RewriteRunner {
                     stop: attempt.stop,
                     style: style,
                     characters: attempt.text.count,
-                    limit: limit
+                    limit: limit,
+                    offersRetry: incomplete.offersRetry
                 )
                 return
             }
@@ -1211,8 +1242,8 @@ final class RewriteRunner {
     /// The fields of the `rewrite.attempt.failed` line for an attempt that threw.
     ///
     /// The reason is the kind of failure, and the detail is what the service
-    /// said: redacted, flattened and capped for a refusal, and only the error's
-    /// own type for an error Dot did not raise, because a message from
+    /// said, redacted, flattened and capped for every kind of failure; an error
+    /// Dot did not raise contributes only its own type, because a message from
     /// somewhere else is not a sentence a rewrite can be explained with. The
     /// transcript and the rewrite are never in it: the log is a file on disk
     /// that outlives the take.
@@ -1233,35 +1264,48 @@ final class RewriteRunner {
         ]
         guard let providerError = error as? ProviderError else {
             fields["reason"] = .string("error")
-            fields["detail"] = .string(String(describing: type(of: error)))
+            setDetail(String(describing: type(of: error)), in: &fields)
             return fields
         }
         switch providerError {
         case .rejected(let status, let message):
             fields["reason"] = .string("rejected")
             fields["status"] = .int(status)
-            if let detail = ProviderErrorText.sanitized(message) {
-                fields["detail"] = .string(detail)
-            }
+            setDetail(message, in: &fields)
         case .transport(let detail):
             fields["reason"] = .string("transport")
-            fields["detail"] = .string(detail)
+            setDetail(detail, in: &fields)
         case .missingCredential(let detail):
             fields["reason"] = .string("missing_credential")
-            fields["detail"] = .string(detail)
+            setDetail(detail, in: &fields)
         case .invalidResponse(let detail):
             fields["reason"] = .string("invalid_response")
-            fields["detail"] = .string(detail)
+            setDetail(detail, in: &fields)
         case .unavailable(let detail):
             fields["reason"] = .string("unavailable")
-            fields["detail"] = .string(detail)
+            setDetail(detail, in: &fields)
         case .unsupported(let detail):
             fields["reason"] = .string("unsupported")
-            fields["detail"] = .string(detail)
+            setDetail(detail, in: &fields)
         case .noSpeech:
             fields["reason"] = .string("no_speech")
         }
         return fields
+    }
+
+    /// Writes one sanitized detail into the fields, or leaves it out when there
+    /// is nothing to say.
+    ///
+    /// Every detail is a message a service, a transport or a proxy sent back,
+    /// and any of them can repeat a credential it was sent. The redaction, the
+    /// flattening and the cap are the same ones a refusal's message gets.
+    ///
+    /// - Parameters:
+    ///   - detail: the message the failure came with.
+    ///   - fields: the fields of the log line.
+    private static func setDetail(_ detail: String?, in fields: inout [String: LogValue]) {
+        guard let clean = ProviderErrorText.sanitized(detail) else { return }
+        fields["detail"] = .string(clean)
     }
 
     /// How long the note for a failed attempt stays on the card, in seconds.
@@ -1404,7 +1448,8 @@ final class RewriteRunner {
         stop: ChatStopReason?,
         style: RewriteStyle,
         characters: Int,
-        limit: Int
+        limit: Int,
+        offersRetry: Bool
     ) {
         Log.shared.warn("rewrite.attempt.failed", [
             "reason": .string(reason),
@@ -1412,11 +1457,9 @@ final class RewriteRunner {
             "characters": .int(characters),
             "limit": .int(limit),
             "style": .string(style.id),
+            "model": .string(factory.model()),
         ])
-        // The note of an incomplete answer is a cut-off answer or a failure:
-        // both are the service's answer to this request, and both may be
-        // answered differently when the same style is asked again.
-        fail(note: note, retryStyleID: style.id)
+        fail(note: note, retryStyleID: offersRetry ? style.id : nil)
     }
 
     /// The log's name for a stop reason, so a missing one is not a blank field.
@@ -1496,15 +1539,16 @@ final class RewriteRunner {
     /// - Parameter duration: how long the note stays, in seconds.
     private func startNoteCountdown(_ duration: Duration) {
         noteTask?.cancel()
+        noteGeneration += 1
         let deadline = ContinuousClock.now.advanced(by: duration)
         noteCountdown = NoteCountdown(deadline: deadline)
-        let token = generation
+        let token = noteGeneration
         let takeToken = take
         noteTask = Task { [weak self] in
             try? await Task.sleep(for: duration)
             guard !Task.isCancelled,
                   let self,
-                  self.generation == token,
+                  self.noteGeneration == token,
                   self.take == takeToken
             else { return }
             self.noteCountdown = nil
@@ -1515,6 +1559,7 @@ final class RewriteRunner {
 
     /// Stops the note's countdown without touching the note.
     private func cancelNoteCountdown() {
+        noteGeneration += 1
         noteTask?.cancel()
         noteTask = nil
         noteCountdown = nil
@@ -1547,16 +1592,19 @@ final class RewriteRunner {
         clearNote()
     }
 
-    /// Stops every task of the current attempt and invalidates its events.
+    /// Stops the attempt that is running and invalidates its events.
+    ///
+    /// It stops the request and nothing else: the note under the body has its
+    /// own countdown, and a selection or a new request that stopped the attempt
+    /// used to take the countdown with it and leave the note on the card for
+    /// good. The paths that clear or replace the note cancel its countdown
+    /// themselves.
     private func cancelWork() {
         generation += 1
         attempt?.cancel()
         watchdog?.cancel()
-        noteTask?.cancel()
         attempt = nil
         watchdog = nil
-        noteTask = nil
-        noteCountdown = nil
         sawFirstToken = false
         sawActivity = false
         streamedCharacters = 0

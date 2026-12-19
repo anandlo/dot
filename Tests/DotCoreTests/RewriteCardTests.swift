@@ -30,27 +30,36 @@ final class RewriteCardTests: XCTestCase {
         )
     }
 
-    func testALongRefusalIsCutToTheCardsLineAndMarkedAsCut() {
-        let reason = String(repeating: "allowance ", count: 20) + "spent."
+    /// The character cap is a safety bound, not the line's measurement: the
+    /// strip fits the note to its width, and the card states the sentence up to
+    /// the sanitizer's own 240 characters.
+    func testALongRefusalIsCutToTheCardsCapAndMarkedAsCut() {
+        let reason = String(repeating: "allowance ", count: 30) + "spent."
         let note = RewriteCard.refusalNote(
             for: ProviderError.rejected(status: 429, message: reason)
         )
 
         XCTAssertEqual(note.count, RewriteCard.refusalNoteMaximumCharacters)
-        XCTAssertEqual(note.count, 96)
+        XCTAssertEqual(note.count, 240)
+        XCTAssertEqual(note.count, ProviderErrorText.maximumCharacters)
         XCTAssertTrue(note.hasSuffix("…"), "a cut note has to say it was cut")
         XCTAssertTrue(note.hasPrefix("Rewrite refused: allowance "))
+        XCTAssertEqual(
+            note.filter { $0 == "…" }.count,
+            1,
+            "a cut note carries one ellipsis"
+        )
     }
 
     func testARefusalAtTheCapIsNotCut() {
         let prefix = "Rewrite refused: "
-        let reason = String(repeating: "a", count: 96 - prefix.count)
+        let reason = String(repeating: "a", count: 240 - prefix.count)
         let note = RewriteCard.refusalNote(
             for: ProviderError.rejected(status: 429, message: reason)
         )
 
         XCTAssertEqual(note, prefix + reason)
-        XCTAssertEqual(note.count, 96)
+        XCTAssertEqual(note.count, 240)
         XCTAssertFalse(note.hasSuffix("…"), "a note that fits was marked as cut")
     }
 

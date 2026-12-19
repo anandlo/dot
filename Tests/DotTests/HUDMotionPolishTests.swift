@@ -1642,6 +1642,13 @@ final class HUDMotionPolishTests: XCTestCase {
     /// arc, the work outlived the phase change. The card's fade is recorded where
     /// the phase is mirrored into the model, and none of these cases goes through
     /// it, so the arc is expected to be gone in the frame the phase changed.
+    ///
+    /// A failure also brings the note strip, which takes the chip row's place
+    /// and crossfades in over it. The row that fades out is the row for the
+    /// failed card, so the running chip's arc is gone in that frame too: the
+    /// amber the strip draws is its own glyph at the leading edge, so the
+    /// failure case reads the amber over the running chip's own columns, taken
+    /// from the row's layout.
     func testThePhaseChangeTakesTheArcOffTheSameView() throws {
         let running = Self.reviewingCard()
         var completed = running
@@ -1684,24 +1691,28 @@ final class HUDMotionPolishTests: XCTestCase {
                     + "\(String(format: "%.1f", elapsed * 1_000)) ms after the card changed"
             )
             let chipRows = Self.chipRowRows(cardHeight: live.size.height)
-            if name == "failed" {
-                // A failure replaces the chip row with the note strip, and the
-                // row crossfades: the running chip's amber leaves with its row
-                // over the fade instead of in the frame the phase changed. The
-                // settled frame below is the oracle for the arc being gone from
-                // the row.
-                XCTAssertGreaterThan(
-                    amberPixels(of: first, rows: chipRows, cols: 0 ..< first.pixelsWide),
-                    0,
-                    "the running chip left before the row could crossfade"
-                )
-            } else {
-                XCTAssertEqual(
-                    amberPixels(of: first, rows: chipRows, cols: 0 ..< first.pixelsWide),
-                    0,
-                    "the \(name) state still draws the arc in its first changed frame"
-                )
+            // The running chip's own columns in the row, from the layout the
+            // row is drawn with: the previous-version arrow, the pinned
+            // Original, the styles before the running one and the gaps between
+            // them. The strip that takes the row's place draws its glyph at
+            // the leading edge, so its amber is not in these columns.
+            let runningStyle = RewriteStyle.casual
+            var runningChipLeading = HUDTheme.padding
+                + HUDRewriteLayout.versionArrowWidth
+                + HUDRewriteLayout.chipGap
+                + RewriteChipMetrics.chipWidth("Original")
+                + HUDRewriteLayout.chipGap
+            for style in RewriteStyle.builtIns.prefix(while: { $0.id != runningStyle.id }) {
+                runningChipLeading += RewriteChipMetrics.chipWidth(style.title) + HUDRewriteLayout.chipGap
             }
+            let runningChipCols = Self.pixels(runningChipLeading)
+                ..< Self.pixels(runningChipLeading + RewriteChipMetrics.chipWidth(runningStyle.title))
+            let firstCols = name == "failed" ? runningChipCols : 0 ..< first.pixelsWide
+            XCTAssertEqual(
+                amberPixels(of: first, rows: chipRows, cols: firstCols),
+                0,
+                "the \(name) state still draws the arc in its first changed frame"
+            )
             // The header's own ring is gone with the phase, whatever the row
             // does. A failed card draws its own amber badge, so its first frame
             // is compared with its settled frame below: the badge is static, and
@@ -1745,28 +1756,12 @@ final class HUDMotionPolishTests: XCTestCase {
             live.host.layoutSubtreeIfNeeded()
             live.window.displayIfNeeded()
             let settled = try capture(live, named: "phase-\(name)-settled")
-            if name == "failed" {
-                // The arc and the chip it was drawn on went with the row: once
-                // settled, no stroke of amber is left where the running chip
-                // sat. What is left in the row is the strip's own glyph at its
-                // leading edge and the wash of its fill, neither of which is
-                // the arc's ink.
-                let runningChipCols = Self.pixels(300) ..< settled.pixelsWide
-                var arcInk = 0
-                for y in chipRows {
-                    for x in runningChipCols where x < settled.pixelsWide {
-                        guard let colour = settled.colorAt(x: x, y: y) else { continue }
-                        if isArcInk(colour) { arcInk += 1 }
-                    }
-                }
-                XCTAssertEqual(arcInk, 0, "the failed state draws the arc once settled")
-            } else {
-                XCTAssertEqual(
-                    amberPixels(of: settled, rows: chipRows, cols: 0 ..< settled.pixelsWide),
-                    0,
-                    "the \(name) state draws the arc once settled"
-                )
-            }
+            let settledCols = name == "failed" ? runningChipCols : 0 ..< settled.pixelsWide
+            XCTAssertEqual(
+                amberPixels(of: settled, rows: chipRows, cols: settledCols),
+                0,
+                "the \(name) state draws the arc once settled"
+            )
             if name == "failed" {
                 // The failure badge is static, so the first frame and the
                 // settled frame must agree in its box; a ring would make them

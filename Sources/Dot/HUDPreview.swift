@@ -27,6 +27,8 @@ enum HUDPreview {
         case rewriteLongLabels
         case rewriteFailure
         case rewriteRefused
+        case rewriteRefusedLong
+        case rewriteRetryLong
         case rewriteUnreachable
         case rewriteRebase
         case rewriteReducedMotion
@@ -75,6 +77,13 @@ enum HUDPreview {
     /// one the owner reported in the 429.
     static let openCodeRefusal = "OpenCode Go usage limit reached (weekly, resets in 3d 13h). To keep going now, an owner or admin can turn on Use balance at https://opencode.ai/console/org_X/go (it switches back to your Go allowance when the limit resets)."
 
+    /// A refusal whose sentence fills the card's bound.
+    ///
+    /// The service put its whole reason in the first sentence, which the
+    /// sanitizer allows up to ``ProviderErrorText/maximumCharacters``. The card
+    /// states it up to its own bound and the strip fits it to the line it has.
+    static let longRefusal = "The workspace quota for this team is spent, and the service will not answer again until the allowance resets on Monday morning, so the rewrite was not made; an owner can raise the limit for this workspace from the billing page at any time before then."
+
     /// The prompt an applied Agent prompt render shows.
     ///
     /// It is a plausible answer to the transcript render: the sections the
@@ -118,6 +127,7 @@ enum HUDPreview {
         actions.previousVersion = {}
         actions.nextVersion = {}
         actions.rerunRewrite = {}
+        actions.retryNote = { _ in }
         actions.noteHover = { _ in }
         actions.dismissNote = {}
         actions.settings = {}
@@ -323,6 +333,7 @@ enum HUDPreview {
         case .rewriteOffered, .rewriteRunning, .rewriteOriginal,
              .rewriteTwoVersions, .rewriteThreeVersions, .rewriteLongTranscript,
              .rewriteLongLabels, .rewriteFailure, .rewriteRefused,
+             .rewriteRefusedLong, .rewriteRetryLong,
              .rewriteUnreachable, .rewriteRebase, .rewriteReducedMotion,
              .rewritePromptApplied, .rewriteCopied:
             applyRewriteState(state, to: model)
@@ -399,6 +410,25 @@ enum HUDPreview {
                 RewriteCard.refusalNote(
                     for: ProviderError.rejected(status: 429, message: Self.openCodeRefusal)
                 )
+            )
+        case .rewriteRefusedLong:
+            // A refusal whose reason fills the card's 240 characters: the
+            // strip fits it by measurement, not by its length. A spent
+            // allowance offers no retry.
+            card.showNote(
+                RewriteCard.refusalNote(
+                    for: ProviderError.rejected(status: 429, message: Self.longRefusal)
+                )
+            )
+        case .rewriteRetryLong:
+            // The same sentence from a service that failed on its own side,
+            // which offers the retry: the text has one more control to fit
+            // beside it.
+            card.showNote(
+                RewriteCard.refusalNote(
+                    for: ProviderError.rejected(status: 503, message: Self.longRefusal)
+                ),
+                retryStyleID: concise.id
             )
         case .rewriteUnreachable:
             // A service that was never reached: its note offers a retry of the
