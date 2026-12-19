@@ -47,6 +47,18 @@ public struct RewriteCard: Equatable, Sendable {
         case next
     }
 
+    /// How a note under the body is drawn.
+    ///
+    /// A failure is a mark of warning and the warning tint, and a person who is
+    /// not looking at the card may still need to hear it. Information is the
+    /// card saying what it did, in the card's own quiet ink.
+    public enum NoteKind: Equatable, Sendable {
+        /// Something went wrong.
+        case failure
+        /// The card is explaining an act it carried out.
+        case information
+    }
+
     /// The sentence the card shows when a Paste had to fall back to the clipboard.
     public static let clipboardNote = "Couldn't replace the text in this app. The version is on the clipboard."
     /// The sentence the card shows when an explicit paste at the cursor could
@@ -62,6 +74,70 @@ public struct RewriteCard: Equatable, Sendable {
     /// inserted, so replacing it would not be a truthful restore.
     public static let originalDiffersNote =
         "The original is not the text that was inserted. It is on the clipboard."
+
+    /// The longest reason note the card states, in characters.
+    ///
+    /// It is a safety bound and not the measurement of a line: the sanitizer
+    /// already caps a service's message at this length, and the strip fits the
+    /// sentence to the width it has in the face it draws, so the card states the
+    /// whole sentence a message can hold and the view cuts it where it stops
+    /// fitting.
+    static let refusalNoteMaximumCharacters = ProviderErrorText.maximumCharacters
+
+    /// The sentence the card shows for an attempt that threw.
+    ///
+    /// A refusal is the one failure the person can act on: a spent allowance
+    /// resets, a key the service rejects is replaced in Settings. The note
+    /// therefore keeps the head of what the service said, cut after its first
+    /// sentence, so the card names the reason instead of reporting that
+    /// something went wrong. A refused status also says the rewrite was refused
+    /// rather than that it failed, because the sentence is short enough for the
+    /// one line and the distinction is what the person acts on. An unreachable
+    /// service has no reason to quote but is still worth telling apart from a
+    /// failed attempt.
+    ///
+    /// Every other error is ``failureNote``, unchanged: the card has nothing
+    /// more to say about it than that the rewrite did not finish.
+    ///
+    /// - Parameter error: what the attempt threw.
+    /// - Returns: the note for the card, never empty.
+    public static func refusalNote(for error: Error) -> String {
+        guard let error = error as? ProviderError else { return failureNote }
+        switch error {
+        case .rejected(let status, let message):
+            guard let detail = ProviderErrorText.sanitized(message) else {
+                return "Rewrite refused (HTTP \(status))."
+            }
+            return cappedRefusalNote("Rewrite refused: " + firstSentence(of: detail))
+        case .transport:
+            return "Couldn't reach the service for the rewrite."
+        case .unavailable, .missingCredential, .invalidResponse, .noSpeech, .unsupported:
+            return failureNote
+        }
+    }
+
+    /// The head of a service message, up to and including its first full stop.
+    ///
+    /// A service puts the reason in its first sentence and the way to the
+    /// console, or a repeat of the request, after it. The card has one line, so
+    /// only the sentence that names the reason is kept.
+    ///
+    /// - Parameter message: the message, already sanitized.
+    /// - Returns: the message up to the first `. ` with the full stop kept, or
+    ///   the whole message when it holds no sentence break.
+    private static func firstSentence(of message: String) -> String {
+        guard let end = message.range(of: ". ") else { return message }
+        return String(message[..<end.lowerBound]) + "."
+    }
+
+    /// A refusal note cut to the length the one-line layout holds.
+    ///
+    /// - Parameter note: the note, before the cap.
+    /// - Returns: the note, ending in `…` when it was cut.
+    private static func cappedRefusalNote(_ note: String) -> String {
+        guard note.count > refusalNoteMaximumCharacters else { return note }
+        return String(note.prefix(refusalNoteMaximumCharacters - 1)) + "…"
+    }
 
     /// The words the take was made of. Every generation uses these, and every
     /// version is a function of them.
@@ -95,6 +171,15 @@ public struct RewriteCard: Equatable, Sendable {
     public var draftChunks: [RewriteDraftChunk]
     /// One line under the body: why a Paste fell back, or that the attempt failed.
     public var note: String?
+    /// How the note is drawn.
+    public var noteKind: NoteKind
+    /// The style a retry of the failed attempt would run, when one could
+    /// succeed.
+    ///
+    /// A refusal the service will repeat, a spent allowance for one, carries no
+    /// retry: the strip would offer a click that cannot change the answer. Set
+    /// and cleared with the note.
+    public var noteRetryStyleID: String?
     /// The application the transcript was delivered into.
     public var destination: String?
     /// The application an explicit paste actually wrote into, when it differs
@@ -117,6 +202,8 @@ public struct RewriteCard: Equatable, Sendable {
         draft: String = "",
         draftChunks: [RewriteDraftChunk] = [],
         note: String? = nil,
+        noteKind: NoteKind = .failure,
+        noteRetryStyleID: String? = nil,
         destination: String? = nil,
         deliveryDestination: String? = nil,
         canUndo: Bool = false,
@@ -136,6 +223,8 @@ public struct RewriteCard: Equatable, Sendable {
         self.draft = draft
         self.draftChunks = draftChunks
         self.note = note
+        self.noteKind = noteKind
+        self.noteRetryStyleID = noteRetryStyleID
         self.destination = destination
         self.deliveryDestination = deliveryDestination
         self.canUndo = canUndo
@@ -153,6 +242,37 @@ public struct RewriteCard: Equatable, Sendable {
         let completed = versions.filter { !$0.isOriginal }
         guard !completed.isEmpty else { return nil }
         return RewriteArchiveRecord(text: original, takenAt: takenAt, versions: completed)
+    }
+
+    // MARK: - The note
+
+    /// Shows one line under the body, with how it is drawn and what a retry
+    /// would run.
+    ///
+    /// The text, its kind and the style a retry would run are one act: a note
+    /// that kept the kind or the retry of the note before it would draw the
+    /// failure mark on a sentence that is information, or offer a retry the
+    /// service has already answered.
+    ///
+    /// - Parameters:
+    ///   - text: the sentence the card shows.
+    ///   - kind: how it is drawn.
+    ///   - retryStyleID: the style a retry would run, when one could succeed.
+    public mutating func showNote(
+        _ text: String,
+        kind: NoteKind = .failure,
+        retryStyleID: String? = nil
+    ) {
+        note = text
+        noteKind = kind
+        noteRetryStyleID = retryStyleID
+    }
+
+    /// Takes the note away, with the kind and the retry that described it.
+    public mutating func clearNote() {
+        note = nil
+        noteKind = .failure
+        noteRetryStyleID = nil
     }
 
     // MARK: - The selection
@@ -295,7 +415,7 @@ public struct RewriteCard: Equatable, Sendable {
         lastNavigation = .previous
         phase = .offered
         clearDraft()
-        note = nil
+        clearNote()
         dropDeliveryState()
     }
 
@@ -324,7 +444,7 @@ public struct RewriteCard: Equatable, Sendable {
         lastNavigation = .next
         phase = .offered
         clearDraft()
-        note = nil
+        clearNote()
         dropDeliveryState()
         return version
     }
@@ -341,7 +461,11 @@ public struct RewriteCard: Equatable, Sendable {
         selectedVersionID = versions[0].id
         phase = .offered
         clearDraft()
-        note = hadVersions ? Self.rebaseNote : nil
+        if hadVersions {
+            showNote(Self.rebaseNote, kind: .information)
+        } else {
+            clearNote()
+        }
         deliveryDestination = nil
         canUndo = false
         lastNavigation = nil

@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import DotCore
 import SwiftUI
 
@@ -204,34 +205,89 @@ extension HUDView {
         return "Version \(index) of \(card.versions.count)"
     }
 
-    /// Everything under the body: the note and the version row.
+    /// Everything under the body: one row, either the chips or the strip that
+    /// says why a rewrite did not finish.
+    ///
+    /// The strip takes the chip row's place in the same 24 points, so a note
+    /// never changes the card's height: nothing grows when it arrives and
+    /// nothing shrinks when it goes, and the body keeps its lines.
     @ViewBuilder
     func rewriteSection(_ card: RewriteCard) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let note = card.note {
-                Text(note)
-                    .font(DotType.font(HUDRewriteLayout.noteFontSize, .regular))
-                    .hudInk(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, HUDTheme.padding)
-                    .padding(.top, HUDRewriteLayout.noteGap)
+        if card.showsChips || card.note != nil {
+            let still = reduceMotion || DotMotion.reducesMotion
+            ZStack(alignment: .leading) {
+                if card.showsChips {
+                    // The row stays mounted under a note and fades in place.
+                    // Removing it let SwiftUI animate a picture of the row it
+                    // had last drawn, and that picture kept the arc of the chip
+                    // that was running: the arc is drawn from the card, so the
+                    // row has to be rebuilt for the card that carries the note,
+                    // which no longer runs anything. The fade is the row's own
+                    // and starts one update later, so the note's arrival does
+                    // not animate the row's ink or its arc.
+                    RewriteChipRowFade(covered: card.note != nil, still: still) {
+                        chipRow(card)
+                    }
+                }
+                if let note = card.note {
+                    noteStrip(card, note: note, still: still)
+                        .transition(
+                            still
+                                ? .identity
+                                : .asymmetric(
+                                    insertion: .opacity
+                                        .combined(with: .scale(scale: RewriteNoteMotion.entryScale))
+                                        .animation(RewriteNoteMotion.entry),
+                                    removal: .opacity
+                                        .combined(with: .scale(scale: RewriteNoteMotion.entryScale))
+                                        .animation(RewriteNoteMotion.exit)
+                                )
+                        )
+                }
             }
-
-            if card.showsChips {
-                chipRow(card)
-                    .padding(.horizontal, HUDTheme.padding)
-                    .padding(.top, card.note == nil
-                        ? HUDRewriteLayout.rowTopGap
-                        : HUDRewriteLayout.rowGap)
-            }
+            .frame(height: HUDRewriteLayout.chipHeight)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, HUDTheme.padding)
+            .padding(.top, HUDRewriteLayout.rowTopGap)
+            .padding(.bottom, HUDState.verticalPadding)
+            .animation(
+                still ? nil : RewriteNoteMotion.entry,
+                value: RewriteNoteRowKey(note: card.note, kind: card.noteKind)
+            )
         }
-        .padding(.bottom, HUDRewriteLayout.extraHeight(
-            showsChips: card.showsChips,
-            noteLines: noteLineCount(card)
-        ) > 0 ? HUDState.verticalPadding : 0)
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The strip that stands in for the chips while a note is up.
+    ///
+    /// The sentence is fitted to the strip's line in the face it is drawn in,
+    /// so the view never cuts it a second time. The retry is offered only when
+    /// the runner says it could succeed, and it runs the style again rather
+    /// than selecting the version the style already produced. The pointer's
+    /// presence is passed on, because the strip is the only place the failure
+    /// is explained and the countdown behind it holds while a person is reading
+    /// it.
+    ///
+    /// - Parameters:
+    ///   - card: the layer the card is drawing.
+    ///   - note: the sentence the note carries.
+    ///   - still: whether motion is reduced.
+    /// - Returns: the strip, in the row's 24 points.
+    @ViewBuilder
+    func noteStrip(_ card: RewriteCard, note: String, still: Bool) -> some View {
+        let retryStyle = card.noteRetryStyleID.flatMap { id in
+            card.choices.first { $0.id == id }
+        }
+        RewriteNoteStrip(
+            note: RewriteNoteFit.fitted(note, showsRetry: retryStyle != nil),
+            kind: card.noteKind,
+            onGlass: model.material == .glass,
+            reduceMotion: still,
+            retry: retryStyle.map { style in
+                (title: style.title, perform: { actions.retryNote?(style.id) })
+            },
+            dismiss: { actions.dismissNote?() },
+            hover: { inside in actions.noteHover?(inside) }
+        )
     }
 
     /// The pinned original, the scrollable style chips and the arrows, in one
@@ -245,10 +301,321 @@ extension HUDView {
             actions: actions
         )
     }
+}
 
-    /// How many lines the section under the body draws.
-    func noteLineCount(_ card: RewriteCard) -> Int {
-        card.note == nil ? 0 : 1
+/// The motion of the strip that takes the chip row's place.
+///
+/// The strip arrives over the 160 ms curve the card's tooltip uses, the chips
+/// it replaces fade out faster, and the strip leaves over 180 ms while the
+/// chips fade back in under it. Nothing here animates the card's size: the
+/// strip and the chips are one row of the same height.
+enum RewriteNoteMotion {
+    /// The curve the strip arrives on.
+    static let entry = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.16)
+    /// The curve the strip leaves on, and the chips come back on.
+    static let exit = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.18)
+    /// How long the chips take to fade out under the arriving strip.
+    static let chipsOut = Animation.easeOut(duration: 0.12)
+    /// How far the strip is scaled as it arrives and as it leaves.
+    static let entryScale: CGFloat = 0.98
+}
+
+/// What the note row's animation is keyed by.
+///
+/// The note's text and its kind, so the same sentence shown again animates
+/// nothing while the countdown behind it restarts, and a second note changes
+/// only the strip's content.
+struct RewriteNoteRowKey: Equatable {
+    var note: String?
+    var kind: RewriteCard.NoteKind
+}
+
+/// The chip row under a note: kept mounted and faded under the strip.
+///
+/// A removed view is animated from a picture of itself, and a picture of the
+/// running row keeps the arc the card no longer draws. The row therefore stays
+/// in the tree and is rebuilt for the card that carries the note, so the arc
+/// goes in the frame the phase changes.
+///
+/// The fade is the row's own state, written one update after the cover changes,
+/// so the note's arrival does not animate the row's ink or its arc: the update
+/// that covers the row draws it as the new card draws it. The content's
+/// transaction carries no animation for the same reason.
+private struct RewriteChipRowFade<Content: View>: View {
+    /// Whether a note covers the row.
+    let covered: Bool
+    /// Whether motion is reduced, which cuts the row instead of fading it.
+    let still: Bool
+    @ViewBuilder let content: () -> Content
+
+    @State private var opacity: Double
+
+    /// - Parameters:
+    ///   - covered: whether a note is already up when the row is first drawn.
+    ///   - still: whether motion is reduced.
+    ///   - content: the row itself.
+    init(covered: Bool, still: Bool, @ViewBuilder content: @escaping () -> Content) {
+        self.covered = covered
+        self.still = still
+        self.content = content
+        _opacity = State(initialValue: covered ? 0 : 1)
+    }
+
+    var body: some View {
+        content()
+            .transaction { $0.animation = nil }
+            .opacity(opacity)
+            .allowsHitTesting(!covered)
+            .accessibilityHidden(covered)
+            .animation(
+                still ? nil : (covered ? RewriteNoteMotion.chipsOut : RewriteNoteMotion.exit),
+                value: opacity
+            )
+            .onChange(of: covered) { _, isCovered in
+                opacity = isCovered ? 0 : 1
+            }
+    }
+}
+
+/// Fits a note to the strip's own line.
+///
+/// The card's bound on a refusal is a safety bound, not a measurement: a
+/// sentence of the full 240 characters is about 1,100 points of type at the
+/// note's size, and the strip gives its text 469 points, or 445 beside the
+/// retry. The sentence is therefore cut here, in the face the strip draws it
+/// in, at the point where one ellipsis still fits the line, and the view is
+/// handed a string it cannot need to cut again. A sentence that fits is
+/// returned untouched, so the common refusals and notes read whole.
+enum RewriteNoteFit {
+    /// The mark that stands for the words that did not fit.
+    static let ellipsis = "…"
+
+    /// The sentence as the strip can draw it on one line.
+    ///
+    /// The head is taken from Core Text's own ellipsis truncation and then
+    /// stepped back by whole characters until the text plus the single ellipsis
+    /// measures within the strip's budget: the truncator's line can exceed the
+    /// width it was given by a fraction of a point, and the head it keeps is
+    /// not always the widest that fits. Characters rather than UTF-16 units are
+    /// removed, so a grapheme cluster is never split, and an ellipsis the cut
+    /// lands on is dropped before the mark is appended, so the result ends in
+    /// exactly one.
+    ///
+    /// - Parameters:
+    ///   - note: the sentence the card carries.
+    ///   - showsRetry: whether the strip draws the retry control beside the text.
+    /// - Returns: the sentence, or its longest prefix that fits followed by ``ellipsis``.
+    static func fitted(_ note: String, showsRetry: Bool) -> String {
+        let budget = HUDRewriteLayout.noteTextWidth(showsRetry: showsRetry)
+        let font = DotType.nsFont(HUDRewriteLayout.noteFontSize, .regular)
+        guard width(of: note, font: font) > budget else { return note }
+        var head = truncatedHead(of: note, budget: budget, font: font)
+        while true {
+            while head.last == Character(ellipsis) {
+                head.removeLast()
+            }
+            let candidate = head + ellipsis
+            if width(of: candidate, font: font) <= budget {
+                return candidate
+            }
+            guard !head.isEmpty else { return ellipsis }
+            head.removeLast()
+        }
+    }
+
+    /// The width a string takes on one line in the note's face.
+    private static func width(of text: String, font: NSFont) -> CGFloat {
+        (text as NSString).size(withAttributes: [.font: font]).width
+    }
+
+    /// The head Core Text keeps when it truncates the sentence to the budget.
+    ///
+    /// - Parameters:
+    ///   - note: the sentence, longer than the budget.
+    ///   - budget: the width the strip gives its text.
+    ///   - font: the face the note is drawn in.
+    /// - Returns: the longest whole-character prefix of `note` the truncator
+    ///   kept, or the whole sentence when the truncator answers nothing usable,
+    ///   which the caller then steps back from character by character.
+    private static func truncatedHead(of note: String, budget: CGFloat, font: NSFont) -> String {
+        let attributes: [NSAttributedString.Key: Any] = [.font: font]
+        let line = CTLineCreateWithAttributedString(
+            NSAttributedString(string: note, attributes: attributes)
+        )
+        let token = CTLineCreateWithAttributedString(
+            NSAttributedString(string: ellipsis, attributes: attributes)
+        )
+        // The truncated line's runs carry ranges into the original sentence: the
+        // last run is the ellipsis token, and where it starts is how many UTF-16
+        // units of the sentence were kept.
+        guard let truncated = CTLineCreateTruncatedLine(line, Double(budget), .end, token),
+              let runs = CTLineGetGlyphRuns(truncated) as? [CTRun],
+              let last = runs.last
+        else { return note }
+        let kept = max(0, CTRunGetStringRange(last).location)
+        var head = ""
+        var units = 0
+        for character in note {
+            let length = character.utf16.count
+            guard units + length <= kept else { break }
+            head.append(character)
+            units += length
+        }
+        return head
+    }
+}
+
+/// The strip that takes the chip row's place while a note is up.
+///
+/// One capsule the width of the row: the note's glyph, its sentence in the
+/// card's primary ink, and at the trailing end a retry when one could succeed
+/// and always a dismiss. The strip is the only place Dot says why a rewrite did
+/// not finish, so it is also the thing that holds the note on screen while the
+/// pointer rests on it.
+struct RewriteNoteStrip: View {
+    let note: String
+    let kind: RewriteCard.NoteKind
+    /// Whether the strip is drawn on the Glass material.
+    let onGlass: Bool
+    let reduceMotion: Bool
+    /// The retry, when a click could succeed, with the title of the style it
+    /// runs. `nil` for a refusal a retry cannot answer.
+    var retry: (title: String, perform: () -> Void)?
+    let dismiss: () -> Void
+    let hover: (Bool) -> Void
+
+    /// The capsule's tint.
+    ///
+    /// A failure is the warning colour at a wash, information is the card's own
+    /// ink at a quieter one, so the two read apart at a glance without either
+    /// competing with the words.
+    private var tint: Color {
+        kind == .failure
+            ? HUDTheme.warning.opacity(0.14)
+            : HUDTheme.ink.opacity(0.08)
+    }
+
+    /// The capsule's fill: the tint, over a black wash on Glass.
+    ///
+    /// The system material is lighter than the card's own surface, so a tint
+    /// laid straight on it reads as neither the warning nor the card's ink.
+    @ViewBuilder
+    private var fill: some View {
+        ZStack {
+            if onGlass {
+                Capsule(style: .circular)
+                    .fill(Color.black.opacity(0.50))
+            }
+            Capsule(style: .circular)
+                .fill(tint)
+        }
+    }
+
+    /// The note's glyph, in the warning colour for a failure and the card's
+    /// secondary ink for information.
+    @ViewBuilder
+    private var glyph: some View {
+        if kind == .failure {
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(DotType.font(12, .medium))
+                .foregroundStyle(HUDTheme.warning)
+        } else {
+            Image(systemName: "info.circle")
+                .font(DotType.font(12, .medium))
+                .hudInk(.secondary)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            glyph
+                .frame(width: HUDRewriteLayout.noteGlyphWidth)
+                .accessibilityHidden(true)
+
+            // The id is the sentence, so a second note crosses over to its own
+            // words inside the strip rather than swapping them in place.
+            Text(note)
+                .font(DotType.font(HUDRewriteLayout.noteFontSize, .regular))
+                .hudInk(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, HUDRewriteLayout.noteGlyphGap)
+                .padding(.trailing, HUDRewriteLayout.noteControlGap)
+                .id(note)
+                .transition(.opacity.animation(reduceMotion ? nil : RewriteNoteMotion.entry))
+
+            if let retry {
+                RewriteNoteButton(
+                    symbol: "arrow.clockwise",
+                    label: "Try again",
+                    reduceMotion: reduceMotion,
+                    perform: retry.perform
+                )
+                    .help("Run \(retry.title) again")
+            }
+
+            RewriteNoteButton(
+                symbol: "xmark",
+                label: "Dismiss",
+                glyphSize: 9,
+                reduceMotion: reduceMotion,
+                perform: dismiss
+            )
+        }
+        .padding(.leading, HUDRewriteLayout.chipHPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: HUDRewriteLayout.chipHeight)
+        .background(fill)
+        .contentShape(Capsule(style: .circular))
+        .onHover { hover($0) }
+    }
+}
+
+/// One control at the trailing end of the note strip.
+///
+/// It is the version arrows' 24 point target and their quiet ink, which rises
+/// to the primary ink while the pointer is on it. A click is the only way in:
+/// nothing here takes the keyboard's focus, so the HUD's key window during an
+/// inline edit never draws a focus ring on a note.
+struct RewriteNoteButton: View {
+    let symbol: String
+    let label: String
+    /// The glyph's point size.
+    var glyphSize: CGFloat = 9.5
+    /// The weight the glyph is drawn at.
+    var weight: DotType.Weight = .semibold
+    let reduceMotion: Bool
+    let perform: () -> Void
+
+    @Environment(\.hudUsesSystemInk) private var usesSystemInk
+    @State private var hovering = false
+
+    /// The glyph's ink: quiet until the pointer is on the control, then the
+    /// card's primary ink.
+    private var ink: AnyShapeStyle {
+        if hovering {
+            return usesSystemInk ? AnyShapeStyle(.primary) : AnyShapeStyle(HUDTheme.ink)
+        }
+        return usesSystemInk ? AnyShapeStyle(.secondary) : AnyShapeStyle(HUDTheme.ink2)
+    }
+
+    var body: some View {
+        Button(action: perform) {
+            Image(systemName: symbol)
+                .font(DotType.font(glyphSize, weight))
+                .foregroundStyle(ink)
+                .frame(
+                    width: HUDRewriteLayout.versionArrowWidth,
+                    height: HUDRewriteLayout.chipHeight
+                )
+                .contentShape(Rectangle())
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
+        }
+        .buttonStyle(DotPressStyle())
+        .onHover { hovering = $0 }
+        .accessibilityLabel(Text(label))
     }
 }
 

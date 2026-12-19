@@ -95,6 +95,8 @@ final class HUDRewriteEditTests: XCTestCase {
                 draft: current.draft,
                 draftChunks: current.draftChunks,
                 note: current.note,
+                noteKind: current.noteKind,
+                noteRetryStyleID: current.noteRetryStyleID,
                 destination: current.destination,
                 deliveryDestination: current.deliveryDestination,
                 canUndo: current.canUndo,

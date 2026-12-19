@@ -505,7 +505,7 @@ final class HUDMotionPolishTests: XCTestCase {
         // The chip row is still what the card pays for under the body.
         XCTAssertEqual(
             after.height - HUD.transcriptSize(text: text).height,
-            HUDRewriteLayout.extraHeight(showsChips: true, noteLines: 0),
+            HUDRewriteLayout.extraHeight(showsChips: true, showsNote: false),
             accuracy: 0.001
         )
         // An original that cannot be measured still gets a body.
@@ -552,25 +552,28 @@ final class HUDMotionPolishTests: XCTestCase {
     /// The idle note and the idle chip labels clear 4.5:1 on the card.
     ///
     /// The reading is the card's own pixels in the dark material. The note is
-    /// compared with a twin render whose note is a blank line of the same
-    /// height, so every pixel the note changed is measured against the surface
-    /// the twin draws there. The chips are read inside their capsules, where the
-    /// label is the brightest ink and the fill is the commonest value.
+    /// the strip that takes the chip row's place, so it is compared with a twin
+    /// render whose note is a single space: the same capsule, glyph and fill,
+    /// with no words. Every pixel the note's words changed is then measured
+    /// against the strip the twin draws there. The chips are read from a card
+    /// with no note, inside their capsules, where the label is the brightest ink
+    /// and the fill is the commonest value.
     func testTheIdleNoteAndChipLabelsClearFourPointFiveToOne() throws {
         var noted = Self.doneCard()
         noted.phase = .copied(versionID: 1)
-        noted.note = RewriteCard.clipboardNote
+        noted.showNote(RewriteCard.clipboardNote)
         var blank = noted
-        blank.note = " "
+        blank.showNote(" ")
         let inked = try render(noted, text: HUDPreview.transcript, named: "contrast-noted")
         let surface = try render(blank, text: HUDPreview.transcript, named: "contrast-blank-note")
         XCTAssertEqual(inked.size, surface.size, "the twin render is not the same card")
 
-        // The note's band, measured from the card's bottom edge: the padding,
-        // the chip row and the gap above it.
-        let noteBottom = HUDTheme.verticalPadding
-            + HUDRewriteLayout.chipHeight
-            + HUDRewriteLayout.rowGap
+        // The strip's band, measured from the card's bottom edge: the bottom
+        // padding and the 24 points the note shares with the chip row.
+        let stripBottom = HUDTheme.verticalPadding
+        let stripTop = stripBottom + HUDRewriteLayout.chipHeight
+        let stripRows = (inked.bitmap.pixelsHigh - Self.pixels(stripTop))
+            ..< (inked.bitmap.pixelsHigh - Self.pixels(stripBottom))
         var glyphs = 0
         var noteInk = 0.0
         var noteBackdrop = 0.0
@@ -593,11 +596,9 @@ final class HUDMotionPolishTests: XCTestCase {
             }
         }
         XCTAssertGreaterThan(glyphs, 200, "the note was not drawn, so nothing was measured")
-        XCTAssertEqual(
-            CGFloat(inked.bitmap.pixelsHigh - deepestRow) / CGFloat(Self.scale),
-            noteBottom,
-            accuracy: 3,
-            "the note is not drawn in the band the layout budgets for it"
+        XCTAssertTrue(
+            stripRows.contains(deepestRow),
+            "the note's ink reached row \(deepestRow), outside the strip's rows \(stripRows)"
         )
         print(
             "idle contrast: note \(contrastRatio(ink: noteInk, backdrop: noteBackdrop)):1"
@@ -608,13 +609,10 @@ final class HUDMotionPolishTests: XCTestCase {
             "the note's ink is \(noteInk) on \(noteBackdrop)"
         )
 
-        // The chip row's own band, and the first style chip in it.
-        let chipRows = (inked.bitmap.pixelsHigh - Int((noteBottom - HUDRewriteLayout.rowGap)
-            * CGFloat(Self.scale)))
-            ..< min(
-                inked.bitmap.pixelsHigh,
-                inked.bitmap.pixelsHigh - Int(HUDTheme.verticalPadding * CGFloat(Self.scale))
-            )
+        // The chip row's own band, and the first style chip in it, on the same
+        // card without a note: the strip replaced the chips while it was up.
+        let chips = try render(Self.doneCard(), text: HUDPreview.transcript, named: "contrast-chips")
+        let chipRows = stripRows
         let leading = HUDTheme.padding
             + HUDRewriteLayout.versionArrowWidth
             + HUDRewriteLayout.chipGap
@@ -624,7 +622,7 @@ final class HUDMotionPolishTests: XCTestCase {
         let firstChip = Int((leading * CGFloat(Self.scale)).rounded())
             ..< Int(((leading + RewriteChipMetrics.chipWidth(style.title))
                 * CGFloat(Self.scale)).rounded())
-        let label = luminances(in: chipRows, cols: firstChip, of: inked.bitmap)
+        let label = luminances(in: chipRows, cols: firstChip, of: chips.bitmap)
         XCTAssertGreaterThan(label.count, 500, "the first chip is not drawn in the band")
         let labelInk = label.max() ?? 0
         let labelFill = median(of: label)
@@ -644,7 +642,7 @@ final class HUDMotionPolishTests: XCTestCase {
         let selected = selectedX
             ..< (selectedX + Int((RewriteChipMetrics.chipWidth(RewriteStyle.builtIns[1].title)
                 * CGFloat(Self.scale)).rounded()))
-        let chosen = luminances(in: chipRows, cols: selected, of: inked.bitmap)
+        let chosen = luminances(in: chipRows, cols: selected, of: chips.bitmap)
         XCTAssertGreaterThan(chosen.count, 500, "the selected chip is not drawn in the band")
         print(
             "idle contrast: selected chip label \(contrastRatio(ink: chosen.min() ?? 0, backdrop: median(of: chosen))):1"
@@ -1480,12 +1478,12 @@ final class HUDMotionPolishTests: XCTestCase {
             "the failed header still carries the delivery's silver check mark"
         )
 
-        // The note is still drawn in its band, and the chips stay inside the
-        // card: the failure is reported without pushing the row past the edge.
+        // The note is drawn in the strip that took the chip row's place, and
+        // nothing is pushed past the card's bottom edge: the failure is reported
+        // on the card without growing it.
         let cardHeight = rendered.size.height
-        let noteBottom = cardHeight - HUDTheme.verticalPadding
-            - HUDRewriteLayout.chipHeight - HUDRewriteLayout.rowGap
-        let noteRows = Self.pixels(noteBottom - HUDRewriteLayout.noteHeight) ..< Self.pixels(noteBottom)
+        let stripTop = cardHeight - HUDTheme.verticalPadding
+        let noteRows = Self.pixels(stripTop - HUDRewriteLayout.chipHeight) ..< Self.pixels(stripTop)
         XCTAssertGreaterThan(
             neutralInkPixels(in: noteRows, cols: 0 ..< rendered.bitmap.pixelsWide, of: rendered.bitmap),
             20,
@@ -1499,21 +1497,22 @@ final class HUDMotionPolishTests: XCTestCase {
         )
     }
 
-    /// The failure note takes its line from the body, not from the card's edge.
+    /// A failure note changes neither the card's height nor the body's.
     ///
-    /// The judge caught the first failed frame with the chips cut by the card's
-    /// bottom corner. The note is now paid for out of the body's viewport, so a
-    /// card that fails does not grow past the frame the person is already
-    /// looking at, and the chips keep their place.
-    func testTheFailureNoteTakesItsLineFromTheBodyBudget() {
+    /// The note used to take its line from the body while the chips sat under
+    /// it, which held the card's height but cost the words a line. The strip
+    /// now replaces the chip row, so the note costs the card nothing at all: the
+    /// failed card, the running card and the same card without the note are one
+    /// height, and the body keeps every line it had.
+    func testTheFailureNoteChangesNeitherTheCardNorTheBody() {
         var failed = Self.streamingCard(draft: Self.midDraft)
         failed.phase = .failed
         failed.note = RewriteCard.failureNote
         var running = failed
         running.phase = .rewriting(styleID: RewriteStyle.concise.id, title: RewriteStyle.concise.title)
-        running.note = nil
+        running.clearNote()
         var withoutNote = failed
-        withoutNote.note = nil
+        withoutNote.clearNote()
 
         let failedSize = HUD.transcriptSize(text: HUDPreview.transcript, rewrite: failed)
         let runningSize = HUD.transcriptSize(text: HUDPreview.transcript, rewrite: running)
@@ -1521,26 +1520,26 @@ final class HUDMotionPolishTests: XCTestCase {
         XCTAssertEqual(
             failedSize.height,
             runningSize.height,
-            accuracy: 0.5,
+            accuracy: 0.001,
             "the failure grew the card past the running frame"
         )
         XCTAssertEqual(
             failedSize.height,
             noNoteSize.height,
-            accuracy: 0.5,
-            "the note grew the card instead of taking the body's line"
+            accuracy: 0.001,
+            "the note grew the card"
         )
 
-        // The note costs the row gap that the chips already paid, so the
-        // marginal height is the note's line plus the difference between the
-        // gap above it and the gap a bare chip row keeps.
+        // The marginal height of a note is nothing: it is the chip row's own
+        // row, drawn in the chips' place.
         let noteSpace = HUDRewriteLayout.extraHeight(
             showsChips: failed.showsChips,
-            noteLines: 1
+            showsNote: true
         ) - HUDRewriteLayout.extraHeight(
             showsChips: failed.showsChips,
-            noteLines: 0
+            showsNote: false
         )
+        XCTAssertEqual(noteSpace, 0, "the note cost the layer \(noteSpace) pt")
         let body = failedSize.height - HUDTheme.headerHeight - 1 - HUD.rewriteExtraHeight(failed)
         print(
             "failure budget: failed \(failedSize.height), running \(runningSize.height), "
@@ -1550,9 +1549,9 @@ final class HUDMotionPolishTests: XCTestCase {
             - HUDTheme.headerHeight - 1 - HUD.rewriteExtraHeight(withoutNote)
         XCTAssertEqual(
             body,
-            bodyWithoutNote - noteSpace,
-            accuracy: 0.5,
-            "the body did not give up the note's height"
+            bodyWithoutNote,
+            accuracy: 0.001,
+            "the body gave up a line to the note"
         )
         XCTAssertGreaterThanOrEqual(body, 0, "the body has no room left for the words")
     }
@@ -1643,6 +1642,16 @@ final class HUDMotionPolishTests: XCTestCase {
     /// arc, the work outlived the phase change. The card's fade is recorded where
     /// the phase is mirrored into the model, and none of these cases goes through
     /// it, so the arc is expected to be gone in the frame the phase changed.
+    ///
+    /// A failure also brings the note strip, which takes the chip row's place
+    /// and crossfades in over it. The row that fades out is the row for the
+    /// failed card, so the running chip's arc is gone in that frame too: the
+    /// amber the strip draws is its own glyph at the leading edge, so the
+    /// failure case reads the running chip's own columns, taken from the row's
+    /// layout. That reading is the arc's own stroke (``isArcInk``), not the
+    /// card's amber at a wash: the strip's warning tint and glyph are the same
+    /// hue at a lower strength, and only the stroke says the chip is still
+    /// working.
     func testThePhaseChangeTakesTheArcOffTheSameView() throws {
         let running = Self.reviewingCard()
         var completed = running
@@ -1685,8 +1694,27 @@ final class HUDMotionPolishTests: XCTestCase {
                     + "\(String(format: "%.1f", elapsed * 1_000)) ms after the card changed"
             )
             let chipRows = Self.chipRowRows(cardHeight: live.size.height)
+            // The running chip's own columns in the row, from the layout the
+            // row is drawn with: the previous-version arrow, the pinned
+            // Original, the styles before the running one and the gaps between
+            // them. The strip that takes the row's place draws its glyph at
+            // the leading edge, so its amber is not in these columns.
+            let runningStyle = RewriteStyle.casual
+            var runningChipLeading = HUDTheme.padding
+                + HUDRewriteLayout.versionArrowWidth
+                + HUDRewriteLayout.chipGap
+                + RewriteChipMetrics.chipWidth("Original")
+                + HUDRewriteLayout.chipGap
+            for style in RewriteStyle.builtIns.prefix(while: { $0.id != runningStyle.id }) {
+                runningChipLeading += RewriteChipMetrics.chipWidth(style.title) + HUDRewriteLayout.chipGap
+            }
+            let runningChipCols = Self.pixels(runningChipLeading)
+                ..< Self.pixels(runningChipLeading + RewriteChipMetrics.chipWidth(runningStyle.title))
+            let firstInk = name == "failed"
+                ? arcPixels(of: first, rows: chipRows, cols: runningChipCols)
+                : amberPixels(of: first, rows: chipRows, cols: 0 ..< first.pixelsWide)
             XCTAssertEqual(
-                amberPixels(of: first, rows: chipRows, cols: 0 ..< first.pixelsWide),
+                firstInk,
                 0,
                 "the \(name) state still draws the arc in its first changed frame"
             )
@@ -1714,9 +1742,9 @@ final class HUDMotionPolishTests: XCTestCase {
                 )
             }
             if name == "failed" {
-                // The note takes its line out of the body, so the chips keep
-                // their place above the card's bottom padding in the first
-                // frame the failure is drawn.
+                // The strip takes the chip row's place, so nothing is pushed
+                // past the card's bottom padding in the first frame the failure
+                // is drawn.
                 let bottom = (first.pixelsHigh - Self.pixels(10)) ..< first.pixelsHigh
                 XCTAssertEqual(
                     neutralInkPixels(
@@ -1733,8 +1761,11 @@ final class HUDMotionPolishTests: XCTestCase {
             live.host.layoutSubtreeIfNeeded()
             live.window.displayIfNeeded()
             let settled = try capture(live, named: "phase-\(name)-settled")
+            let settledInk = name == "failed"
+                ? arcPixels(of: settled, rows: chipRows, cols: runningChipCols)
+                : amberPixels(of: settled, rows: chipRows, cols: 0 ..< settled.pixelsWide)
             XCTAssertEqual(
-                amberPixels(of: settled, rows: chipRows, cols: 0 ..< settled.pixelsWide),
+                settledInk,
                 0,
                 "the \(name) state draws the arc once settled"
             )
@@ -2737,6 +2768,27 @@ final class HUDMotionPolishTests: XCTestCase {
         for y in rows where y >= 0 && y < bitmap.pixelsHigh {
             for x in cols where x >= 0 && x < bitmap.pixelsWide {
                 guard let colour = bitmap.colorAt(x: x, y: y), isCardAmber(colour) else { continue }
+                count += 1
+            }
+        }
+        return count
+    }
+
+    /// How many pixels of a rectangle are drawn in the arc's own stroke.
+    ///
+    /// The same rectangle read with ``isArcInk`` rather than ``isCardAmber``:
+    /// the note strip draws its tint and its glyph in the warning colour, which
+    /// is the arc's amber at a wash, so a row a note covers is read for the
+    /// stroke alone.
+    private func arcPixels(
+        of bitmap: NSBitmapImageRep,
+        rows: Range<Int>,
+        cols: Range<Int>
+    ) -> Int {
+        var count = 0
+        for y in rows where y >= 0 && y < bitmap.pixelsHigh {
+            for x in cols where x >= 0 && x < bitmap.pixelsWide {
+                guard let colour = bitmap.colorAt(x: x, y: y), isArcInk(colour) else { continue }
                 count += 1
             }
         }

@@ -961,6 +961,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.chooseRewrite(style)
         }
         actions.cancelRewrite = { [weak self] in self?.rewrite.cancelStream() }
+        actions.retryNote = { [weak self] styleID in self?.retryRewriteNote(styleID: styleID) }
+        actions.noteHover = { [weak self] inside in self?.rewrite.noteHover(inside) }
+        actions.dismissNote = { [weak self] in self?.rewrite.dismissNote() }
         actions.undoRewrite = { [weak self] in self?.rewrite.undo() }
         hud.actions = actions
         rewrite.onChange = { [weak self] card in
@@ -1230,6 +1233,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         rewrite.rerun(configuration: config.assistant.rewrite)
+    }
+
+    /// Runs the style a note's retry names, appending another version.
+    ///
+    /// A chip click selects the version its style already produced, and a
+    /// retry that went that way selected the old version instead of asking
+    /// again. The access check is the one a chip click makes.
+    private func retryRewriteNote(styleID: String) {
+        guard let style = rewrite.card?.choices.first(where: { $0.id == styleID }) else { return }
+        let providerID = config.assistant.chat.resolvedProviderID
+        guard AssistantProviderCatalogue.row(for: providerID).requiresKey else {
+            rewrite.choose(style, configuration: config.assistant.rewrite)
+            return
+        }
+        if explainAccessIfNeeded(
+            providerID: providerID,
+            signature: nil,
+            onContinue: { [weak self] resolved in
+                guard let self, resolved else { return }
+                self.rewrite.choose(style, configuration: self.config.assistant.rewrite)
+            },
+            onDefer: {}
+        ) {
+            return
+        }
+        rewrite.choose(style, configuration: config.assistant.rewrite)
     }
 
     private func chooseRewrite(_ style: RewriteStyle) {
@@ -4527,6 +4556,16 @@ extension AppDelegate {
     /// Installs the provider a test wants the take to use, without a save.
     func setProviderForTesting(_ provider: (any Provider)?) {
         self.provider = provider
+    }
+
+    /// Hands the rewrite layer a runner a test can watch.
+    ///
+    /// The HUD's actions call the delegate, the delegate calls its runner, and
+    /// the runner is built over the live provider factory. A test that starts
+    /// from the action installs one built over its fakes here, before the
+    /// actions are installed, so the click reaches a stream the test drives.
+    func setRewriteRunnerForTesting(_ runner: RewriteRunner) {
+        rewrite = runner
     }
 
     /// Sets a take's configuration in memory, with no debounced disk write.

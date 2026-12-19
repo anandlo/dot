@@ -4,13 +4,13 @@ import Foundation
 /// The measurements of the rewrite layer of the transcript card.
 ///
 /// The layer sits under the transcript body: the chips when the card is idle,
-/// a note line when the rewrite went to the clipboard, and the two capsules
-/// when a check refused it. They are declared here so the card's size and the
-/// view that draws it cannot disagree about the height of a row.
+/// and the strip that explains a failure, a refusal or a cleared version in
+/// their place. They are declared here so the card's size and the view that
+/// draws it cannot disagree about the height of a row.
 public enum HUDRewriteLayout {
     /// The height of a chip, in points.
     ///
-    /// The chip row is one line, and ``extraHeight(showsChips:noteLines:)``
+    /// The row under the body is one line, and ``extraHeight(showsChips:showsNote:)``
     /// budgets it once. Styles that outgrow the card scroll sideways rather
     /// than wrapping, so a new built-in or a long custom label costs width, not
     /// height.
@@ -51,14 +51,18 @@ public enum HUDRewriteLayout {
     public static let chipFontSize: CGFloat = 11.5
     /// The distance between the body and the first row under it, in points.
     public static let rowTopGap: CGFloat = 12
-    /// The gap between a note line and the row under it, in points.
-    public static let rowGap: CGFloat = 8
-    /// The height of a note line, in points.
-    public static let noteHeight: CGFloat = 15
-    /// The distance between the body and a note line, in points.
-    public static let noteGap: CGFloat = 6
-    /// The size of the note and the error line, in points.
+    /// The size of the note's text and the error line, in points.
     public static let noteFontSize: CGFloat = 11.5
+    /// The width the note's glyph is drawn in, in points.
+    ///
+    /// The two glyphs the strip draws are 15 points wide at
+    /// ``noteFontSize``, and the box is that width so the text after them
+    /// starts in the same place whichever one is drawn.
+    public static let noteGlyphWidth: CGFloat = 15
+    /// The gap between the note's glyph and its text, in points.
+    public static let noteGlyphGap: CGFloat = 6
+    /// The gap between the note's text and the controls after it, in points.
+    public static let noteControlGap: CGFloat = 4
     /// The height of the legacy Undo capsule; no current cursor paste sets
     /// `canUndo`.
     public static let actionHeight: CGFloat = 24
@@ -114,19 +118,36 @@ public enum HUDRewriteLayout {
 
     /// The height the layer adds below the transcript body.
     ///
+    /// The layer is one row: the chips, or the strip that says why a rewrite
+    /// did not finish. A note takes the chip row's place rather than a line
+    /// above it, so the card is the same height before, during and after a
+    /// note, and the note costs the body nothing.
+    ///
     /// - Parameters:
     ///   - showsChips: whether the chip row is drawn.
-    ///   - noteLines: how many note lines sit under the body.
+    ///   - showsNote: whether the note strip is drawn.
     /// - Returns: the height of everything under the body, or zero.
-    public static func extraHeight(showsChips: Bool, noteLines: Int) -> CGFloat {
-        var height: CGFloat = 0
-        if noteLines > 0 {
-            height += noteGap + CGFloat(noteLines) * noteHeight
-        }
-        if showsChips {
-            height += (noteLines > 0 ? rowGap : rowTopGap) + chipHeight
-        }
-        guard height > 0 else { return 0 }
-        return height + HUDState.verticalPadding
+    public static func extraHeight(showsChips: Bool, showsNote: Bool) -> CGFloat {
+        guard showsChips || showsNote else { return 0 }
+        return rowTopGap + chipHeight + HUDState.verticalPadding
+    }
+
+    /// The width the note's text is given inside the strip.
+    ///
+    /// The strip is the chip row's width, inset by the card's padding. What
+    /// the leading padding, the glyph and the controls take comes off the
+    /// front, so the number is the one the text truncates against.
+    ///
+    /// - Parameter showsRetry: whether the strip draws the retry control.
+    /// - Returns: the width the text may take, in points.
+    public static func noteTextWidth(showsRetry: Bool) -> CGFloat {
+        HUDState.transcriptWidth
+            - HUDState.padding * 2
+            - chipHPadding
+            - noteGlyphWidth
+            - noteGlyphGap
+            - noteControlGap
+            - (showsRetry ? versionArrowWidth : 0)
+            - versionArrowWidth
     }
 }
