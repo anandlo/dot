@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import DotCore
 import SwiftUI
 
@@ -215,6 +216,19 @@ extension HUDView {
         if card.showsChips || card.note != nil {
             let still = reduceMotion || DotMotion.reducesMotion
             ZStack(alignment: .leading) {
+                if card.showsChips {
+                    // The row stays mounted under a note and fades in place.
+                    // Removing it let SwiftUI animate a picture of the row it
+                    // had last drawn, and that picture kept the arc of the chip
+                    // that was running: the arc is drawn from the card, so the
+                    // row has to be rebuilt for the card that carries the note,
+                    // which no longer runs anything. The fade is the row's own
+                    // and starts one update later, so the note's arrival does
+                    // not animate the row's ink or its arc.
+                    RewriteChipRowFade(covered: card.note != nil, still: still) {
+                        chipRow(card)
+                    }
+                }
                 if let note = card.note {
                     noteStrip(card, note: note, still: still)
                         .transition(
@@ -227,16 +241,6 @@ extension HUDView {
                                     removal: .opacity
                                         .combined(with: .scale(scale: RewriteNoteMotion.entryScale))
                                         .animation(RewriteNoteMotion.exit)
-                                )
-                        )
-                } else {
-                    chipRow(card)
-                        .transition(
-                            still
-                                ? .identity
-                                : .asymmetric(
-                                    insertion: .opacity.animation(RewriteNoteMotion.exit),
-                                    removal: .opacity.animation(RewriteNoteMotion.chipsOut)
                                 )
                         )
                 }
@@ -255,10 +259,13 @@ extension HUDView {
 
     /// The strip that stands in for the chips while a note is up.
     ///
-    /// The retry is offered only when the runner says it could succeed, and it
-    /// calls what the style's own chip calls. The pointer's presence is passed
-    /// on, because the strip is the only place the failure is explained and the
-    /// countdown behind it holds while a person is reading it.
+    /// The sentence is fitted to the strip's line in the face it is drawn in,
+    /// so the view never cuts it a second time. The retry is offered only when
+    /// the runner says it could succeed, and it runs the style again rather
+    /// than selecting the version the style already produced. The pointer's
+    /// presence is passed on, because the strip is the only place the failure
+    /// is explained and the countdown behind it holds while a person is reading
+    /// it.
     ///
     /// - Parameters:
     ///   - card: the layer the card is drawing.
@@ -271,12 +278,12 @@ extension HUDView {
             card.choices.first { $0.id == id }
         }
         RewriteNoteStrip(
-            note: note,
+            note: RewriteNoteFit.fitted(note, showsRetry: retryStyle != nil),
             kind: card.noteKind,
             onGlass: model.material == .glass,
             reduceMotion: still,
             retry: retryStyle.map { style in
-                (title: style.title, perform: { actions.rewrite?(style) })
+                (title: style.title, perform: { actions.retryNote?(style.id) })
             },
             dismiss: { actions.dismissNote?() },
             hover: { inside in actions.noteHover?(inside) }
@@ -321,6 +328,141 @@ enum RewriteNoteMotion {
 struct RewriteNoteRowKey: Equatable {
     var note: String?
     var kind: RewriteCard.NoteKind
+}
+
+/// The chip row under a note: kept mounted and faded under the strip.
+///
+/// A removed view is animated from a picture of itself, and a picture of the
+/// running row keeps the arc the card no longer draws. The row therefore stays
+/// in the tree and is rebuilt for the card that carries the note, so the arc
+/// goes in the frame the phase changes.
+///
+/// The fade is the row's own state, written one update after the cover changes,
+/// so the note's arrival does not animate the row's ink or its arc: the update
+/// that covers the row draws it as the new card draws it. The content's
+/// transaction carries no animation for the same reason.
+private struct RewriteChipRowFade<Content: View>: View {
+    /// Whether a note covers the row.
+    let covered: Bool
+    /// Whether motion is reduced, which cuts the row instead of fading it.
+    let still: Bool
+    @ViewBuilder let content: () -> Content
+
+    @State private var opacity: Double
+
+    /// - Parameters:
+    ///   - covered: whether a note is already up when the row is first drawn.
+    ///   - still: whether motion is reduced.
+    ///   - content: the row itself.
+    init(covered: Bool, still: Bool, @ViewBuilder content: @escaping () -> Content) {
+        self.covered = covered
+        self.still = still
+        self.content = content
+        _opacity = State(initialValue: covered ? 0 : 1)
+    }
+
+    var body: some View {
+        content()
+            .transaction { $0.animation = nil }
+            .opacity(opacity)
+            .allowsHitTesting(!covered)
+            .accessibilityHidden(covered)
+            .animation(
+                still ? nil : (covered ? RewriteNoteMotion.chipsOut : RewriteNoteMotion.exit),
+                value: opacity
+            )
+            .onChange(of: covered) { _, isCovered in
+                opacity = isCovered ? 0 : 1
+            }
+    }
+}
+
+/// Fits a note to the strip's own line.
+///
+/// The card's bound on a refusal is a safety bound, not a measurement: a
+/// sentence of the full 240 characters is about 1,100 points of type at the
+/// note's size, and the strip gives its text 469 points, or 445 beside the
+/// retry. The sentence is therefore cut here, in the face the strip draws it
+/// in, at the point where one ellipsis still fits the line, and the view is
+/// handed a string it cannot need to cut again. A sentence that fits is
+/// returned untouched, so the common refusals and notes read whole.
+enum RewriteNoteFit {
+    /// The mark that stands for the words that did not fit.
+    static let ellipsis = "…"
+
+    /// The sentence as the strip can draw it on one line.
+    ///
+    /// The head is taken from Core Text's own ellipsis truncation and then
+    /// stepped back by whole characters until the text plus the single ellipsis
+    /// measures within the strip's budget: the truncator's line can exceed the
+    /// width it was given by a fraction of a point, and the head it keeps is
+    /// not always the widest that fits. Characters rather than UTF-16 units are
+    /// removed, so a grapheme cluster is never split, and an ellipsis the cut
+    /// lands on is dropped before the mark is appended, so the result ends in
+    /// exactly one.
+    ///
+    /// - Parameters:
+    ///   - note: the sentence the card carries.
+    ///   - showsRetry: whether the strip draws the retry control beside the text.
+    /// - Returns: the sentence, or its longest prefix that fits followed by ``ellipsis``.
+    static func fitted(_ note: String, showsRetry: Bool) -> String {
+        let budget = HUDRewriteLayout.noteTextWidth(showsRetry: showsRetry)
+        let font = DotType.nsFont(HUDRewriteLayout.noteFontSize, .regular)
+        guard width(of: note, font: font) > budget else { return note }
+        var head = truncatedHead(of: note, budget: budget, font: font)
+        while true {
+            while head.last == Character(ellipsis) {
+                head.removeLast()
+            }
+            let candidate = head + ellipsis
+            if width(of: candidate, font: font) <= budget {
+                return candidate
+            }
+            guard !head.isEmpty else { return ellipsis }
+            head.removeLast()
+        }
+    }
+
+    /// The width a string takes on one line in the note's face.
+    private static func width(of text: String, font: NSFont) -> CGFloat {
+        (text as NSString).size(withAttributes: [.font: font]).width
+    }
+
+    /// The head Core Text keeps when it truncates the sentence to the budget.
+    ///
+    /// - Parameters:
+    ///   - note: the sentence, longer than the budget.
+    ///   - budget: the width the strip gives its text.
+    ///   - font: the face the note is drawn in.
+    /// - Returns: the longest whole-character prefix of `note` the truncator
+    ///   kept, or the whole sentence when the truncator answers nothing usable,
+    ///   which the caller then steps back from character by character.
+    private static func truncatedHead(of note: String, budget: CGFloat, font: NSFont) -> String {
+        let attributes: [NSAttributedString.Key: Any] = [.font: font]
+        let line = CTLineCreateWithAttributedString(
+            NSAttributedString(string: note, attributes: attributes)
+        )
+        let token = CTLineCreateWithAttributedString(
+            NSAttributedString(string: ellipsis, attributes: attributes)
+        )
+        // The truncated line's runs carry ranges into the original sentence: the
+        // last run is the ellipsis token, and where it starts is how many UTF-16
+        // units of the sentence were kept.
+        guard let truncated = CTLineCreateTruncatedLine(line, Double(budget), .end, token),
+              let runs = CTLineGetGlyphRuns(truncated) as? [CTRun],
+              let last = runs.last
+        else { return note }
+        let kept = max(0, CTRunGetStringRange(last).location)
+        var head = ""
+        var units = 0
+        for character in note {
+            let length = character.utf16.count
+            guard units + length <= kept else { break }
+            head.append(character)
+            units += length
+        }
+        return head
+    }
 }
 
 /// The strip that takes the chip row's place while a note is up.

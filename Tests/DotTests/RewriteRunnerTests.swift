@@ -1372,10 +1372,18 @@ final class RewriteRunnerTests: XCTestCase {
         XCTAssertEqual(logText(silentRefusal["status"]), "401")
         XCTAssertNil(logText(silentRefusal["detail"]), "a refusal with no body logged a detail")
 
+        // A service or a transport can repeat a credential it was sent. Every
+        // detail goes through the same redaction a refusal's message does.
+        let credential = "sk-" + String(repeating: "a1B2c3D4e5", count: 4)
+        XCTAssertEqual(credential.count, 43)
         let cases: [(ProviderError, String, String?)] = [
             (.transport("offline"), "transport", "offline"),
             (.missingCredential("Add a key."), "missing_credential", "Add a key."),
-            (.invalidResponse("no HTTP status"), "invalid_response", "no HTTP status"),
+            (
+                .invalidResponse("the service echoed \(credential)"),
+                "invalid_response",
+                "the service echoed [redacted]"
+            ),
             (.unavailable("There is no provider."), "unavailable", "There is no provider."),
             (.unsupported("This provider needs macOS 15."), "unsupported", "This provider needs macOS 15."),
             (.noSpeech, "no_speech", nil),
@@ -1387,6 +1395,14 @@ final class RewriteRunnerTests: XCTestCase {
             XCTAssertNil(logText(fields["status"]), "\(error) logged a status")
             XCTAssertEqual(logText(fields["style"]), "formal", "\(error)")
             XCTAssertEqual(logText(fields["model"]), "a-model", "\(error)")
+            XCTAssertFalse(
+                (logText(fields["detail"]) ?? "").contains(credential),
+                "\(error) logged a credential: \(logText(fields["detail"]) ?? "")"
+            )
+            XCTAssertFalse(
+                (logText(fields["detail"]) ?? "").contains("a1B2c3D4e5"),
+                "\(error) logged part of a credential"
+            )
         }
 
         let unknown = RewriteRunner.failureFields(
@@ -1413,6 +1429,44 @@ final class RewriteRunnerTests: XCTestCase {
     }
 
     // MARK: - The note's kind, its retry and its countdown
+
+    /// The retry on a note runs the style again, whatever versions it has.
+    ///
+    /// The note's retry is not a click on the style's chip: a chip click
+    /// selects the version the style already produced. A rerun of Concise that
+    /// failed with a 503 offers a retry, and the retry asks the service again:
+    /// one more attempt and one more version, with the version the person was
+    /// reading still in the list.
+    func testTheRetryOnAFailedNoteRunsTheStyleAgainAndAppendsOneVersion() async {
+        let first = RewriteStreamSpy(deltas: [rewritten])
+        let failing = RewriteStreamSpy(
+            deltas: [],
+            error: ProviderError.rejected(status: 503, message: "overloaded")
+        )
+        let retried = RewriteStreamSpy(deltas: [formal])
+        let factory = RewriteFactorySpy(provider: first)
+        factory.queue = [failing, retried]
+        let local = makeRunner(factory: factory)
+        XCTAssertTrue(begin(runner: local))
+        local.choose(.concise, configuration: configuration)
+        await expectTrue { self.generated(local) }
+        XCTAssertEqual(local.card?.versions.count, 2, "the first rewrite did not append a version")
+
+        local.choose(.concise, configuration: configuration)
+        await expectTrue { local.card?.note == "Rewrite refused: overloaded" }
+        XCTAssertEqual(local.card?.noteRetryStyleID, RewriteStyle.concise.id)
+        XCTAssertEqual(local.card?.versions.count, 2, "a failed rerun appended a version")
+
+        // What the strip's retry does: `retryNote` names the style and the app
+        // runs it again, always appending. On a26420a the retry was the style
+        // chip's action, which selects the version the style already produced.
+        local.choose(.concise, configuration: configuration)
+        await expectTrue({ factory.makeCount == 3 }, "the retry did not ask the service again")
+        XCTAssertEqual(local.card?.versions.count, 3, "the retry did not append exactly one version")
+        XCTAssertEqual(local.card?.versions.last?.styleID, RewriteStyle.concise.id)
+        XCTAssertEqual(local.card?.versions.last?.text, formal)
+    }
+
 
     /// A refusal the service will repeat carries the failure mark and no retry.
     func testARefusedFourTwoNineIsAFailureWithNoRetry() async {
@@ -1564,6 +1618,73 @@ final class RewriteRunnerTests: XCTestCase {
         XCTAssertNotNil(local.card?.note, "the note cleared while the pointer was on it")
         local.noteHover(false)
         await expectTrue({ local.card?.note == nil }, "the note did not clear after the pointer left")
+    }
+
+    /// Choosing a version stops the request, not the note's clock.
+    ///
+    /// A note that was on the card when the person moved to another version
+    /// used to stay forever: the selection cancelled the countdown and nothing
+    /// else took the note away. The countdown belongs to the note, so it keeps
+    /// running and the note goes when its own time is up.
+    func testASelectionAfterAFailureLeavesTheNoteToItsOwnCountdown() async {
+        let failing = RewriteStreamSpy(
+            deltas: [],
+            error: ProviderError.rejected(status: 429, message: Self.openCodeRefusal)
+        )
+        let local = makeRunner(
+            factory: RewriteFactorySpy(provider: failing),
+            timing: RewriteRunner.Timing(total: 2, firstToken: 1, failureNote: 5, reasonNote: 0.25)
+        )
+        XCTAssertTrue(begin(runner: local))
+        local.choose(.concise, configuration: configuration)
+        await expectTrue { local.card?.note != nil }
+
+        local.select(versionID: 0)
+        XCTAssertNotNil(local.card?.note, "selecting a version took the note away before its time")
+        try? await Task.sleep(for: .milliseconds(600))
+        XCTAssertNil(
+            local.card?.note,
+            "the note stayed after its countdown because a selection stopped it"
+        )
+    }
+
+    /// The line for an incomplete answer names the model beside the style, like
+    /// every other line this runner writes for a failed attempt.
+    func testAnIncompleteAnswerLogsTheModel() async throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("dot-rewrite-incomplete-log-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let previousLogURL = Log.shared.url
+        let logURL = directory.appendingPathComponent(Log.fileName)
+        XCTAssertTrue(Log.shared.openFile(at: logURL), "the test log could not be opened")
+        defer {
+            Log.shared.flush()
+            if let previousLogURL { _ = Log.shared.openFile(at: previousLogURL) }
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        let provider = ScriptedChatProvider(events: [
+            .textDelta(rewritten),
+            .done(.length),
+        ])
+        let local = makeRunner(factory: ScriptedRewriteFactory(provider: provider))
+        XCTAssertTrue(begin(runner: local))
+        local.choose(.concise, configuration: configuration)
+        await expectTrue { local.card?.note != nil }
+
+        Log.shared.flush()
+        let text = try String(contentsOf: logURL, encoding: .utf8)
+        let line = try XCTUnwrap(
+            text.split(separator: "\n").map(String.init)
+                .first { $0.contains("\"event\":\"rewrite.attempt.failed\"") },
+            "no rewrite.attempt.failed line was written"
+        )
+        XCTAssertTrue(line.contains("\"reason\":\"provider_length\""), line)
+        XCTAssertTrue(
+            line.contains("\"model\":\"test-model\""),
+            "the incomplete answer's line did not name the model: \(line)"
+        )
+        XCTAssertTrue(line.contains("\"style\":\"concise\""), line)
     }
 
     // MARK: - Failure and staleness
@@ -1867,6 +1988,16 @@ final class RewriteRunnerTests: XCTestCase {
             await expectTrue { local.card?.note != nil }
             XCTAssertEqual(local.card?.note, RewriteCard.failureNote, "\(stop)")
             XCTAssertEqual(local.card?.versions.count, 1, "\(stop)")
+            // A content filter and a tool call are the model answering about
+            // this request, not a failure to answer it: the same request would
+            // be answered the same way, so those notes offer no retry. A stop
+            // reason this build does not know may answer differently.
+            let retryable = stop != .contentFilter && stop != .toolCalls
+            XCTAssertEqual(
+                local.card?.noteRetryStyleID,
+                retryable ? RewriteStyle.concise.id : nil,
+                "\(stop) retry"
+            )
         }
     }
 
@@ -2025,6 +2156,10 @@ final class RewriteRunnerTests: XCTestCase {
         XCTAssertEqual(provider.callCount, 1, "a content filter was retried")
         XCTAssertEqual(local.card?.note, RewriteCard.failureNote)
         XCTAssertEqual(local.card?.versions.count, 1)
+        XCTAssertNil(
+            local.card?.noteRetryStyleID,
+            "a content filter offered a retry the service would filter again"
+        )
     }
 
     func testAStreamWithoutADoneIsNotAskedAgain() async {

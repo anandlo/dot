@@ -4188,8 +4188,11 @@ final class HUD {
         let previous = model.rewrite
         // The arc that says a style is running leaves over 140 ms rather than in
         // the frame the phase changed, so the end is dated here, where every way
-        // a run can end passes through exactly once.
-        if card?.isStreaming == true {
+        // a run can end passes through exactly once. A card that is showing a
+        // note has no chip row to leave the arc on: the strip replaces the row
+        // and says why the run stopped, so the arc goes with the phase and the
+        // row that fades under the strip draws no stroke of it.
+        if card?.isStreaming == true || card?.note != nil {
             model.rewriteEnding = nil
         } else if previous?.isStreaming == true, let styleID = previous?.activeStyleID {
             model.rewriteEnding = RewriteEnding(styleID: styleID, at: CACurrentMediaTime())
