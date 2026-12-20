@@ -421,7 +421,7 @@ final class VisualizerFrameProducer {
         meter.seed(floor: config.calibration?.noiseFloorDBFS)
         wave.begin(
             windowBottomDBFS: meter.waveWindowBottomDBFS,
-            learnedSpeechDBFS: config.calibration?.speechDBFS
+            anchorDBFS: VoiceLevelMap.anchor(for: config.calibration)
         )
         spectrum.reset()
         spectrumBuffer.removeAll(keepingCapacity: true)

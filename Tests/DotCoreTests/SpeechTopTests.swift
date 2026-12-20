@@ -19,41 +19,65 @@ final class SpeechTopTests: XCTestCase {
         XCTAssertEqual(meter.speechTop, VoiceMeter.defaultSpeechTop)
     }
 
-    /// The learned peak less the crest allowance, as a position in the window
-    /// the calibration draws on.
+    /// The anchor of a take is the learned peak less the crest allowance when
+    /// the book has not measured speech, and a calibrated meter's speech
+    /// reference is the anchor share of the map on the perceptual scale.
     func testTheReferenceIsTheLearnedPeakLessTheCrest() {
         let entry = calibration(floor: -47.4, peak: -8.6)
+        XCTAssertEqual(
+            VoiceLevelMap.anchor(for: entry) ?? .nan,
+            -8.6 - VoiceMeter.speechCrestDB,
+            accuracy: 1e-12
+        )
         let meter = VoiceMeter()
+        XCTAssertNil(meter.voiceAnchorDBFS, "an unheard meter has no anchor")
         meter.setCalibration(entry)
-        let window = LevelScale.window(for: entry)
-        let expected = (-8.6 - VoiceMeter.speechCrestDB - window.bottomDBFS)
-            / (window.topDBFS - window.bottomDBFS)
-        XCTAssertEqual(meter.speechTop, expected, accuracy: 1e-12)
-        XCTAssertEqual(meter.speechTop, 0.4615, accuracy: 0.001)
+        XCTAssertEqual(meter.voiceAnchorDBFS ?? .nan, -8.6 - VoiceMeter.speechCrestDB, accuracy: 1e-12)
+        XCTAssertEqual(meter.speechTop, VoiceMeter.anchorSpeechTop, accuracy: 1e-12)
+        XCTAssertEqual(meter.speechTop, 0.543543, accuracy: 1e-6)
     }
 
-    /// A measured speech level is used as it is; the peak, which one cough can
-    /// set, no longer enters.
-    func testAMeasuredSpeechLevelIsUsedAndThePeakIsIgnored() {
+    /// A measured speech level is the anchor as it is; the peak, which one
+    /// cough can set, no longer enters.
+    func testAMeasuredSpeechLevelIsUsedAndThePeakIsIgnored() throws {
         var entry = calibration(floor: -47.4, peak: -8.6)
         entry.speechDBFS = -24
-        let window = LevelScale.window(for: entry)
-        let expected = (-24 - window.bottomDBFS) / (window.topDBFS - window.bottomDBFS)
         let meter = VoiceMeter()
         meter.setCalibration(entry)
-        XCTAssertEqual(meter.speechTop, expected, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(meter.voiceAnchorDBFS), -24, accuracy: 1e-12)
+        XCTAssertEqual(meter.speechTop, VoiceMeter.anchorSpeechTop, accuracy: 1e-12)
 
         var coughed = entry
         coughed.peakDBFS = 0
+        XCTAssertEqual(VoiceLevelMap.anchor(for: coughed) ?? .nan, -24, accuracy: 1e-12, "a cough's peak does not move the anchor")
         let after = VoiceMeter()
         after.setCalibration(coughed)
-        XCTAssertEqual(after.speechTop, expected, accuracy: 1e-12, "a cough's peak does not move the reference")
+        XCTAssertEqual(after.voiceAnchorDBFS ?? .nan, -24, accuracy: 1e-12, "a cough's peak does not move the reference")
+    }
+
+    /// A device Dot has no usable calibration for anchors no map, so the
+    /// styles keep the fixed scale.
+    func testADeviceWithoutAUsableCalibrationHasNoAnchor() {
+        XCTAssertNil(VoiceLevelMap.anchor(for: nil))
+        let unobserved = MicrophoneCalibration(
+            noiseFloorDBFS: -47.4,
+            peakDBFS: -8.6,
+            observedSamples: 0,
+            updatedAt: Date(timeIntervalSince1970: 0)
+        )
+        XCTAssertNil(VoiceLevelMap.anchor(for: unobserved))
+        let meter = VoiceMeter()
+        meter.setCalibration(unobserved)
+        XCTAssertNil(meter.voiceAnchorDBFS)
+        XCTAssertEqual(meter.speechTop, VoiceMeter.defaultSpeechTop, accuracy: 1e-12)
     }
 
     /// A fan that lifts the room during a take lifts the bottom of the window.
-    /// The reference follows it, so a voice at the speech level still sits at
-    /// the reference, and every sample keeps the reference it was written
-    /// with, so what is already drawn is never rescaled.
+    /// The take's reference does not move with it: a calibrated take is
+    /// anchored on the speaker's learned loud speech, which is frozen for the
+    /// take, while the map's gate follows the room. Every sample keeps the
+    /// reference it was written with, so what is already drawn is never
+    /// rescaled.
     func testARisingRoomKeepsSpeechAtTheReferenceAndLeavesOldSamplesAlone() throws {
         var entry = calibration(floor: -47.4, peak: -8.6)
         entry.speechDBFS = -24
@@ -81,17 +105,9 @@ final class SpeechTopTests: XCTestCase {
         let floor = try XCTUnwrap(meter.floorDBFS)
         XCTAssertGreaterThan(floor, -41, "the room did not rise, so the test proves nothing")
         let after = meter.speechTop
-        XCTAssertLessThan(after, before - 0.05, "the reference did not follow the room")
-
-        // Speech at the reference sits at the reference on the window the meter
-        // is drawing on now.
-        let live = LevelWindow(
-            bottomDBFS: max(LevelScale.window(for: entry).bottomDBFS, LevelScale.gate(floor: floor)),
-            topDBFS: LevelScale.ceilingDBFS
-        )
-        let position = LevelScale.position(perceptual: LevelScale.level(decibels: -24, window: live))
-        let range = VoiceMeter.speechTopRange
-        XCTAssertEqual(min(max(position, range.lowerBound), range.upperBound), after, accuracy: 1e-9)
+        XCTAssertEqual(after, before, accuracy: 1e-12, "the reference moved with the room")
+        XCTAssertEqual(after, VoiceMeter.anchorSpeechTop, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(meter.voiceAnchorDBFS), -24, accuracy: 1e-12, "the anchor moved during the take")
 
         // The samples from before the room rose keep the reference each was
         // written with.
@@ -111,8 +127,6 @@ final class SpeechTopTests: XCTestCase {
     func testReferencesStayPairedWithTheirSamplesAcrossTheSeamAndAReset() {
         var quiet = calibration(floor: -47.4, peak: -8.6)
         quiet.speechDBFS = -24
-        var loud = quiet
-        loud.speechDBFS = -14
         let meter = VoiceMeter()
         meter.setCalibration(quiet)
         meter.seed(floor: quiet.noiseFloorDBFS)
@@ -126,7 +140,9 @@ final class SpeechTopTests: XCTestCase {
         let length = VoiceMeter.historyLength
         push(-47, count: length + 10)
         let quietTop = meter.speechTop
-        meter.setCalibration(loud)
+        // A calibrated take reads the anchor share whatever its device, so the
+        // reference only moves when the take loses its calibration.
+        meter.setCalibration(nil)
         let loudTop = meter.speechTop
         XCTAssertGreaterThan(abs(loudTop - quietTop), 0.05, "the two references match, so the test proves nothing")
         push(-47, count: 7)
@@ -154,12 +170,48 @@ final class SpeechTopTests: XCTestCase {
         XCTAssertTrue(tops.dropLast().allSatisfy { $0 == VoiceMeter.defaultSpeechTop }, "references from before the reset survived")
     }
 
+    /// A meter with no calibration keeps the reference of the window it draws
+    /// on, and a room that lifts the bottom of that window pushes the reference
+    /// down to the bottom of ``VoiceMeter/speechTopRange``: at the tracked
+    /// floor's ceiling the position would be 0.2405 without the clamp.
+    func testAnUncalibratedReferenceIsHeldAtTheBottomOfItsRange() throws {
+        let meter = VoiceMeter()
+        meter.setCalibration(nil)
+        let rate = 60.0
+        var tick = 0
+        for _ in 0..<Int(8 * rate) {
+            meter.push(decibels: -40, now: Double(tick) / rate)
+            tick += 1
+        }
+        let floor = try XCTUnwrap(meter.floorDBFS)
+        XCTAssertEqual(floor, -40, accuracy: 1e-9, "the tracked room did not reach its ceiling")
+        XCTAssertNil(meter.voiceAnchorDBFS, "an uncalibrated meter took an anchor")
+        let bottom = max(LevelScale.window(for: nil).bottomDBFS, LevelScale.gate(floor: floor))
+        let span = LevelScale.ceilingDBFS - bottom
+        let position = (meter.speechReferenceDBFS - bottom) / span
+        XCTAssertLessThan(
+            position, VoiceMeter.speechTopRange.lowerBound,
+            "the clamp does not bind, so the test proves nothing"
+        )
+        XCTAssertEqual(position, 0.2405, accuracy: 1e-3)
+        XCTAssertEqual(meter.speechTop, VoiceMeter.speechTopRange.lowerBound, accuracy: 1e-12)
+    }
+
+    /// A calibrated meter's reference is the anchor share of its map whatever
+    /// the device, and it sits inside the range the styles hold a reference to.
+    /// A meter with no calibration keeps the shipped position, inside the same
+    /// range.
     func testTheReferenceIsHeldInsideItsRange() {
         let quiet = VoiceMeter()
         quiet.setCalibration(calibration(floor: -47, peak: -40))
-        XCTAssertEqual(quiet.speechTop, VoiceMeter.speechTopRange.lowerBound)
+        XCTAssertEqual(quiet.speechTop, VoiceMeter.anchorSpeechTop, accuracy: 1e-12)
         let hot = VoiceMeter()
         hot.setCalibration(calibration(floor: -50, peak: 6))
-        XCTAssertEqual(hot.speechTop, VoiceMeter.speechTopRange.upperBound)
+        XCTAssertEqual(hot.speechTop, VoiceMeter.anchorSpeechTop, accuracy: 1e-12)
+        XCTAssertTrue(VoiceMeter.speechTopRange.contains(VoiceMeter.anchorSpeechTop))
+
+        let shipped = VoiceMeter()
+        XCTAssertEqual(shipped.speechTop, VoiceMeter.defaultSpeechTop, accuracy: 1e-12)
+        XCTAssertTrue(VoiceMeter.speechTopRange.contains(shipped.speechTop))
     }
 }

@@ -136,6 +136,12 @@ struct HUDWaveform: View {
     var history: [Double] = []
     /// The 60 Hz 5-band spectrum history, oldest first.
     var spectrumHistory: [AudioSpectrumFrame] = []
+    /// How many samples the meter had written when ``history`` was copied.
+    ///
+    /// Matrix reads it to find the meter level at each dot's own sample, so a
+    /// column of the grid is drawn as bright as the moment it holds. `nil` for
+    /// a history with no meter behind it, such as a still.
+    var writtenSamples: Int? = nil
     /// Where inside one sample period the meter sits, in `0..<1`, so scrolling
     /// moves by a fraction of a column instead of jumping a whole one.
     var phase: Double = 0
@@ -2060,8 +2066,23 @@ struct HUDWaveform: View {
         static let litOnset: Double = 0.00
         /// How far past ``litOnset`` a dot takes to reach its full lamp.
         static let litRamp: Double = 0.35
-        /// The display value exponent applied to normalized energy before computing reveal/ramp color.
+        /// The display value exponent applied to normalized energy before
+        /// computing reveal/ramp color, for a dot whose moment was quiet.
+        ///
+        /// A band's energy is raised to this power to give the dot's display
+        /// value, which is what the ramp and the reveal read. At 1.60 a band at
+        /// half its energy draws at 0.33, so a silent grid stays as dark as the
+        /// floor it is.
         static let displayExponent: Double = 1.60
+        /// How much of that exponent a dot in a voiced column gives back.
+        static let voiceExponentDrop: Double = 0.40
+        /// The meter level at which a dot has given back all of
+        /// ``voiceExponentDrop``.
+        ///
+        /// It is a quarter of the meter's range: a voice loud enough to be
+        /// heard at all is already past it, so every dot of a voiced column
+        /// draws at the brighter exponent.
+        static let voiceOnset: Double = 0.25
         /// The display value above which a dot counts as shining.
         static let shineOnset: Double = 0.55
         /// The display value from which a dot's specular die reaches full
@@ -2110,6 +2131,71 @@ struct HUDWaveform: View {
         /// The pitch of the lattice on a canvas of this height, in points.
         static func pitch(forHeight height: CGFloat) -> CGFloat {
             min(maximumPitch, height / CGFloat(rows))
+        }
+
+        /// The exponent a dot's band energy is raised to, from the level the
+        /// meter had at the dot's own sample.
+        ///
+        /// A dot whose moment was quiet is drawn at ``displayExponent``, 1.60.
+        /// Once the voice reaches ``voiceOnset`` the exponent is
+        /// `1.6 - 0.4`, 1.20, so the same band energy carries visibly more
+        /// light while the voice is there, and the radius, which reads the
+        /// energy itself, does not change. The drop is eased over the onset with
+        /// a smoothstep, so a column that crosses the onset never steps.
+        ///
+        /// - Parameter voice: the meter level at the dot's own sample, from
+        ///   `0` to `1`.
+        /// - Returns: the exponent to raise the band energy to.
+        static func displayExponent(forVoice voice: Double) -> Double {
+            let level = min(1, max(0, voice))
+            let t = min(max(level / voiceOnset, 0), 1)
+            let ease = t * t * (3 - 2 * t)
+            return displayExponent - voiceExponentDrop * ease
+        }
+
+        /// The meter level at a dot's sample, counted back from the newest one.
+        ///
+        /// The history is the meter's, oldest first, and `writtenSamples` is
+        /// how many samples it has written, so the newest entry is the one the
+        /// meter wrote last and a sample `offset` ticks back sits `offset`
+        /// entries before it. An offset the meter has not written, or one the
+        /// history does not reach, reads zero, which draws the dot at the
+        /// exponent of a quiet moment. A history with no meter behind it reads
+        /// zero everywhere, so a still keeps the rest exponent.
+        ///
+        /// - Parameters:
+        ///   - offset: how many ticks back from the newest sample the dot
+        ///     stands.
+        ///   - history: the meter's history, oldest first, each in `0...1`.
+        ///   - writtenSamples: how many samples the meter had written, or `nil`
+        ///     for a history with no meter behind it.
+        /// - Returns: the level at the dot's sample, from `0` to `1`.
+        static func voiceLevel(offset: Int, history: [Double], writtenSamples: Int?) -> Double {
+            guard !history.isEmpty, let written = writtenSamples else { return 0 }
+            guard offset >= 0, offset < min(written, history.count) else { return 0 }
+            return min(1, max(0, history[history.count - 1 - offset]))
+        }
+
+        /// The meter level at the absolute tick a moving dot holds.
+        ///
+        /// A moving dot's tick is the meter's own sample count, so the ticks
+        /// back from the newest sample are that count less one less the tick.
+        /// The still lattice has no clock of its own and reads
+        /// ``voiceLevel(offset:history:writtenSamples:)`` instead.
+        ///
+        /// - Parameters:
+        ///   - sampleTick: the absolute tick of the sample the dot holds.
+        ///   - history: the meter's history, oldest first, each in `0...1`.
+        ///   - writtenSamples: how many samples the meter had written, or `nil`
+        ///     for a history with no meter behind it.
+        /// - Returns: the level at the dot's sample, from `0` to `1`.
+        static func voiceLevel(sampleTick: Int, history: [Double], writtenSamples: Int?) -> Double {
+            guard let written = writtenSamples else { return 0 }
+            return voiceLevel(
+                offset: (written - 1) - sampleTick,
+                history: history,
+                writtenSamples: writtenSamples
+            )
         }
 
         /// The radius of a dot of this level, in points.
@@ -2301,7 +2387,8 @@ struct HUDWaveform: View {
             spectrumHistory: spectrumHistory,
             phase: phase,
             time: effectiveTime,
-            reduceMotion: reduceMotion
+            reduceMotion: reduceMotion,
+            writtenSamples: writtenSamples
         )
     }
 
@@ -2311,16 +2398,23 @@ struct HUDWaveform: View {
         spectrumHistory: [AudioSpectrumFrame],
         phase: Double,
         time: Double,
-        reduceMotion: Bool
+        reduceMotion: Bool,
+        writtenSamples: Int? = nil
     ) -> [MatrixLattice.Dot] {
         let pitch = MatrixLattice.pitch(forHeight: size.height)
         guard pitch > 0, size.width > 0 else { return [] }
 
         if reduceMotion {
             return (0..<MatrixLattice.columnCount(for: size)).flatMap { column in
-                (0..<MatrixLattice.rows).map { row in
+                let offset = column * MatrixLattice.ticksPerPitch
+                let voice = MatrixLattice.voiceLevel(
+                    offset: offset,
+                    history: history,
+                    writtenSamples: writtenSamples
+                )
+                return (0..<MatrixLattice.rows).map { row in
                     dot(
-                        sampleTick: -column * MatrixLattice.ticksPerPitch,
+                        sampleTick: -offset,
                         column: column,
                         row: row,
                         centre: MatrixLattice.centre(
@@ -2331,11 +2425,12 @@ struct HUDWaveform: View {
                         ),
                         pitch: pitch,
                         energy: band(
-                            offset: column * MatrixLattice.ticksPerPitch,
+                            offset: offset,
                             row: row,
                             spectrumHistory: spectrumHistory,
                             history: history
                         ),
+                        voice: voice,
                         edgeFade: 1,
                         age: 0
                     )
@@ -2370,6 +2465,11 @@ struct HUDWaveform: View {
                 guard offset >= 0, offset < held else { continue }
             }
             let fade = MatrixLattice.edgeFade(centreX: x, pitch: pitch, width: size.width)
+            let voice = MatrixLattice.voiceLevel(
+                sampleTick: sample,
+                history: history,
+                writtenSamples: writtenSamples
+            )
             for row in 0..<MatrixLattice.rows {
                 let centre = CGPoint(x: x, y: MatrixLattice.centreY(row: row, forHeight: size.height))
                 let energy = min(1, max(0, band(
@@ -2387,6 +2487,7 @@ struct HUDWaveform: View {
                     centre: centre,
                     pitch: pitch,
                     energy: energy,
+                    voice: voice,
                     edgeFade: fade,
                     age: MatrixLattice.age(sampleTick: sample, clock: clock)
                 ))
@@ -2402,11 +2503,12 @@ struct HUDWaveform: View {
         centre: CGPoint,
         pitch: CGFloat,
         energy: Double,
+        voice: Double,
         edgeFade: Double,
         age: Double
     ) -> MatrixLattice.Dot {
         let energy = min(1, max(0, energy))
-        let display = pow(energy, MatrixLattice.displayExponent)
+        let display = pow(energy, MatrixLattice.displayExponent(forVoice: voice))
         let reveal = MatrixLattice.reveal(forDisplay: display)
         return MatrixLattice.Dot(
             sampleTick: sampleTick,
@@ -2767,7 +2869,13 @@ struct HUDWaveform: View {
         /// Convex exponent preventing premature rotational kick saturation on medium speech.
         static let kickExponent: Double = 1.35
         /// Convex exponent expanding ring radius dynamic range across medium to loud speech.
-        static let ringRadiusExponent: Double = 1.50
+        ///
+        /// The ring's voice is the energy raised to this power, so the whole
+        /// range of the radii is spent on the loudest part of the voice: at
+        /// 1.50 an ordinary syllable, which the meter puts near half its range,
+        /// moves a ring by about a third of what it can move. At 1.25 the same
+        /// syllable reaches further out while rest stays where it was.
+        static let ringRadiusExponent: Double = 1.25
         /// How many of the newest ticks of the voice push a ring's spin at full
         /// weight.
         static let kickFullTicks = 120

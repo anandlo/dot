@@ -78,7 +78,24 @@ public enum WaveDynamicsMap {
     ) -> Double {
         let level = finite(decibels)
         let span = spanDB.isFinite && spanDB > 0 ? spanDB : WaveDynamicsMap.spanDB
-        let u = (level - (windowBottomDBFS + offsetDB)) / span
+        return share(u: (level - (windowBottomDBFS + offsetDB)) / span)
+    }
+
+    /// The share of the row's reach a position `u` along the map draws, from
+    /// `0` to nearly `1`.
+    ///
+    /// `u` is a share of the map before its shape: `0` is the hairline and `1`
+    /// is the top of the map's body. The toe squares in below ``toeEnd``, the
+    /// body is straight above it, and the soft top eases the top toward one.
+    /// A decibel level becomes this `u` in
+    /// ``share(decibels:windowBottomDBFS:spanDB:)``; a style that has its own
+    /// map of a level onto a share, such as ``VoiceLevelMap``, hands the share
+    /// it computed straight to this function so the row's toe and soft top are
+    /// the same whatever the map below them is.
+    ///
+    /// - Parameter u: the position along the map's body.
+    /// - Returns: the share of the row's reach.
+    public static func share(u: Double) -> Double {
         guard u > 0 else { return 0 }
         var s: Double
         if u < toeEnd {

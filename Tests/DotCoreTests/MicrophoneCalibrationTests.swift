@@ -536,11 +536,14 @@ final class MicrophoneCalibrationTests: XCTestCase {
     @MainActor
     func testAQuietMicrophonesWaveformMovesAsMuchAsAHotOnes() {
         // The defect the calibration exists for: the same voice on a quiet
-        // headset drew a hairline next to a hot USB microphone. The fix is the
-        // scale's, not the calibration's — heights are absolute on one dBFS
-        // window for every device — so a blind meter and a calibrated one draw
-        // the same words at the same height, and the calibration's job is only
-        // to put the room at the floor instead of above it.
+        // headset drew a hairline next to a hot USB microphone. A calibrated
+        // meter anchors the drawn range on the speaker's learned loud speech,
+        // so the same voice fills the range on either device. On this quiet one
+        // the anchor is the peak less the crest, -52 dBFS, which the map's
+        // anchor guard lifts to -42 dBFS above the device's window bottom, so
+        // the speech at -42 draws at the anchor share of 0.68 of the map. A
+        // blind meter keeps the fixed scale of the shipped card, where the
+        // same voice reads a quarter of the range.
         let quiet = entry(floor: -70, peak: -40, count: 8)
         let speech = -42.0
 
@@ -556,8 +559,12 @@ final class MicrophoneCalibrationTests: XCTestCase {
         }
 
         XCTAssertGreaterThan(blind.envelope, 0.2, "a quiet device is drawn, not silenced")
-        XCTAssertGreaterThan(learned.envelope, 0.2)
-        XCTAssertEqual(learned.envelope, blind.envelope, accuracy: 0.05, "on the same top")
+        XCTAssertEqual(try XCTUnwrap(learned.voiceAnchorDBFS), -40 - VoiceMeter.speechCrestDB, accuracy: 1e-12)
+        XCTAssertGreaterThan(learned.envelope, 0.45, "speech at the anchor does not fill the range")
+        XCTAssertGreaterThan(
+            learned.envelope, blind.envelope + 0.2,
+            "the calibrated meter draws the voice no higher than a blind one"
+        )
 
         // A room above the shipped floor lifts the bottom, and the voice above
         // that room is still a shape rather than the same height as the room.

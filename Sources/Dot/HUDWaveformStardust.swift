@@ -21,6 +21,12 @@ extension HUDWaveform {
     /// line, soft speech opens it a little, ordinary speech about half, loud
     /// speech three quarters, and only 6 dB above loud speech fills the slot.
     /// In silence the stream closes to one beaded line.
+    ///
+    /// A calibrated take reads the meter's voice-anchored map, where loud speech
+    /// is ``VoiceMeter/anchorSpeechTop`` of the way up the scale and
+    /// ``VoiceMeter/windowSpanDB`` keeps the scale of the distance: the span is
+    /// the map's gate-to-anchor distance per anchor speech position, so the same
+    /// opening falls out of the same decibels below loud speech.
     enum Stardust {
         /// How fast the record scrolls left, in points a second, whatever the width.
         static let pointsPerSecond: Double = 110
@@ -54,8 +60,10 @@ extension HUDWaveform {
 
         /// The opening, `0...1`, for a meter position against the speaker's loud speech.
         ///
-        /// Both are linear decibel positions in the same window, so their
-        /// difference times the window's span is the decibels below loud speech.
+        /// Both are positions on the same scale, so their difference times the
+        /// span the meter reports is the decibels below loud speech: the span is
+        /// the window's width on an uncalibrated meter and the map's own secant
+        /// on a calibrated one.
         static func opening(position: Double, speechTop: Double, spanDB: Double = defaultSpanDB) -> Double {
             let below = (position - speechTop) * spanDB
             let share = min(max((below + closedBelowLoudDB) / openingRangeDB, 0), 1)
@@ -280,7 +288,8 @@ extension HUDWaveform {
         /// The seeds of the most recent ticks, kept in a ring keyed by tick.
         struct Seeds {
             static let ticks = 512
-            static let perTick = 15
+            /// The seeds kept per tick: as many as the fullest tick can birth.
+            static let perTick = 24
             var grains: [GrainSeed] = []
             var tickAt: [Int] = []
 
@@ -304,6 +313,50 @@ extension HUDWaveform {
             }
         }
 
+        /// The number of grains a tick with opening `a` births: 2 at rest and
+        /// 24 at full open.
+        ///
+        /// A tick of silence still births two grains, which is the stream the
+        /// card has always rested on. Above that the count climbs with the
+        /// opening on a curve steeper than a straight line, so a syllable adds
+        /// a visible crowd of grains while a whisper adds a few, and the
+        /// fullest tick has more than one grain and a half the count it once
+        /// had.
+        static func grainCount(open a: Double) -> Int {
+            2 + Int(22 * pow(a, 1.5))
+        }
+
+        /// The loudness of a tick with opening `a` before its age and birth
+        /// fades.
+        ///
+        /// It is `0.45` at rest, as it has always been, and the `a^2` term
+        /// makes a loud syllable brighter than a straight line would: full open
+        /// draws at 1.50 rather than 1.00, so the dust of a loud moment carries
+        /// its own light instead of waiting for its seeds' weights to make it
+        /// visible.
+        static func loudCoefficient(open a: Double) -> Double {
+            0.45 + 0.55 * a + 0.50 * a * a
+        }
+
+        /// The hash above which a seed carries a glint.
+        ///
+        /// One seed in eight rather than one in fourteen: a glint is the grain
+        /// that catches the sibilants of a word, and at the old share a short
+        /// tick's handful of grains often held none.
+        static func glintThreshold() -> Double {
+            0.88
+        }
+
+        /// The brightness a glinting seed gains from the tick's sibilance.
+        ///
+        /// The sibilance is zero at rest, so the stream at rest is unchanged;
+        /// on an `s` the glint carries six times the sibilance on top of itself
+        /// instead of four, so the consonant shows as a sparkle rather than a
+        /// slightly lighter grain.
+        static func glintGain(_ sibilance: Double) -> Double {
+            1 + 6 * sibilance
+        }
+
         static func seed(tick: Int, index j: Int) -> GrainSeed {
             let seed = Double(tick) * 7.31 + Double(j) * 1.137
             let h1 = hash(seed + 1 * 0.173), h2 = hash(seed + 2 * 0.173)
@@ -324,7 +377,7 @@ extension HUDWaveform {
                 weight: 0.25 + z * z,
                 twinkleRate: 1 + 2 * hash(seed + 6 * 0.173),
                 twinklePhase: hash(seed + 7 * 0.173),
-                glints: hash(seed + 8 * 0.173) > 0.93,
+                glints: hash(seed + 8 * 0.173) > glintThreshold(),
                 core: 0.18 + 0.22 * z,
                 halo: halo,
                 haloWeight: 0.08 + 0.06 * z,
@@ -369,15 +422,14 @@ extension HUDWaveform {
                 let tick = firstTick + i
                 let ageTicks = Double(count - 1 - i) + fraction
                 let ageSeconds = ageTicks / Waveform.sampleRate
-                let born = pow(a, 1.2)
-                let grainCount = 2 + Int(13 * born)
+                let grainCount = Stardust.grainCount(open: a)
                 let cy = mid + 0.08 * h * tanh(record.timbre[i]) * a
                 let spread = 0.25 + 0.85 * reach * pow(a, 1.1)
-                let glint = 1 + 4 * record.glint[i]
+                let glint = Stardust.glintGain(record.glint[i])
                 let opening = 1 - exp(-ageSeconds / 0.14)
                 let ageFade = 0.6 + 0.4 * exp(-ageSeconds / 1.2)
                 let birth = smoothstep(ageSeconds / 0.1)
-                let loud = (0.45 + 0.55 * a) * ageFade * birth
+                let loud = Stardust.loudCoefficient(open: a) * ageFade * birth
                 let drift = a * ageSeconds
                 let wanderReach = (0.25 + 1.4 * a) * 0.9
                 let twinkleScale = 0.8 + 0.6 * a

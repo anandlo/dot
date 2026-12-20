@@ -53,8 +53,16 @@ struct WaveDynamicsTracker: Sendable {
     private static let maximumPendingBins = 4
 
     /// The bottom `B` of the map the take is drawn on, in dBFS.
+    ///
+    /// It is the gate of the calibrated map as well as the bottom of the fixed
+    /// one, so a reader of a frame's map still finds the take's window bottom
+    /// here whichever map the take used.
     private(set) var mapBottomDBFS: Double = LevelScale.fixedWindow.bottomDBFS
-    /// The span `S` of the map the take is drawn on, in decibels.
+    /// The decibels the take's map spans from its bottom to its top.
+    ///
+    /// On a device with no calibration it is the span `S` of the fixed map,
+    /// from the bottom of the window to the top of the body. On a calibrated
+    /// device it is the reach of ``voiceMap``, from the gate to its top.
     private(set) var mapSpanDB: Double = WaveDynamicsMap.spanDB
     /// How fast the drawn level may fall on the take's map, in decibels per
     /// 50 ms bin: the take's own limit, read once with the map in ``begin``
@@ -65,6 +73,15 @@ struct WaveDynamicsTracker: Sendable {
         windowBottomDBFS: LevelScale.fixedWindow.bottomDBFS,
         spanDB: WaveDynamicsMap.spanDB
     )
+    /// The map a calibrated take is drawn on, in place of the linear map
+    /// ``mapBottomDBFS`` and ``mapSpanDB`` describe, or `nil` on a device Dot
+    /// has no calibration for.
+    ///
+    /// It is read once in ``begin`` from the take's window bottom and the
+    /// speaker's anchor and kept for the whole take, as the linear map is: a
+    /// calibration change mid-take moves the meter, never a bar already drawn or
+    /// one still to be drawn on this take.
+    private(set) var voiceMap: VoiceLevelMap?
 
     /// Each mark's share, written on its three ticks; `NaN` while pending.
     private var shareRing = [Double](repeating: .nan, count: WaveDynamicsTracker.historyLength)
@@ -100,27 +117,42 @@ struct WaveDynamicsTracker: Sendable {
     private var shareBuffer: [Double] = []
     private var readyBuffer: [Double] = []
 
-    /// Starts a take on the meter's window and the input's learned speech level.
+    /// Starts a take on the meter's window and the speaker's anchor.
     ///
     /// The map is read once, here, and kept for the whole take, and the take's
     /// fall limit with it: a calibration change mid-take moves the meter's
     /// window but never this map or its limit.
     ///
+    /// A take on a device Dot has a calibration for is drawn on the map
+    /// ``VoiceLevelMap`` builds from the take's window bottom and the anchor
+    /// ``VoiceLevelMap/anchor(for:)`` reads, so ordinary speech fills the row on
+    /// every microphone. A take with no anchor keeps the linear map of a level
+    /// against the window, the span it asks for and the fall limit that map
+    /// implies.
+    ///
     /// - Parameters:
     ///   - windowBottomDBFS: the bottom of the meter's window, in dBFS.
-    ///   - learnedSpeechDBFS: the speech level the calibration book learned for
-    ///     the input, or `nil` when it has none.
-    mutating func begin(windowBottomDBFS: Double, learnedSpeechDBFS: Double?) {
+    ///   - anchorDBFS: the level of the speaker's loud speech, in dBFS, or
+    ///     `nil` on a device with no calibration.
+    mutating func begin(windowBottomDBFS: Double, anchorDBFS: Double?) {
         mapBottomDBFS = windowBottomDBFS
-        mapSpanDB = WaveDynamicsMap.spanDB(
-            learnedSpeechDBFS: learnedSpeechDBFS,
-            windowBottomDBFS: windowBottomDBFS
-        )
-        fallLimitDBPerBin = WaveDynamicsMap.fallLimitDBPerBin(
-            learnedSpeechDBFS: learnedSpeechDBFS,
-            windowBottomDBFS: windowBottomDBFS,
-            spanDB: mapSpanDB
-        )
+        if let anchorDBFS,
+           let map = VoiceLevelMap(gateDBFS: windowBottomDBFS, anchorDBFS: anchorDBFS) {
+            voiceMap = map
+            mapSpanDB = map.topDBFS - map.gateDBFS
+            fallLimitDBPerBin = map.fallLimitDBPerBin
+        } else {
+            voiceMap = nil
+            mapSpanDB = WaveDynamicsMap.spanDB(
+                learnedSpeechDBFS: nil,
+                windowBottomDBFS: windowBottomDBFS
+            )
+            fallLimitDBPerBin = WaveDynamicsMap.fallLimitDBPerBin(
+                learnedSpeechDBFS: nil,
+                windowBottomDBFS: windowBottomDBFS,
+                spanDB: mapSpanDB
+            )
+        }
         for index in shareRing.indices {
             shareRing[index] = .nan
             readyRing[index] = .nan
@@ -270,11 +302,16 @@ struct WaveDynamicsTracker: Sendable {
             let dt = Self.stepDuration(for: bin, afterEndFrame: slowEndFrame, rate: slowRate)
             let contrasted = contrastLevel(level: level, dt: dt, bin: bin)
             let displayed = displayedLevel(contrasted: contrasted, dt: dt)
-            let share = WaveDynamicsMap.share(
-                decibels: displayed,
-                windowBottomDBFS: mapBottomDBFS,
-                spanDB: mapSpanDB
-            )
+            let share: Double
+            if let map = voiceMap {
+                share = WaveDynamicsMap.share(u: map.share(level: displayed))
+            } else {
+                share = WaveDynamicsMap.share(
+                    decibels: displayed,
+                    windowBottomDBFS: mapBottomDBFS,
+                    spanDB: mapSpanDB
+                )
+            }
             Self.write(&shareRing, window: window, value: share)
             Self.write(&readyRing, window: window, value: now)
             revision += 1

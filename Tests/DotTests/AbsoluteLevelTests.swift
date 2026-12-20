@@ -166,14 +166,17 @@ final class AbsoluteLevelTests: XCTestCase {
 
     /// The steady heat of the wire for a level on a calibrated microphone.
     ///
-    /// The history is built from the device's own window rather than pushed
-    /// through a meter: a steady tone held for seconds is what the meter's
-    /// room tracker is built to treat as the room, and speech is not steady.
-    private func steadyHeat(decibels: Double, calibration: MicrophoneCalibration) -> Double {
+    /// The history is built from the level the meter puts a frame at on the
+    /// device's own window rather than pushed through a meter: a steady tone
+    /// held for seconds is what the meter's room tracker is built to treat as
+    /// the room, and speech is not steady.
+    private func steadyHeat(decibels: Double, calibration: MicrophoneCalibration) throws -> Double {
         let meter = VoiceMeter()
         meter.setCalibration(calibration)
         let window = LevelScale.window(for: calibration)
-        let level = LevelScale.level(decibels: decibels, window: window)
+        let anchor = try XCTUnwrap(VoiceLevelMap.anchor(for: calibration), "the calibration anchors no map")
+        let map = VoiceLevelMap(gateDBFS: window.bottomDBFS, anchorDBFS: anchor)!
+        let level = VoiceLevelMap.softTop(map.share(level: decibels))
         let count = HUDWaveform.Filament.lagSamples
         let history = [Double](repeating: level, count: count)
         let spectrum = [AudioSpectrumFrame](
@@ -199,7 +202,7 @@ final class AbsoluteLevelTests: XCTestCase {
             updatedAt: Date(timeIntervalSince1970: 0)
         )
         let ladder = [-47.0, -38, -30, -26, -22, -15, -6]
-        let heats = ladder.map { steadyHeat(decibels: $0, calibration: calibration) }
+        let heats = try ladder.map { try steadyHeat(decibels: $0, calibration: calibration) }
         print("FIL-QUIET " + zip(ladder, heats).map { String(format: "%.0f dBFS %.4f", $0, $1) }
             .joined(separator: ", "))
         for index in 1..<heats.count {
@@ -232,8 +235,8 @@ final class AbsoluteLevelTests: XCTestCase {
         )
         // Its loud speech is taken to sit at -12 dBFS (the peak less the crest);
         // ordinary speech is a crest below that again.
-        let normal = steadyHeat(decibels: -24, calibration: calibration)
-        let quiet = steadyHeat(decibels: -35, calibration: calibration)
+        let normal = try steadyHeat(decibels: -24, calibration: calibration)
+        let quiet = try steadyHeat(decibels: -35, calibration: calibration)
         print(String(format: "FIL-HOT -35 dBFS %.4f, -24 dBFS %.4f", quiet, normal))
         XCTAssertLessThan(normal, HUDWaveform.Filament.coreOnset, "normal speech on a hot microphone lights the white core")
         XCTAssertLessThan(quiet, normal, "the hot microphone's range is flat")
@@ -241,7 +244,7 @@ final class AbsoluteLevelTests: XCTestCase {
 
     /// Above the speaker's loud speech the wire keeps a little room, so a shout
     /// reads hotter than loud speech instead of the two drawing the same.
-    func testTheFilamentKeepsHeadroomAboveLoudSpeech() {
+    func testTheFilamentKeepsHeadroomAboveLoudSpeech() throws {
         let calibration = MicrophoneCalibration(
             noiseFloorDBFS: -47.4,
             peakDBFS: -8.6,
@@ -249,9 +252,9 @@ final class AbsoluteLevelTests: XCTestCase {
             updatedAt: Date(timeIntervalSince1970: 0),
             speechDBFS: -24
         )
-        let speech = steadyHeat(decibels: -24, calibration: calibration)
-        let louder = steadyHeat(decibels: -18, calibration: calibration)
-        let shout = steadyHeat(decibels: -8, calibration: calibration)
+        let speech = try steadyHeat(decibels: -24, calibration: calibration)
+        let louder = try steadyHeat(decibels: -18, calibration: calibration)
+        let shout = try steadyHeat(decibels: -8, calibration: calibration)
         print(String(format: "FIL-HEADROOM speech %.4f, +6 dB %.4f, shout %.4f", speech, louder, shout))
         XCTAssertGreaterThanOrEqual(speech, HUDWaveform.Filament.coreOnset, "loud speech does not reach the white core")
         XCTAssertLessThan(speech, 0.98, "loud speech leaves no room above it")
