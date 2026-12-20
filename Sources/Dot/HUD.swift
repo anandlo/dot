@@ -683,11 +683,10 @@ final class HUD {
         meter.setCalibration(calibration)
         meter.seed(floor: calibration?.noiseFloorDBFS)
         // The Wave row reads its map once, here, from the take's own window
-        // bottom and the input's learned speech level, and keeps it for the
-        // whole take.
+        // bottom and the speaker's anchor, and keeps it for the whole take.
         wave.begin(
             windowBottomDBFS: meter.waveWindowBottomDBFS,
-            learnedSpeechDBFS: calibration?.speechDBFS
+            anchorDBFS: VoiceLevelMap.anchor(for: calibration)
         )
         frameModel.wave = nil
         spectrum.reset()

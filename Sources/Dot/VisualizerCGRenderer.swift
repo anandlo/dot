@@ -2115,7 +2115,8 @@ enum VisualizerCGRenderer {
             spectrumHistory: frame.spectrumHistory,
             phase: frame.phase,
             time: frame.effectiveTime,
-            reduceMotion: frame.reduceMotion
+            reduceMotion: frame.reduceMotion,
+            writtenSamples: frame.writtenSamples
         )
 
         lut.withUnsafeBufferPointer { lutBuf in

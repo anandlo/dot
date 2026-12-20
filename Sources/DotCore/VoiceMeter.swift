@@ -119,6 +119,29 @@ public final class VoiceMeter {
         return fixed.bottomDBFS + Self.defaultSpeechTop * (fixed.topDBFS - fixed.bottomDBFS)
     }
 
+    /// Where the speaker's loud speech sits on the perceptual scale, for a
+    /// calibrated take.
+    ///
+    /// A calibrated take draws its level from ``VoiceLevelMap``, whose anchor
+    /// share of ``VoiceLevelMap/anchorShare`` is a share of the drawn range, not
+    /// a position in a decibel window. The styles that read ``speechTop``
+    /// compare it with ``LevelScale/position(perceptual:)`` of a level, so the
+    /// anchor share goes through the same soft top the meter level does and
+    /// then through that curve. It is 0.543543 for an anchor share of 0.68.
+    public static var anchorSpeechTop: Double {
+        LevelScale.position(perceptual: VoiceLevelMap.softTop(VoiceLevelMap.anchorShare))
+    }
+
+    /// The level of the speaker's loud speech the map of this take is anchored
+    /// on, in dBFS, or `nil` when the recording device has no calibration.
+    ///
+    /// It is read from the calibration and frozen for the take: a map anchored
+    /// on a number that moved while the person spoke would rescale every bar
+    /// already drawn. A take on a device with no history keeps the fixed scale
+    /// it has always drawn, so the Settings tiles, the card's previews and the
+    /// demo take look exactly as they did.
+    public private(set) var voiceAnchorDBFS: Double?
+
     /// Where this speaker's loud speech sits in the window the meter is drawing
     /// on now, as a linear decibel position from `0` to `1`.
     ///
@@ -128,7 +151,11 @@ public final class VoiceMeter {
     /// the room is drawn cooler on purpose, so noise never runs white-hot. Each sample
     /// keeps the value it was written with (``copyOrderedSpeechTops(into:)``),
     /// so a room that moves mid-take never rescales what is already drawn.
+    ///
+    /// A calibrated take reads ``anchorSpeechTop`` instead, see
+    /// ``VoiceLevelMap``.
     public var speechTop: Double {
+        if voiceAnchorDBFS != nil { return Self.anchorSpeechTop }
         let live = self.window
         let span = live.topDBFS - live.bottomDBFS
         guard span > 0 else { return Self.defaultSpeechTop }
@@ -222,7 +249,13 @@ public final class VoiceMeter {
         // unsmoothed level from the calibration window and took the larger of
         // the two, which is how a single loud frame reached the shape before the
         // attack had moved at all.
-        level = LevelScale.level(decibels: decibels, window: window)
+        let live = window
+        if let anchor = voiceAnchorDBFS {
+            let map = VoiceLevelMap(gateDBFS: live.bottomDBFS, anchorDBFS: anchor)
+            level = VoiceLevelMap.softTop(map.share(level: decibels))
+        } else {
+            level = LevelScale.level(decibels: decibels, window: live)
+        }
         envelope = EnvelopeShape.step(envelope: envelope, level: level, dt: dt)
         shape = EnvelopeShape.shapeStep(envelope: shape, level: level, dt: dt)
 
@@ -241,7 +274,9 @@ public final class VoiceMeter {
     /// difference of two positions times this is a difference in decibels.
     public var windowSpanDB: Double {
         let live = window
-        return live.topDBFS - live.bottomDBFS
+        guard let anchor = voiceAnchorDBFS else { return live.topDBFS - live.bottomDBFS }
+        let map = VoiceLevelMap(gateDBFS: live.bottomDBFS, anchorDBFS: anchor)
+        return (map.effectiveAnchorDBFS - live.bottomDBFS) / Self.anchorSpeechTop
     }
 
     /// The bottom of the window the meter is drawing on now, in dBFS.
@@ -387,11 +422,16 @@ public final class VoiceMeter {
 
     /// Tells the meter which device is recording.
     ///
+    /// The map's anchor is read here and kept until the next call or the next
+    /// take: a route change mid-take moves the meter to the new device's map,
+    /// as it moves its window today, and nothing else in a take re-reads it.
+    ///
     /// - Parameter calibration: what Dot learned about the device, or `nil`
     ///   for a device with no history. A missing entry keeps the fixed scale,
     ///   which is what shipped.
     public func setCalibration(_ calibration: MicrophoneCalibration?) {
         self.calibration = calibration?.clamped
+        voiceAnchorDBFS = VoiceLevelMap.anchor(for: calibration)
     }
 
     /// Seeds the room floor from what Dot learned about this microphone.
@@ -427,6 +467,9 @@ public final class VoiceMeter {
         public var calibration: MicrophoneCalibration?
         public var floorDBFS: Double?
         public var writtenSamples: Int
+        /// The anchor the take's map is frozen on, in dBFS; `nil` on a device
+        /// with no calibration.
+        public var voiceAnchorDBFS: Double?
         var history: [Double]
         var speechTops: [Double]
         var historyIndex: Int
@@ -453,6 +496,7 @@ public final class VoiceMeter {
             calibration: calibration,
             floorDBFS: floorDBFS,
             writtenSamples: writtenSamples,
+            voiceAnchorDBFS: voiceAnchorDBFS,
             history: history,
             speechTops: speechTops,
             historyIndex: historyIndex,
@@ -490,6 +534,7 @@ public final class VoiceMeter {
         calibration = state.calibration
         floorDBFS = state.floorDBFS
         writtenSamples = state.writtenSamples
+        voiceAnchorDBFS = state.voiceAnchorDBFS
         history = state.history
         speechTops = state.speechTops
         historyIndex = state.historyIndex
@@ -533,6 +578,7 @@ public final class VoiceMeter {
         clock = 0
         floorDBFS = nil
         calibration = nil
+        voiceAnchorDBFS = nil
         lastUpdate = nil
         peakHoldUntil = 0
         previousDBFS = nil
