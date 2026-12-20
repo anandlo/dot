@@ -175,7 +175,7 @@ final class AbsoluteLevelTests: XCTestCase {
         meter.setCalibration(calibration)
         let window = LevelScale.window(for: calibration)
         let anchor = try XCTUnwrap(VoiceLevelMap.anchor(for: calibration), "the calibration anchors no map")
-        let map = VoiceLevelMap(gateDBFS: window.bottomDBFS, anchorDBFS: anchor)
+        let map = VoiceLevelMap(gateDBFS: window.bottomDBFS, anchorDBFS: anchor)!
         let level = VoiceLevelMap.softTop(map.share(level: decibels))
         let count = HUDWaveform.Filament.lagSamples
         let history = [Double](repeating: level, count: count)

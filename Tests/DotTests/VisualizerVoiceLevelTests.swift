@@ -63,7 +63,7 @@ final class VisualizerVoiceLevelTests: XCTestCase {
     func testBuiltInSpeechDrawsTheAnchorShare() {
         let speech = Self.builtInSpeech
         let share = firstShare(decibels: speech, bottom: builtInGate, anchor: speech)
-        let map = VoiceLevelMap(gateDBFS: builtInGate, anchorDBFS: speech)
+        let map = VoiceLevelMap(gateDBFS: builtInGate, anchorDBFS: speech)!
         XCTAssertEqual(share, WaveDynamicsMap.share(u: map.share(level: speech)), accuracy: 0)
         XCTAssertEqual(share, 0.63, accuracy: 1e-12)
         XCTAssertGreaterThanOrEqual(share, 0.45, "loud speech on the built-in microphone draws \(share) of the row")
@@ -108,7 +108,7 @@ final class VisualizerVoiceLevelTests: XCTestCase {
         XCTAssertEqual(anchor ?? .nan, -13.5 - VoiceMeter.speechCrestDB, accuracy: 1e-12)
         var tracker = WaveDynamicsTracker()
         tracker.begin(windowBottomDBFS: builtInGate, anchorDBFS: anchor)
-        let map = VoiceLevelMap(gateDBFS: builtInGate, anchorDBFS: -13.5 - VoiceMeter.speechCrestDB)
+        let map = VoiceLevelMap(gateDBFS: builtInGate, anchorDBFS: -13.5 - VoiceMeter.speechCrestDB)!
         XCTAssertEqual(tracker.voiceMap, map)
         XCTAssertEqual(tracker.fallLimitDBPerBin, map.fallLimitDBPerBin, accuracy: 0)
     }
@@ -165,6 +165,73 @@ final class VisualizerVoiceLevelTests: XCTestCase {
             0,
             accuracy: 1e-12
         )
+    }
+
+    /// The still lattice (Reduce Motion) draws its bands by offset from the
+    /// newest sample, so it must read the voice of that same offset: the newest
+    /// column is the newest sample and a column whose own sample was quiet stays
+    /// at the rest exponent.
+    func testTheStillLatticeReadsTheVoiceOfItsOwnColumn() throws {
+        let size = CGSize(width: 323.5, height: 26)
+        let length = VoiceMeter.historyLength
+        var history = [Double](repeating: 0, count: length)
+        // The newest three samples are loud: offsets 0, 1 and 2.
+        for offset in 0..<3 { history[length - 1 - offset] = 0.9 }
+        // The bands of the grid come from the spectrum, so every column has a
+        // band energy to draw and the exponent alone decides its light.
+        let spectrum = [AudioSpectrumFrame](
+            repeating: AudioSpectrumFrame(bands: (0.6, 0.6, 0.6, 0.6, 0.6)),
+            count: 12
+        )
+        let dots = HUDWaveform.matrixDots(
+            in: size,
+            history: history,
+            spectrumHistory: spectrum,
+            phase: 0,
+            time: 0,
+            reduceMotion: true,
+            writtenSamples: 50
+        )
+        let columns = Dictionary(grouping: dots, by: \.column)
+        XCTAssertGreaterThanOrEqual(columns.keys.max() ?? 0, 2, "the still grid drew too few columns")
+
+        let newest = try XCTUnwrap(columns[0], "the still grid drew no column 0")
+        XCTAssertEqual(newest.count, HUDWaveform.MatrixLattice.rows)
+        for dot in newest {
+            XCTAssertEqual(dot.energy, 0.6, accuracy: 1e-12, "column 0 row \(dot.row) band")
+            XCTAssertGreaterThan(
+                abs(pow(dot.energy, 1.20) - pow(dot.energy, 1.60)), 0.01,
+                "the two exponents draw the same, so the test proves nothing"
+            )
+            XCTAssertEqual(dot.display, pow(dot.energy, 1.20), accuracy: 1e-12, "column 0 row \(dot.row)")
+        }
+
+        // Column 2 reads offset 4, a sample the meter held at zero.
+        let quiet = try XCTUnwrap(columns[2], "the still grid drew no column 2")
+        XCTAssertEqual(quiet.count, HUDWaveform.MatrixLattice.rows)
+        for dot in quiet {
+            XCTAssertEqual(dot.energy, 0.6, accuracy: 1e-12, "column 2 row \(dot.row) band")
+            XCTAssertEqual(dot.display, pow(dot.energy, 1.60), accuracy: 1e-12, "column 2 row \(dot.row)")
+        }
+
+        // A still with no meter behind its history keeps the rest exponent on
+        // every column, as it always drew.
+        let still = HUDWaveform.matrixDots(
+            in: size,
+            history: history,
+            spectrumHistory: spectrum,
+            phase: 0,
+            time: 0,
+            reduceMotion: true,
+            writtenSamples: nil
+        )
+        XCTAssertEqual(still.count, dots.count)
+        for dot in still {
+            XCTAssertEqual(
+                dot.display, pow(dot.energy, 1.60), accuracy: 1e-12,
+                "a still with no meter, column \(dot.column)"
+            )
+        }
     }
 
     // MARK: - Stardust
@@ -242,6 +309,16 @@ final class VisualizerVoiceLevelTests: XCTestCase {
         other.restore(meter.state)
         XCTAssertNil(other.voiceAnchorDBFS)
         XCTAssertEqual(other.speechTop, VoiceMeter.defaultSpeechTop, accuracy: 1e-12)
+    }
+
+    /// A window bottom that is not a number leaves the tracker on the map of a
+    /// device with no calibration, with a finite positive fall limit.
+    func testATakeOnANonFiniteWindowBottomKeepsTheUncalibratedMap() {
+        var tracker = WaveDynamicsTracker()
+        tracker.begin(windowBottomDBFS: .nan, anchorDBFS: -30)
+        XCTAssertNil(tracker.voiceMap)
+        XCTAssertEqual(tracker.mapSpanDB, 36)
+        XCTAssertTrue(tracker.fallLimitDBPerBin.isFinite && tracker.fallLimitDBPerBin > 0)
     }
 
     /// A calibration change mid-take moves the meter to the new device's anchor,

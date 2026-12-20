@@ -138,8 +138,10 @@ public final class VoiceMeter {
     /// It is read from the calibration and frozen for the take: a map anchored
     /// on a number that moved while the person spoke would rescale every bar
     /// already drawn. A take on a device with no history keeps the fixed scale
-    /// it has always drawn, so the Settings tiles, the card's previews and the
-    /// demo take look exactly as they did.
+    /// the meter has always drawn, which is the scale the Settings tiles, the
+    /// card's previews and the demo take are fed; the styles' own choices
+    /// (Halo's exponent, Matrix's voice exponent and Stardust's grains) apply
+    /// to those as they do to a take.
     public private(set) var voiceAnchorDBFS: Double?
 
     /// Where this speaker's loud speech sits in the window the meter is drawing
@@ -155,7 +157,7 @@ public final class VoiceMeter {
     /// A calibrated take reads ``anchorSpeechTop`` instead, see
     /// ``VoiceLevelMap``.
     public var speechTop: Double {
-        if voiceAnchorDBFS != nil { return Self.anchorSpeechTop }
+        if let anchor = voiceAnchorDBFS, anchor.isFinite { return Self.anchorSpeechTop }
         let live = self.window
         let span = live.topDBFS - live.bottomDBFS
         guard span > 0 else { return Self.defaultSpeechTop }
@@ -250,8 +252,8 @@ public final class VoiceMeter {
         // the two, which is how a single loud frame reached the shape before the
         // attack had moved at all.
         let live = window
-        if let anchor = voiceAnchorDBFS {
-            let map = VoiceLevelMap(gateDBFS: live.bottomDBFS, anchorDBFS: anchor)
+        if let anchor = voiceAnchorDBFS,
+           let map = VoiceLevelMap(gateDBFS: live.bottomDBFS, anchorDBFS: anchor) {
             level = VoiceLevelMap.softTop(map.share(level: decibels))
         } else {
             level = LevelScale.level(decibels: decibels, window: live)
@@ -274,8 +276,9 @@ public final class VoiceMeter {
     /// difference of two positions times this is a difference in decibels.
     public var windowSpanDB: Double {
         let live = window
-        guard let anchor = voiceAnchorDBFS else { return live.topDBFS - live.bottomDBFS }
-        let map = VoiceLevelMap(gateDBFS: live.bottomDBFS, anchorDBFS: anchor)
+        guard let anchor = voiceAnchorDBFS,
+              let map = VoiceLevelMap(gateDBFS: live.bottomDBFS, anchorDBFS: anchor)
+        else { return live.topDBFS - live.bottomDBFS }
         return (map.effectiveAnchorDBFS - live.bottomDBFS) / Self.anchorSpeechTop
     }
 

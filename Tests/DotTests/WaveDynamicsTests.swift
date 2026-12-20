@@ -536,7 +536,7 @@ final class WaveDynamicsTests: XCTestCase {
     func testTheTrackerDrawsOnTheSpanItIsGivenAndWaitsForItsStream() {
         let bottom = -52.0
         let anchor = 0.0
-        let map = VoiceLevelMap(gateDBFS: bottom, anchorDBFS: anchor)
+        let map = VoiceLevelMap(gateDBFS: bottom, anchorDBFS: anchor)!
         let span = map.topDBFS - map.gateDBFS
         XCTAssertEqual(span, 64)
         let expected = WaveDynamicsMap.share(u: map.share(level: -30))
@@ -872,7 +872,7 @@ final class WaveDynamicsTests: XCTestCase {
 
     /// The map the tracker builds for the owner's calibration take.
     private var ownerMap: VoiceLevelMap {
-        VoiceLevelMap(gateDBFS: ownerBottom, anchorDBFS: Self.ownerSpeech)
+        VoiceLevelMap(gateDBFS: ownerBottom, anchorDBFS: Self.ownerSpeech)!
     }
 
     /// The share the owner's take draws at a level: the map's share, put
@@ -1168,7 +1168,7 @@ final class WaveDynamicsTests: XCTestCase {
 
     private var builtInBottom: Double { LevelScale.gate(floor: Self.builtInFloor) }
     private var builtInMap: VoiceLevelMap {
-        VoiceLevelMap(gateDBFS: builtInBottom, anchorDBFS: Self.builtInSpeech)
+        VoiceLevelMap(gateDBFS: builtInBottom, anchorDBFS: Self.builtInSpeech)!
     }
     /// The decibels the built-in take's map spans, from its gate to its top.
     private var builtInMapSpan: Double { builtInMap.topDBFS - builtInMap.gateDBFS }
@@ -1185,7 +1185,7 @@ final class WaveDynamicsTests: XCTestCase {
     private func takeFallLimit(floor: Double, speech: Double?) -> Double {
         let bottom = LevelScale.gate(floor: floor)
         if let speech, speech.isFinite {
-            return VoiceLevelMap(gateDBFS: bottom, anchorDBFS: speech).fallLimitDBPerBin
+            return VoiceLevelMap(gateDBFS: bottom, anchorDBFS: speech)!.fallLimitDBPerBin
         }
         return WaveDynamicsMap.fallLimitDBPerBin(
             learnedSpeechDBFS: nil,
@@ -1204,13 +1204,11 @@ final class WaveDynamicsTests: XCTestCase {
         XCTAssertEqual(ownerSpan, 36.41, accuracy: 1e-12, "the owner linear span")
         let owner = takeFallLimit(floor: Self.ownerFloor, speech: Self.ownerSpeech)
         print(String(format: "WAVE-FALLLIMIT fixture r %.12f", owner))
-        XCTAssertEqual(owner, ownerMap.fallLimitDBPerBin, accuracy: 0)
         XCTAssertEqual(owner, 9.190555735, accuracy: 1e-8, "the owner's calibration")
 
         XCTAssertEqual(builtInBottom, -47.313134697652956, accuracy: 1e-12, "the built-in window bottom")
         let builtIn = takeFallLimit(floor: Self.builtInFloor, speech: Self.builtInSpeech)
         print(String(format: "WAVE-FALLLIMIT builtin r %.12f", builtIn))
-        XCTAssertEqual(builtIn, builtInMap.fallLimitDBPerBin, accuracy: 0)
         XCTAssertEqual(builtIn, 5.413926749, accuracy: 1e-8, "the built-in microphone")
 
         let airPods = takeFallLimit(floor: Self.airPodsFloor, speech: Self.airPodsSpeech)
@@ -1288,7 +1286,7 @@ final class WaveDynamicsTests: XCTestCase {
         XCTAssertEqual(tracker.mapBottomDBFS, builtInBottom, accuracy: 1e-12)
         XCTAssertEqual(tracker.mapSpanDB, builtInMapSpan, accuracy: 1e-12)
         let frozen = tracker.fallLimitDBPerBin
-        XCTAssertEqual(frozen, builtInMap.fallLimitDBPerBin, accuracy: 1e-12)
+        XCTAssertEqual(frozen, 5.413926749, accuracy: 1e-8)
 
         // The marks of the take are held to its own limit: a fall from a bar
         // at the speech level is drawn at the speech level less the limit on
@@ -1320,7 +1318,7 @@ final class WaveDynamicsTests: XCTestCase {
     /// A 100 ms dip of 15 dB between two syllables on the owner's built-in
     /// microphone calibration stays above share 0.05 on both dip bars: with
     /// the take's 5.41 dB per bin the bars are drawn at the speech level less
-    /// 5.41 dB and less 10.83 dB, shares 0.479527 and 0.312883.'''
+    /// 5.41 dB and less 10.83 dB, shares 0.479527 and 0.312883.
     func testA100MillisecondDipOnTheBuiltInCalibrationStaysAboveTheHairline() {
         let speech = Self.builtInSpeech
         var levels = [Double](repeating: speech, count: 12)

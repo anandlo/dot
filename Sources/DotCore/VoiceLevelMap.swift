@@ -20,10 +20,13 @@ import Foundation
 /// one. Above the anchor the share is linear in decibels for the same reason
 /// the value is worth stating: a shout that stands twelve decibels above
 /// ordinary loud speech should reach the top, and one more decibel should draw
-/// one more sixtieth of the range.
+/// the thirty-eighth of the range that the remaining `1 - anchorShare` spread
+/// over the twelve decibels gives it.
 ///
 /// The map is a value, so a take freezes its two numbers once and every style
-/// that reads it reads the same map.
+/// that reads it reads the same map. Both numbers must be finite: a gate or an
+/// anchor that is not a number describes no range, so the map refuses to be
+/// built from one and the caller keeps the map it had.
 public struct VoiceLevelMap: Sendable, Equatable {
     /// The share of the drawn range a speaker's loud speech sits at.
     public static let anchorShare: Double = 0.68
@@ -62,11 +65,19 @@ public struct VoiceLevelMap: Sendable, Equatable {
     /// Creates a map from the bottom of a take's window and the speaker's
     /// anchor.
     ///
+    /// Both numbers are read from a calibration, a window and a floor tracker,
+    /// any of which can carry a non-number when a device reports nonsense. A
+    /// map of one cannot draw anything, and every function of it would return
+    /// a non-number, so the map is refused instead: `nil` tells the caller to
+    /// keep the fixed map of a device with no calibration.
+    ///
     /// - Parameters:
     ///   - gateDBFS: the bottom `G` of the meter's window for the take, in
     ///     dBFS.
     ///   - anchorDBFS: the speaker's loud speech `A`, in dBFS.
-    public init(gateDBFS: Double, anchorDBFS: Double) {
+    /// - Returns: `nil` when either number is not finite.
+    public init?(gateDBFS: Double, anchorDBFS: Double) {
+        guard gateDBFS.isFinite, anchorDBFS.isFinite else { return nil }
         self.gateDBFS = gateDBFS
         self.anchorDBFS = anchorDBFS
     }

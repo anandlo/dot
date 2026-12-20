@@ -2153,12 +2153,35 @@ struct HUDWaveform: View {
             return displayExponent - voiceExponentDrop * ease
         }
 
-        /// The meter level at the sample a dot holds.
+        /// The meter level at a dot's sample, counted back from the newest one.
         ///
         /// The history is the meter's, oldest first, and `writtenSamples` is
-        /// how many samples it has written, so the dot's own tick is that count
-        /// less one less the ticks back to it. A tick the history does not hold
-        /// reads zero, which draws the dot at the exponent of a quiet moment.
+        /// how many samples it has written, so the newest entry is the one the
+        /// meter wrote last and a sample `offset` ticks back sits `offset`
+        /// entries before it. An offset the meter has not written, or one the
+        /// history does not reach, reads zero, which draws the dot at the
+        /// exponent of a quiet moment. A history with no meter behind it reads
+        /// zero everywhere, so a still keeps the rest exponent.
+        ///
+        /// - Parameters:
+        ///   - offset: how many ticks back from the newest sample the dot
+        ///     stands.
+        ///   - history: the meter's history, oldest first, each in `0...1`.
+        ///   - writtenSamples: how many samples the meter had written, or `nil`
+        ///     for a history with no meter behind it.
+        /// - Returns: the level at the dot's sample, from `0` to `1`.
+        static func voiceLevel(offset: Int, history: [Double], writtenSamples: Int?) -> Double {
+            guard !history.isEmpty, let written = writtenSamples else { return 0 }
+            guard offset >= 0, offset < min(written, history.count) else { return 0 }
+            return min(1, max(0, history[history.count - 1 - offset]))
+        }
+
+        /// The meter level at the absolute tick a moving dot holds.
+        ///
+        /// A moving dot's tick is the meter's own sample count, so the ticks
+        /// back from the newest sample are that count less one less the tick.
+        /// The still lattice has no clock of its own and reads
+        /// ``voiceLevel(offset:history:writtenSamples:)`` instead.
         ///
         /// - Parameters:
         ///   - sampleTick: the absolute tick of the sample the dot holds.
@@ -2167,10 +2190,12 @@ struct HUDWaveform: View {
         ///     for a history with no meter behind it.
         /// - Returns: the level at the dot's sample, from `0` to `1`.
         static func voiceLevel(sampleTick: Int, history: [Double], writtenSamples: Int?) -> Double {
-            guard !history.isEmpty, let written = writtenSamples else { return 0 }
-            let back = (written - 1) - sampleTick
-            guard back >= 0, back < history.count else { return 0 }
-            return min(1, max(0, history[history.count - 1 - back]))
+            guard let written = writtenSamples else { return 0 }
+            return voiceLevel(
+                offset: (written - 1) - sampleTick,
+                history: history,
+                writtenSamples: writtenSamples
+            )
         }
 
         /// The radius of a dot of this level, in points.
@@ -2381,9 +2406,15 @@ struct HUDWaveform: View {
 
         if reduceMotion {
             return (0..<MatrixLattice.columnCount(for: size)).flatMap { column in
-                (0..<MatrixLattice.rows).map { row in
+                let offset = column * MatrixLattice.ticksPerPitch
+                let voice = MatrixLattice.voiceLevel(
+                    offset: offset,
+                    history: history,
+                    writtenSamples: writtenSamples
+                )
+                return (0..<MatrixLattice.rows).map { row in
                     dot(
-                        sampleTick: -column * MatrixLattice.ticksPerPitch,
+                        sampleTick: -offset,
                         column: column,
                         row: row,
                         centre: MatrixLattice.centre(
@@ -2394,16 +2425,12 @@ struct HUDWaveform: View {
                         ),
                         pitch: pitch,
                         energy: band(
-                            offset: column * MatrixLattice.ticksPerPitch,
+                            offset: offset,
                             row: row,
                             spectrumHistory: spectrumHistory,
                             history: history
                         ),
-                        voice: MatrixLattice.voiceLevel(
-                            sampleTick: -column * MatrixLattice.ticksPerPitch,
-                            history: history,
-                            writtenSamples: writtenSamples
-                        ),
+                        voice: voice,
                         edgeFade: 1,
                         age: 0
                     )
@@ -2438,6 +2465,11 @@ struct HUDWaveform: View {
                 guard offset >= 0, offset < held else { continue }
             }
             let fade = MatrixLattice.edgeFade(centreX: x, pitch: pitch, width: size.width)
+            let voice = MatrixLattice.voiceLevel(
+                sampleTick: sample,
+                history: history,
+                writtenSamples: writtenSamples
+            )
             for row in 0..<MatrixLattice.rows {
                 let centre = CGPoint(x: x, y: MatrixLattice.centreY(row: row, forHeight: size.height))
                 let energy = min(1, max(0, band(
@@ -2455,11 +2487,7 @@ struct HUDWaveform: View {
                     centre: centre,
                     pitch: pitch,
                     energy: energy,
-                    voice: MatrixLattice.voiceLevel(
-                        sampleTick: sample,
-                        history: history,
-                        writtenSamples: writtenSamples
-                    ),
+                    voice: voice,
                     edgeFade: fade,
                     age: MatrixLattice.age(sampleTick: sample, clock: clock)
                 ))

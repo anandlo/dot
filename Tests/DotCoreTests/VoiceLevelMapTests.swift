@@ -14,7 +14,7 @@ final class VoiceLevelMapTests: XCTestCase {
 
     /// Nothing draws at or below the gate: the room is the zero of the map.
     func testZeroAtAndBelowTheGate() {
-        let map = VoiceLevelMap(gateDBFS: -50, anchorDBFS: -30)
+        let map = VoiceLevelMap(gateDBFS: -50, anchorDBFS: -30)!
         XCTAssertEqual(map.share(level: -50), 0)
         XCTAssertEqual(map.share(level: -60), 0)
         XCTAssertEqual(map.share(level: -.infinity), 0)
@@ -24,7 +24,7 @@ final class VoiceLevelMapTests: XCTestCase {
     /// Loud speech draws at the anchor share, the top of the map at one, and a
     /// level above the top keeps drawing taller instead of sticking to one.
     func testTheAnchorShareTheTopAndTheHeadroom() {
-        let map = VoiceLevelMap(gateDBFS: -50, anchorDBFS: -30)
+        let map = VoiceLevelMap(gateDBFS: -50, anchorDBFS: -30)!
         XCTAssertEqual(map.share(level: -30), VoiceLevelMap.anchorShare, accuracy: 1e-12)
         XCTAssertEqual(map.share(level: -30), 0.68, accuracy: 1e-12)
         XCTAssertEqual(map.topDBFS, -18)
@@ -37,7 +37,7 @@ final class VoiceLevelMapTests: XCTestCase {
 
     /// Below the anchor the share is the lifted curve, `a ((L - G) / (A - G))^0.75`.
     func testTheLiftedCurveBelowTheAnchor() {
-        let map = VoiceLevelMap(gateDBFS: -50, anchorDBFS: -30)
+        let map = VoiceLevelMap(gateDBFS: -50, anchorDBFS: -30)!
         for level in stride(from: -49.0, through: -31.0, by: 1.0) {
             let expected = 0.68 * pow((level + 50) / 20, 0.75)
             XCTAssertEqual(map.share(level: level), expected, accuracy: 1e-12, "at \(level) dBFS")
@@ -53,7 +53,7 @@ final class VoiceLevelMapTests: XCTestCase {
     /// A room that sits almost at the speaker's own level still gets a curve:
     /// the anchor is lifted to at least ten decibels above the gate.
     func testTheAnchorGuardLiftsACloseAnchor() {
-        let map = VoiceLevelMap(gateDBFS: -50, anchorDBFS: -48)
+        let map = VoiceLevelMap(gateDBFS: -50, anchorDBFS: -48)!
         XCTAssertEqual(map.effectiveAnchorDBFS, -40)
         XCTAssertEqual(map.topDBFS, -28)
         XCTAssertEqual(map.share(level: -40), 0.68, accuracy: 1e-12)
@@ -66,7 +66,7 @@ final class VoiceLevelMapTests: XCTestCase {
     /// A level that is not a number draws nothing, and the map is continuous at
     /// the gate and at the anchor to the last bit.
     func testNonFiniteLevelsDrawNothing() {
-        let map = VoiceLevelMap(gateDBFS: -50, anchorDBFS: -30)
+        let map = VoiceLevelMap(gateDBFS: -50, anchorDBFS: -30)!
         XCTAssertEqual(map.share(level: .nan), 0)
         XCTAssertEqual(map.share(level: .infinity), 0)
         XCTAssertEqual(map.share(level: -.infinity), 0)
@@ -77,6 +77,18 @@ final class VoiceLevelMapTests: XCTestCase {
         let below = map.share(level: -30 - 1e-9)
         let above = map.share(level: -30 + 1e-9)
         XCTAssertEqual(below, above, accuracy: 1e-9)
+    }
+
+    /// A gate or an anchor that is not a number builds no map, so no function of
+    /// the map can return a non-number.
+    func testANonFiniteGateOrAnchorBuildsNoMap() {
+        XCTAssertNil(VoiceLevelMap(gateDBFS: .nan, anchorDBFS: -30))
+        XCTAssertNil(VoiceLevelMap(gateDBFS: .infinity, anchorDBFS: -30))
+        XCTAssertNil(VoiceLevelMap(gateDBFS: -.infinity, anchorDBFS: -30))
+        XCTAssertNil(VoiceLevelMap(gateDBFS: -50, anchorDBFS: .nan))
+        XCTAssertNil(VoiceLevelMap(gateDBFS: -50, anchorDBFS: .infinity))
+        XCTAssertNil(VoiceLevelMap(gateDBFS: -50, anchorDBFS: -.infinity))
+        XCTAssertNotNil(VoiceLevelMap(gateDBFS: -50, anchorDBFS: -30))
     }
 
     /// The map is monotone: six decibels at the input never draws less, on every
@@ -95,7 +107,7 @@ final class VoiceLevelMapTests: XCTestCase {
         pairs.append((-50, -50))
         pairs.append((-50, -70))
         let check = Self.propertyCheck { level, gate, anchor in
-            VoiceLevelMap(gateDBFS: gate, anchorDBFS: anchor).share(level: level)
+            VoiceLevelMap(gateDBFS: gate, anchorDBFS: anchor)!.share(level: level)
         }
         let result = check(pairs)
         XCTAssertTrue(result.pass, "the map failed: \(result.firstFailure ?? "")")
@@ -106,7 +118,7 @@ final class VoiceLevelMapTests: XCTestCase {
     /// so a passing result means something.
     func testThePropertyCheckRejectsAKnownBadMap() {
         let check = Self.propertyCheck { level, gate, anchor in
-            let map = VoiceLevelMap(gateDBFS: gate, anchorDBFS: anchor)
+            let map = VoiceLevelMap(gateDBFS: gate, anchorDBFS: anchor)!
             let aEff = map.effectiveAnchorDBFS
             guard level > gate else { return 0 }
             if level < aEff { return map.share(level: level) }
@@ -182,9 +194,9 @@ final class VoiceLevelMapTests: XCTestCase {
     /// share below the anchor.
     func testTheInverseRoundTripsBelowTheAnchor() {
         let maps = [
-            VoiceLevelMap(gateDBFS: -50, anchorDBFS: -30),
-            VoiceLevelMap(gateDBFS: Self.builtInGate, anchorDBFS: Self.builtInSpeech),
-            VoiceLevelMap(gateDBFS: -52, anchorDBFS: -40)
+            VoiceLevelMap(gateDBFS: -50, anchorDBFS: -30)!,
+            VoiceLevelMap(gateDBFS: Self.builtInGate, anchorDBFS: Self.builtInSpeech)!,
+            VoiceLevelMap(gateDBFS: -52, anchorDBFS: -40)!
         ]
         for map in maps {
             for fraction in [0.02, 0.1, 0.25, 0.5, 0.67, 0.68] {
@@ -202,7 +214,7 @@ final class VoiceLevelMapTests: XCTestCase {
 
     /// The inverse holds a share outside the anchor inside it.
     func testTheInverseHoldsItsShareInsideTheCurve() {
-        let map = VoiceLevelMap(gateDBFS: -50, anchorDBFS: -30)
+        let map = VoiceLevelMap(gateDBFS: -50, anchorDBFS: -30)!
         XCTAssertEqual(map.level(atShare: -1), map.gateDBFS, accuracy: 1e-12)
         XCTAssertEqual(map.level(atShare: 0), map.gateDBFS, accuracy: 1e-12)
         XCTAssertEqual(map.level(atShare: 1), map.effectiveAnchorDBFS, accuracy: 1e-12)
@@ -214,7 +226,7 @@ final class VoiceLevelMapTests: XCTestCase {
     /// distance from the anchor to the hairline, floored by what a fall from
     /// the top to the hairline asks for in twelve bins.
     func testTheFallLimitFollowsTheMapsOwnReach() {
-        let map = VoiceLevelMap(gateDBFS: -50, anchorDBFS: -30)
+        let map = VoiceLevelMap(gateDBFS: -50, anchorDBFS: -30)!
         let headroom = map.effectiveAnchorDBFS - map.level(atShare: VoiceLevelMap.fallLimitShare)
         XCTAssertEqual(headroom, 20 - 20 * pow(0.1 / 0.68, 4.0 / 3.0), accuracy: 1e-12)
         XCTAssertEqual(
@@ -227,7 +239,7 @@ final class VoiceLevelMapTests: XCTestCase {
         )
         // The built-in microphone's calibration:
         XCTAssertEqual(
-            VoiceLevelMap(gateDBFS: Self.builtInGate, anchorDBFS: Self.builtInSpeech).fallLimitDBPerBin,
+            VoiceLevelMap(gateDBFS: Self.builtInGate, anchorDBFS: Self.builtInSpeech)!.fallLimitDBPerBin,
             4.302088152,
             accuracy: 1e-8
         )
@@ -239,7 +251,7 @@ final class VoiceLevelMapTests: XCTestCase {
         for floor in stride(from: -90.0, through: -30.0, by: 5.0) {
             let gate = LevelScale.gate(floor: floor)
             for speech in stride(from: -90.0, through: 6.0, by: 6.0) {
-                let map = VoiceLevelMap(gateDBFS: gate, anchorDBFS: speech)
+                let map = VoiceLevelMap(gateDBFS: gate, anchorDBFS: speech)!
                 let bisected = Self.bisectionLevel(atShare: VoiceLevelMap.fallLimitShare, gate: gate, anchor: speech)
                 XCTAssertEqual(map.level(atShare: VoiceLevelMap.fallLimitShare), bisected, accuracy: 1e-6,
                                "gate \(gate), anchor \(speech)")
@@ -258,7 +270,7 @@ final class VoiceLevelMapTests: XCTestCase {
         var high = aEff
         for _ in 0..<80 {
             let mid = (low + high) / 2
-            if VoiceLevelMap(gateDBFS: gate, anchorDBFS: anchor).share(level: mid) < share {
+            if VoiceLevelMap(gateDBFS: gate, anchorDBFS: anchor)!.share(level: mid) < share {
                 low = mid
             } else {
                 high = mid
@@ -273,7 +285,7 @@ final class VoiceLevelMapTests: XCTestCase {
         for floor in stride(from: -90.0, through: -30.0, by: 3.0) {
             let gate = LevelScale.gate(floor: floor)
             for speech in stride(from: -90.0, through: 6.0, by: 3.0) {
-                let map = VoiceLevelMap(gateDBFS: gate, anchorDBFS: speech)
+                let map = VoiceLevelMap(gateDBFS: gate, anchorDBFS: speech)!
                 let limit = map.fallLimitDBPerBin
                 XCTAssertTrue(limit.isFinite && limit > 0, "gate \(gate), anchor \(speech): \(limit)")
             }

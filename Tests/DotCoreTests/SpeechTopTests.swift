@@ -170,6 +170,33 @@ final class SpeechTopTests: XCTestCase {
         XCTAssertTrue(tops.dropLast().allSatisfy { $0 == VoiceMeter.defaultSpeechTop }, "references from before the reset survived")
     }
 
+    /// A meter with no calibration keeps the reference of the window it draws
+    /// on, and a room that lifts the bottom of that window pushes the reference
+    /// down to the bottom of ``VoiceMeter/speechTopRange``: at the tracked
+    /// floor's ceiling the position would be 0.2405 without the clamp.
+    func testAnUncalibratedReferenceIsHeldAtTheBottomOfItsRange() throws {
+        let meter = VoiceMeter()
+        meter.setCalibration(nil)
+        let rate = 60.0
+        var tick = 0
+        for _ in 0..<Int(8 * rate) {
+            meter.push(decibels: -40, now: Double(tick) / rate)
+            tick += 1
+        }
+        let floor = try XCTUnwrap(meter.floorDBFS)
+        XCTAssertEqual(floor, -40, accuracy: 1e-9, "the tracked room did not reach its ceiling")
+        XCTAssertNil(meter.voiceAnchorDBFS, "an uncalibrated meter took an anchor")
+        let bottom = max(LevelScale.window(for: nil).bottomDBFS, LevelScale.gate(floor: floor))
+        let span = LevelScale.ceilingDBFS - bottom
+        let position = (meter.speechReferenceDBFS - bottom) / span
+        XCTAssertLessThan(
+            position, VoiceMeter.speechTopRange.lowerBound,
+            "the clamp does not bind, so the test proves nothing"
+        )
+        XCTAssertEqual(position, 0.2405, accuracy: 1e-3)
+        XCTAssertEqual(meter.speechTop, VoiceMeter.speechTopRange.lowerBound, accuracy: 1e-12)
+    }
+
     /// A calibrated meter's reference is the anchor share of its map whatever
     /// the device, and it sits inside the range the styles hold a reference to.
     /// A meter with no calibration keeps the shipped position, inside the same

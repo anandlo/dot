@@ -136,8 +136,8 @@ struct WaveDynamicsTracker: Sendable {
     ///     `nil` on a device with no calibration.
     mutating func begin(windowBottomDBFS: Double, anchorDBFS: Double?) {
         mapBottomDBFS = windowBottomDBFS
-        if let anchorDBFS, anchorDBFS.isFinite, windowBottomDBFS.isFinite {
-            let map = VoiceLevelMap(gateDBFS: windowBottomDBFS, anchorDBFS: anchorDBFS)
+        if let anchorDBFS,
+           let map = VoiceLevelMap(gateDBFS: windowBottomDBFS, anchorDBFS: anchorDBFS) {
             voiceMap = map
             mapSpanDB = map.topDBFS - map.gateDBFS
             fallLimitDBPerBin = map.fallLimitDBPerBin
