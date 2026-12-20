@@ -311,9 +311,10 @@ final class VisualizerVoiceLevelTests: XCTestCase {
         XCTAssertEqual(other.speechTop, VoiceMeter.defaultSpeechTop, accuracy: 1e-12)
     }
 
-    /// A window bottom that is not a number leaves the tracker on the map of a
-    /// device with no calibration, with a finite positive fall limit.
-    func testATakeOnANonFiniteWindowBottomKeepsTheUncalibratedMap() {
+    /// A window bottom that is not a number builds no map: the tracker has no
+    /// voice map, keeps the fixed span and starts with a finite positive fall
+    /// limit.
+    func testATakeOnANonFiniteWindowBottomBuildsNoMapAndKeepsTheFixedSpanAndLimit() {
         var tracker = WaveDynamicsTracker()
         tracker.begin(windowBottomDBFS: .nan, anchorDBFS: -30)
         XCTAssertNil(tracker.voiceMap)

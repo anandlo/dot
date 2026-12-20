@@ -26,7 +26,10 @@ import Foundation
 /// The map is a value, so a take freezes its two numbers once and every style
 /// that reads it reads the same map. Both numbers must be finite: a gate or an
 /// anchor that is not a number describes no range, so the map refuses to be
-/// built from one and the caller keeps the map it had.
+/// built from one and no map exists for that take. The callers then fall back
+/// to the fixed scale the app shipped: the meter draws a frame on the window of
+/// the fixed scale and the Wave tracker draws the take on the fixed linear map,
+/// exactly as a device with no calibration is drawn.
 public struct VoiceLevelMap: Sendable, Equatable {
     /// The share of the drawn range a speaker's loud speech sits at.
     public static let anchorShare: Double = 0.68

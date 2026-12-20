@@ -157,7 +157,7 @@ public final class VoiceMeter {
     /// A calibrated take reads ``anchorSpeechTop`` instead, see
     /// ``VoiceLevelMap``.
     public var speechTop: Double {
-        if let anchor = voiceAnchorDBFS, anchor.isFinite { return Self.anchorSpeechTop }
+        if voiceMap != nil { return Self.anchorSpeechTop }
         let live = self.window
         let span = live.topDBFS - live.bottomDBFS
         guard span > 0 else { return Self.defaultSpeechTop }
@@ -252,8 +252,7 @@ public final class VoiceMeter {
         // the two, which is how a single loud frame reached the shape before the
         // attack had moved at all.
         let live = window
-        if let anchor = voiceAnchorDBFS,
-           let map = VoiceLevelMap(gateDBFS: live.bottomDBFS, anchorDBFS: anchor) {
+        if let map = voiceMap {
             level = VoiceLevelMap.softTop(map.share(level: decibels))
         } else {
             level = LevelScale.level(decibels: decibels, window: live)
@@ -276,9 +275,7 @@ public final class VoiceMeter {
     /// difference of two positions times this is a difference in decibels.
     public var windowSpanDB: Double {
         let live = window
-        guard let anchor = voiceAnchorDBFS,
-              let map = VoiceLevelMap(gateDBFS: live.bottomDBFS, anchorDBFS: anchor)
-        else { return live.topDBFS - live.bottomDBFS }
+        guard let map = voiceMap else { return live.topDBFS - live.bottomDBFS }
         return (map.effectiveAnchorDBFS - live.bottomDBFS) / Self.anchorSpeechTop
     }
 
@@ -303,6 +300,18 @@ public final class VoiceMeter {
             bottomDBFS: max(learned, tracked),
             topDBFS: LevelScale.ceilingDBFS
         )
+    }
+
+    /// The map the meter is drawing on now, or `nil` on a device with no
+    /// calibration or when the window bottom and the anchor do not make one.
+    ///
+    /// The anchor share, the level and the span are all read from this one
+    /// map, so the three cannot disagree: a take either draws on the voice's
+    /// map or on the fixed scale the meter shipped with, never on one of them
+    /// for the level and the other for the reference.
+    private var voiceMap: VoiceLevelMap? {
+        guard let anchor = voiceAnchorDBFS else { return nil }
+        return VoiceLevelMap(gateDBFS: window.bottomDBFS, anchorDBFS: anchor)
     }
 
     /// Tracks the room floor.
