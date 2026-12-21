@@ -886,7 +886,9 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
     var written = ring[ring.length - 1].sample + 1;
     if (reduceMotion) {
       /* The still lattice reads the voice at the offset its column draws from,
-         column * ticksPerPitch (HUDWaveform.swift:2408-2414). */
+         column * ticksPerPitch, as the reduceMotion branch of
+         HUDWaveform.matrixDots(in:history:spectrumHistory:phase:time:reduceMotion:writtenSamples:)
+         does. */
       var count = MatrixLattice.columnCount(size);
       for (column = 0; column < count; column++) {
         var offset = column * MatrixLattice.ticksPerPitch;
@@ -1454,7 +1456,7 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
   for (var slotIndex = 0; slotIndex < 300; slotIndex++) ring.push({ sample: 0, bands: [0, 0, 0, 0, 0], voice: 0 });
   /* HUDWaveform's spectrum ring at a tick: 300 samples, oldest first, silent before the take.
      Each entry carries the meter's ordered history at its own sample, the ring Matrix's
-     voice gate reads (VoiceMeter.swift:380). */
+     voice gate reads (the history write in VoiceMeter.push). */
   function fillRing(tick) {
     for (var i = 0; i < 300; i++) {
       var sample = tick - (299 - i), entry = ring[i], ok = sample >= 0 && sample <= LAST_TICK;
