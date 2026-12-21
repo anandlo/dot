@@ -36,6 +36,11 @@ struct HUDActions {
     var previousVersion: (() -> Void)? = nil
     /// Selects the version after the current one.
     var nextVersion: (() -> Void)? = nil
+    /// Tells the island that a version arrow asked the row to reveal a style.
+    ///
+    /// The row calls it once the arrow's selection arrives and before it scrolls the rail to the
+    /// style, so the card follows the reveal's first write even while the card is still arriving.
+    var revealStarted: (() -> Void)? = nil
     /// Runs the selected version's style again, appending a version.
     var rerunRewrite: (() -> Void)? = nil
     /// Opens the history window.

@@ -484,6 +484,12 @@ final class HUD {
             }
         }
         frameModel.visualizerSink.onLayerDraw = onCanvasDraw
+        // The arrow's reveal starts the rail's follow from its first write. The island wires
+        // that itself, so the app's actions never carry a closure that reaches into the card.
+        var actions = actions
+        actions.revealStarted = { [weak self] in
+            self?.followTheRailForAReveal(now: CACurrentMediaTime())
+        }
         return Self.rootView(
             model: model,
             frame: frameModel,
@@ -3044,13 +3050,17 @@ final class HUD {
     /// travel already. The rail scrolls sideways only, so the vertical travel is
     /// zero and the origin is written flat.
     ///
-    /// A reveal's steps are left alone only once the follower is armed: every
-    /// write is the person's then (see ``recordTheRailsOrigin(_:)``), so each
-    /// step has already set the position this writes and nothing is written.
-    /// While the follower is armed it takes the appearance's residue the same
-    /// way, so a revealed position can drift by the residue the arrival leaves
-    /// after the reveal starts. That is the follower's own limit, it predates
-    /// this write, and a write here cannot tell that residue from a step.
+    /// A reveal's steps are left alone while the follower is armed (see
+    /// ``followTheRailForAReveal(now:)``): the keep writes nothing then. The
+    /// record reads the clip when the clip's bounds-change notification reaches
+    /// the main queue, which can be after the tick that follows the frame which
+    /// wrote it, so a write here could put a step back on the recorded origin
+    /// before the record saw the step, and a reveal would creep one frame at a
+    /// time instead of travelling. While the follower is armed it takes the
+    /// appearance's residue the same way, so a revealed position can drift by
+    /// the residue the arrival leaves after the reveal starts. That is the
+    /// follower's own limit, it predates this write, and a write here cannot
+    /// tell that residue from a step.
     ///
     /// Only the window's reach is written back. A clip further than that from
     /// the position is a position of its own and is left where it is, the same
@@ -3068,7 +3078,7 @@ final class HUD {
     ///
     /// - Parameter rail: the card's rail.
     private func keepTheRailOnItsIntendedOrigin(_ rail: NSScrollView) {
-        guard !railPositionRestored, !debugAppearanceAtRest else { return }
+        guard !railPositionRestored, !debugAppearanceAtRest, !railOriginTracks else { return }
         let clip = rail.contentView
         let origin = CGPoint(x: railIntendedOrigin.x, y: 0)
         let clipOrigin = clip.bounds.origin
@@ -3199,6 +3209,30 @@ final class HUD {
         let rail = Self.chipRowScrollView(in: hostingView)
         railScrollView = rail
         return rail
+    }
+
+    /// Starts following the rail's origin when a version arrow asks the row to reveal a style.
+    ///
+    /// A reveal can land while the card is still appearing, and it arrives in one write per frame
+    /// of the row's scroll, each shorter than the residue window: measured, ten steps of about a
+    /// point before the reveal's last jump. Nothing in those writes tells them from the rounding
+    /// the appearance leaves in the clip, so until the follow is armed the keep writes every one
+    /// of them back on the recorded origin and the record refuses them, and the rail stays where
+    /// it opened. The row calls this when the arrow's selection arrives, before the reveal's
+    /// first write, so every step is the person's from the first frame; the follow still ends
+    /// the way it does for any reveal, once the clip holds still (see
+    /// ``railFollowEnds(stillFrames:stillFor:)``).
+    ///
+    /// Only the arrow's reveal asks for this. A chip click, a completed version, the wheel and
+    /// the scroll a styled version opens on are recorded once they leave the residue window, as
+    /// they were before.
+    ///
+    /// - Parameter now: the frame's time, the clock ``trackTheRailsOriginToRest(_:now:)`` reads.
+    private func followTheRailForAReveal(now: CFTimeInterval) {
+        railOriginTracks = true
+        railTrackedOrigin = nil
+        railStillFrames = 0
+        railMovedAt = now
     }
 
     /// Reads the rail's position from the clip the row scrolls, while the card is up.
