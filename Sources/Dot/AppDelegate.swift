@@ -193,10 +193,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var historyEditPending = false
     /// The timer that writes a quiet batch of original edits.
     private var historyEditFlushTask: Task<Void, Never>?
+    /// The retry waiting for a mouse button to come up before a History redraw.
+    private var historyRefreshRetryTask: Task<Void, Never>?
     /// How long an original edit waits for another keystroke before it is
     /// saved, the same quiet second a version edit waits. A test sets a shorter
     /// or longer one when it must not wait for, or race, the timer.
     var historyEditFlushDelay: TimeInterval = 1.0
+    /// Whether a mouse button is down right now, so a History redraw can wait
+    /// for the click to finish. A test supplies its own answer.
+    #if DEBUG
+    var mouseButtonPressed: () -> Bool = { NSEvent.pressedMouseButtons != 0 }
+    #else
+    private let mouseButtonPressed: () -> Bool = { NSEvent.pressedMouseButtons != 0 }
+    #endif
     /// The file the history is read from and written to. Tests give a
     /// delegate a file of its own so they never touch the person's history.
     private let historyURL: URL
@@ -3078,7 +3087,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let self else { return nil }
                     return await self.rewrite.captureAnchorAsync(insertedText: text)
                 },
-                copy: { text in Paste.copy(text) },
+                copy: { text in self.copyToClipboard(text) },
                 pasteCommand: { await Paste.pasteCommandAsync() },
                 restore: { [weak self] text, insertion in
                     self?.restoreClipboard(text, after: insertion)
@@ -3341,13 +3350,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Redraws an open History window from the history in memory.
+    ///
+    /// A click into the History window ends the edit between the mouse going
+    /// down and coming up, and replacing the root view under a held button can
+    /// swallow that click, so the redraw waits for the press to finish. Calls
+    /// that arrive while it waits join the one retry.
     private func refreshHistoryWindow() {
+        guard mouseButtonPressed() else {
+            historyRefreshRetryTask?.cancel()
+            historyRefreshRetryTask = nil
+            refreshHistoryWindowNow()
+            return
+        }
+        guard historyRefreshRetryTask == nil else { return }
+        historyRefreshRetryTask = Task { [weak self] in
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard let self, !Task.isCancelled else { return }
+                if !self.mouseButtonPressed() || ContinuousClock.now >= deadline { break }
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.historyRefreshRetryTask = nil
+            self.refreshHistoryWindowNow()
+        }
+    }
+
+    private func refreshHistoryWindowNow() {
         historyController.refresh(
             history: history.map(\.text),
             recordHotkey: config.hotkey,
             onCopy: { [weak self] text in self?.copyHistory(text) },
             onClear: { [weak self] in self?.confirmClearHistory(refreshingHistory: true) }
         )
+    }
+
+    /// Applies a shorter history limit to the list in memory at once.
+    private func trimHistoryToLimit() {
+        guard history.count > config.historyLimit else { return }
+        history = Array(history.prefix(config.historyLimit))
+        // The take's entry may be one of the rows dropped here. Its words are
+        // gone from the list, so a later edit must not fall back to a surviving
+        // row that happens to hold the same words.
+        if let index = historyEntryIndex, !history.indices.contains(index) {
+            historyEntryText = nil
+            historyEntryIndex = nil
+        }
+        HistoryStore.saveEntriesAsync(history, to: historyURL, limit: config.historyLimit)
+        refreshMenu()
+        refreshHistoryWindow()
     }
 
     private func pasteLastTranscript() {
@@ -3490,7 +3541,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // records, so a rewrite of them is filed there rather than today.
         let takenAt = historyEntryIndex.map { history[$0].addedAt } ?? nil
         let plan = RewriteRestorePlan.of(
-            saved: storedRewrite(for: text),
+            saved: historyEntryIndex.flatMap { history[$0].rewrite },
             eligible: rewrite.offersRewrite(
                 for: text,
                 delivery: delivery,
@@ -4120,11 +4171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.applyMotionPreference()
                 // A shorter history takes effect now rather than on the next
                 // dictation: the window is open on the list being shortened.
-                if self.history.count > self.config.historyLimit {
-                    self.history = Array(self.history.prefix(self.config.historyLimit))
-                    HistoryStore.saveEntriesAsync(self.history, to: self.historyURL, limit: self.config.historyLimit)
-                    self.refreshMenu()
-                }
+                self.trimHistoryToLimit()
                 // The mode is read again on every press and release, so a switch
                 // needs no wiring to take effect; the line exists so a log can
                 // say which interaction was in force when a recording ran.
@@ -4724,6 +4771,12 @@ extension AppDelegate {
     /// Delivers a take through the same path a finished recording takes.
     func debugHandleTranscriptForTesting(_ text: String) {
         handleTranscript(text)
+    }
+
+    /// Applies the configured history limit now, as the Settings page's change
+    /// callback does.
+    func debugApplyHistoryLimitForTesting() {
+        trimHistoryToLimit()
     }
 
     /// The raw words the service left in the live ledger.

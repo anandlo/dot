@@ -38,6 +38,44 @@ final class InlineEditHistoryTests: XCTestCase {
         let delegate: AppDelegate
         let hud: HUD
         let stream: RewriteStreamSpy
+        let clipboard: ClipboardBox
+    }
+
+    /// What the injected clipboard received, safe to read from any thread.
+    private final class ClipboardBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [String] = []
+
+        func record(_ text: String) {
+            lock.lock()
+            values.append(text)
+            lock.unlock()
+        }
+
+        var copied: [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return values
+        }
+    }
+
+    /// A one-value box a test can flip while a task reads it.
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+
+        var isSet: Bool {
+            get {
+                lock.lock()
+                defer { lock.unlock() }
+                return value
+            }
+            set {
+                lock.lock()
+                value = newValue
+                lock.unlock()
+            }
+        }
     }
 
     private func makeRig(
@@ -62,6 +100,7 @@ final class InlineEditHistoryTests: XCTestCase {
         config.assistant.rewrite.enabled = rewriteEnabled
         config.historyLimit = 100
         let hud = HUD(offscreen: true)
+        let clipboard = ClipboardBox()
         let delegate = AppDelegate(
             hud: hud,
             recorder: Recorder(),
@@ -69,12 +108,12 @@ final class InlineEditHistoryTests: XCTestCase {
             readsStoredConfiguration: false,
             configuration: config,
             textFields: FakeTextFieldAccess(document: original),
-            copyToClipboard: { _ in }
+            copyToClipboard: { clipboard.record($0) }
         )
         delegate.suppressMenuRefreshForTesting(true)
         delegate.setRewriteRunnerForTesting(runner)
         delegate.installHUDActions()
-        return Rig(delegate: delegate, hud: hud, stream: stream)
+        return Rig(delegate: delegate, hud: hud, stream: stream, clipboard: clipboard)
     }
 
     private func beginOriginalEdit(_ rig: Rig) -> InlineEditTarget {
@@ -423,6 +462,11 @@ final class InlineEditHistoryTests: XCTestCase {
             rig.hud.displayedTranscript == self.original
         }
         XCTAssertTrue(shown)
+        XCTAssertEqual(
+            rig.clipboard.copied,
+            [original],
+            "the delivery wrote to the real pasteboard instead of the injected clipboard"
+        )
         let target = InlineEditTarget.original(transcript: rig.hud.transcriptIdentity)
         XCTAssertTrue(
             rig.hud.actions.beginInlineEdit?(target) ?? false,
@@ -476,5 +520,90 @@ final class InlineEditHistoryTests: XCTestCase {
         )
         XCTAssertTrue(rig.hud.isEditingOriginalTranscript, "the refresh ended the edit on the card")
         XCTAssertEqual(rig.hud.inlineEditTarget, target)
+    }
+
+    /// A lower history limit that trims the take's entry stops tracking it:
+    /// an edit changes nothing that remains, and an open History window shows
+    /// the trimmed list.
+    func testALoweredHistoryLimitDropsTheTakeAndRedrawsTheWindow() async {
+        _ = NSApplication.shared
+        AppDelegate.historyOffscreenForTesting = true
+        defer {
+            NSApplication.shared.windows.first { $0.title == "History" }?.close()
+        }
+        let survivor = "Call Priya at noon."
+        let rig = makeRig(history: [
+            HistoryStore.Entry(text: survivor, addedAt: addedAt.addingTimeInterval(120)),
+            HistoryStore.Entry(text: "Send the report.", addedAt: addedAt.addingTimeInterval(60)),
+            HistoryStore.Entry(text: original, addedAt: addedAt),
+        ])
+        rig.hud.actions.history?()
+        let opened = await waitUntil("the History window did not open with the history") {
+            rig.delegate.historyShownForTesting.count == 3
+        }
+        XCTAssertTrue(opened)
+        rig.delegate.showRememberedTranscript(original, delivery: .copied)
+        let target = beginOriginalEdit(rig)
+
+        rig.delegate.updateConfigurationForTesting { $0.historyLimit = 1 }
+        rig.delegate.debugApplyHistoryLimitForTesting()
+        let trimmed = await waitUntil("the History window did not show the trimmed list") {
+            rig.delegate.historyShownForTesting == [survivor]
+        }
+        XCTAssertTrue(trimmed, "the open History window kept the dropped entries")
+        XCTAssertEqual(rig.delegate.historyTextsForTesting, [survivor])
+
+        type(rig, target, edited)
+        XCTAssertEqual(rig.delegate.historyTextsForTesting, [survivor], "the edit landed on a surviving entry")
+        let entries = rig.delegate.historyEntriesForTesting
+        XCTAssertEqual(entries.count, 1)
+        XCTAssertEqual(entries.first?.text, survivor)
+        XCTAssertEqual(entries.first?.addedAt, addedAt.addingTimeInterval(120))
+        await HistoryStore.drain()
+        let stored = HistoryStore.loadEntries(from: historyURL)
+        XCTAssertEqual(stored.map(\.text), [survivor])
+        XCTAssertEqual(stored.first?.addedAt, addedAt.addingTimeInterval(120))
+    }
+
+    /// A redraw that lands while a mouse button is held waits for the click to
+    /// finish before it replaces the History window's content.
+    func testAHistoryRefreshWaitsForAHeldMouseButton() async {
+        _ = NSApplication.shared
+        AppDelegate.historyOffscreenForTesting = true
+        defer {
+            NSApplication.shared.windows.first { $0.title == "History" }?.close()
+        }
+        let rig = makeRig(history: [HistoryStore.Entry(text: original, addedAt: addedAt)])
+        rig.delegate.historyEditFlushDelay = 0.05
+        rig.hud.actions.history?()
+        let opened = await waitUntil("the History window did not open with the history") {
+            rig.delegate.historyShownForTesting == [self.original]
+        }
+        XCTAssertTrue(opened)
+        rig.delegate.showRememberedTranscript(original, delivery: .copied)
+        let target = beginOriginalEdit(rig)
+        let pressed = Flag()
+        rig.delegate.mouseButtonPressed = { pressed.isSet }
+        pressed.isSet = true
+        type(rig, target, edited)
+
+        let flushed = await waitUntil("the quiet flush never reached history.json") {
+            HistoryStore.loadEntries(from: self.historyURL).map(\.text) == [self.edited]
+        }
+        XCTAssertTrue(flushed)
+        XCTAssertEqual(
+            rig.delegate.historyShownForTesting,
+            [original],
+            "the History window redrew under a held mouse button"
+        )
+
+        pressed.isSet = false
+        let refreshed = await waitUntil(
+            "the History window did not redraw after the press ended",
+            timeout: 1
+        ) {
+            rig.delegate.historyShownForTesting == [self.edited]
+        }
+        XCTAssertTrue(refreshed)
     }
 }
