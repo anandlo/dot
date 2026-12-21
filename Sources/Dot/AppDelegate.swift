@@ -184,6 +184,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var providerBuiltWithoutKey = true
     private var providerBuildGeneration: UInt64 = 0
     private var lastTranscript: String?
+    /// The words the history holds for the take on the card, when one is
+    /// tracked. An inline edit replaces that entry's words in place.
+    private var historyEntryText: String?
+    /// The place in ``history`` that entry takes, when it is known.
+    private var historyEntryIndex: Int?
+    /// Whether an inline original edit changed the history since the last write.
+    private var historyEditPending = false
+    /// The timer that writes a quiet batch of original edits.
+    private var historyEditFlushTask: Task<Void, Never>?
+    /// The retry waiting for a mouse button to come up before a History redraw.
+    private var historyRefreshRetryTask: Task<Void, Never>?
+    /// How long an original edit waits for another keystroke before it is
+    /// saved, the same quiet second a version edit waits. A test sets a shorter
+    /// or longer one when it must not wait for, or race, the timer.
+    var historyEditFlushDelay: TimeInterval = 1.0
+    /// Whether a mouse button is down right now, so a History redraw can wait
+    /// for the click to finish. A test supplies its own answer.
+    #if DEBUG
+    var mouseButtonPressed: () -> Bool = { NSEvent.pressedMouseButtons != 0 }
+    #else
+    private let mouseButtonPressed: () -> Bool = { NSEvent.pressedMouseButtons != 0 }
+    #endif
     /// The file the history is read from and written to. Tests give a
     /// delegate a file of its own so they never touch the person's history.
     private let historyURL: URL
@@ -270,6 +292,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var suppressMenuRefreshForTesting = false
     /// Whether a test opens Settings off screen so it never orders a window.
     static var settingsOffscreenForTesting = false
+    /// Whether a test opens the History window off screen so it never orders a window.
+    static var historyOffscreenForTesting = false
     /// Whether a test keeps the debounced configuration save off disk.
     static var configurationSavesSuppressedForTesting = false
     #endif
@@ -292,7 +316,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var previewEscapeMonitor: Any?
     private var appHideObserver: NSObjectProtocol?
     private let welcomeController = WelcomeWindowController()
-    private let historyController = HistoryWindowController()
+    private lazy var historyController: HistoryWindowController = {
+        #if DEBUG
+        HistoryWindowController(offscreen: Self.historyOffscreenForTesting)
+        #else
+        HistoryWindowController()
+        #endif
+    }()
     /// The dictation palette: the recent transcripts, one keystroke away.
     private let palette = PaletteController()
 #if DEBUG
@@ -984,6 +1014,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hud.onVersionEditEnded = { [weak self] in
             self?.rewrite.endVersionEdit()
         }
+        // An original edit is written at once when its editing ends, whichever
+        // path ended it: Return, Escape, focus loss, the card hiding, a mode
+        // change or a quit.
+        hud.onTranscriptEditEnded = { [weak self] in
+            self?.flushHistoryEdit()
+        }
         // The layer belongs to the card. A card that is replaced or hidden
         // stops the stream and forgets the versions, so a late answer can never
         // attach to words nobody can see.
@@ -1015,11 +1051,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the batch is quiet, and again at once when editing ends.
         guard !rewrite.isVersionEditPending else { return }
         guard let card, let snapshot = RewriteSnapshot(card: card) else { return }
-        guard let updated = HistoryStore.storing(snapshot, for: card.original, in: history) else {
+        guard let updated = HistoryStore.storing(
+            snapshot,
+            for: card.original,
+            near: historyEntryIndex,
+            in: history
+        ) else {
             return
         }
         history = updated
+        // The whole history is written here, so a quiet batch still waiting on
+        // its timer is already on its way.
+        historyEditFlushTask?.cancel()
+        historyEditFlushTask = nil
+        historyEditPending = false
         HistoryStore.saveEntriesAsync(history, to: historyURL, limit: config.historyLimit)
+        refreshHistoryWindow()
         Log.shared.info("history.rewrite.saved", [
             "versions": .int(snapshot.versions.count),
             "selected": .int(snapshot.selectedVersionID),
@@ -2998,6 +3045,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             to: history,
             limit: config.historyLimit
         )
+        let deliveredWords = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        historyEntryText = deliveredWords.isEmpty ? nil : deliveredWords
+        historyEntryIndex = deliveredWords.isEmpty ? nil : 0
+        historyEditFlushTask?.cancel()
+        historyEditFlushTask = nil
+        historyEditPending = false
         HistoryStore.saveEntriesAsync(history, to: historyURL, limit: config.historyLimit)
         // The date of this delivery, which is not always the date the history
         // holds for these words: a sentence dictated again keeps the first date
@@ -3034,7 +3087,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let self else { return nil }
                     return await self.rewrite.captureAnchorAsync(insertedText: text)
                 },
-                copy: { text in Paste.copy(text) },
+                copy: { text in self.copyToClipboard(text) },
                 pasteCommand: { await Paste.pasteCommandAsync() },
                 restore: { [weak self] text, insertion in
                     self?.restoreClipboard(text, after: insertion)
@@ -3223,20 +3276,129 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Applies an inline edit made directly on the HUD island.
     ///
     /// The edit is the person's own act, so the versions built on the old words
-    /// are cleared rather than left to be fed stale text. The history keeps the
-    /// transcript that was dictated: editing the card must not rewrite what the
-    /// history says was recorded.
+    /// are cleared rather than left to be fed stale text, and the history entry
+    /// the take owns takes the new words at once: a rewrite or a version edit
+    /// that follows is kept against the edited text. The entry is written to
+    /// disk after a quiet second, or at once when editing ends. An emptied field
+    /// leaves the entry at its last non-empty words.
     private func applyInlineTranscriptEdit(_ newText: String) {
         let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
         lastTranscript = trimmed.isEmpty ? nil : newText
         hud.updateTranscriptText(newText)
         rewrite.rebaseOriginal(newText)
+        let updated = updateHistoryText(for: trimmed)
         guard !trimmed.isEmpty else { return }
-        Paste.copy(newText)
+        copyToClipboard(newText)
         Log.shared.info("transcript.edited", [
             "characters": .int(newText.count),
-            "history_kept": .bool(!history.isEmpty),
+            "history_updated": .bool(updated),
         ])
+    }
+
+    /// Puts an inline edit's words into the history entry this take holds.
+    ///
+    /// - Returns: whether the entry's words changed.
+    private func updateHistoryText(for trimmed: String) -> Bool {
+        guard !trimmed.isEmpty, let held = historyEntryText else { return false }
+        guard let index = HistoryStore.index(of: held, near: historyEntryIndex, in: history) else {
+            historyEntryText = nil
+            historyEntryIndex = nil
+            return false
+        }
+        if let next = HistoryStore.updating(trimmed, from: held, near: index, in: history) {
+            history = next
+            historyEntryText = trimmed
+            historyEntryIndex = index
+            historyEditPending = true
+            scheduleHistoryEditFlush()
+            return true
+        }
+        historyEntryIndex = index
+        return false
+    }
+
+    /// Schedules the write of an original edit once the typing has stopped.
+    private func scheduleHistoryEditFlush() {
+        historyEditFlushTask?.cancel()
+        let delay = historyEditFlushDelay
+        historyEditFlushTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, !Task.isCancelled else { return }
+            self.historyEditFlushTask = nil
+            self.writeHistoryEditIfPending()
+        }
+    }
+
+    /// Writes the batch of original edits now, when any is waiting.
+    private func flushHistoryEdit() {
+        historyEditFlushTask?.cancel()
+        historyEditFlushTask = nil
+        writeHistoryEditIfPending()
+    }
+
+    private func writeHistoryEditIfPending() {
+        guard historyEditPending else { return }
+        historyEditPending = false
+        HistoryStore.saveEntriesAsync(history, to: historyURL, limit: config.historyLimit)
+        // An open History window redraws with the words the file now holds. The
+        // redraw runs with the flush and not on every keystroke: rebuilding the
+        // whole list while typing is main-thread work the card must not pay. The
+        // flush follows a quiet second and every end of editing, and a click into
+        // the History window resigns the HUD's key status, which ends the edit
+        // and flushes before the row's action runs.
+        refreshHistoryWindow()
+    }
+
+    /// Redraws an open History window from the history in memory.
+    ///
+    /// A click into the History window ends the edit between the mouse going
+    /// down and coming up, and replacing the root view under a held button can
+    /// swallow that click, so the redraw waits for the press to finish. Calls
+    /// that arrive while it waits join the one retry.
+    private func refreshHistoryWindow() {
+        guard mouseButtonPressed() else {
+            historyRefreshRetryTask?.cancel()
+            historyRefreshRetryTask = nil
+            refreshHistoryWindowNow()
+            return
+        }
+        guard historyRefreshRetryTask == nil else { return }
+        historyRefreshRetryTask = Task { [weak self] in
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard let self, !Task.isCancelled else { return }
+                if !self.mouseButtonPressed() || ContinuousClock.now >= deadline { break }
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.historyRefreshRetryTask = nil
+            self.refreshHistoryWindowNow()
+        }
+    }
+
+    private func refreshHistoryWindowNow() {
+        historyController.refresh(
+            history: history.map(\.text),
+            recordHotkey: config.hotkey,
+            onCopy: { [weak self] text in self?.copyHistory(text) },
+            onClear: { [weak self] in self?.confirmClearHistory(refreshingHistory: true) }
+        )
+    }
+
+    /// Applies a shorter history limit to the list in memory at once.
+    private func trimHistoryToLimit() {
+        guard history.count > config.historyLimit else { return }
+        history = Array(history.prefix(config.historyLimit))
+        // The take's entry may be one of the rows dropped here. Its words are
+        // gone from the list, so a later edit must not fall back to a surviving
+        // row that happens to hold the same words.
+        if let index = historyEntryIndex, !history.indices.contains(index) {
+            historyEntryText = nil
+            historyEntryIndex = nil
+        }
+        HistoryStore.saveEntriesAsync(history, to: historyURL, limit: config.historyLimit)
+        refreshMenu()
+        refreshHistoryWindow()
     }
 
     private func pasteLastTranscript() {
@@ -3366,13 +3528,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// offers the same styles a fresh take would. Offering a chip is not asking
     /// the service: nothing is generated until one is clicked.
     func showRememberedTranscript(_ text: String, delivery: HUDDelivery) {
+        // The card shows the words history holds for this take, so an original
+        // edit made on it replaces that entry's words.
+        let remembered = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        historyEntryText = remembered.isEmpty ? nil : remembered
+        historyEntryIndex = remembered.isEmpty
+            ? nil
+            : HistoryStore.index(of: remembered, near: nil, in: history)
         // The history keeps the words, not how long they took to say.
         hud.showTranscript(text: text, delivery: delivery, elapsed: nil)
         // Words taken from the history were delivered on the day the entry
         // records, so a rewrite of them is filed there rather than today.
-        let takenAt = history.first { $0.text == text }?.addedAt
+        let takenAt = historyEntryIndex.map { history[$0].addedAt } ?? nil
         let plan = RewriteRestorePlan.of(
-            saved: storedRewrite(for: text),
+            saved: historyEntryIndex.flatMap { history[$0].rewrite },
             eligible: rewrite.offersRewrite(
                 for: text,
                 delivery: delivery,
@@ -3422,6 +3591,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         history = []
+        historyEntryText = nil
+        historyEntryIndex = nil
+        historyEditFlushTask?.cancel()
+        historyEditFlushTask = nil
+        historyEditPending = false
+        historyRefreshRetryTask?.cancel()
+        historyRefreshRetryTask = nil
         HistoryStore.saveEntriesAsync(history, to: historyURL)
         lastTranscript = nil
         refreshMenu()
@@ -3997,11 +4173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.applyMotionPreference()
                 // A shorter history takes effect now rather than on the next
                 // dictation: the window is open on the list being shortened.
-                if self.history.count > self.config.historyLimit {
-                    self.history = Array(self.history.prefix(self.config.historyLimit))
-                    HistoryStore.saveEntriesAsync(self.history, to: self.historyURL, limit: self.config.historyLimit)
-                    self.refreshMenu()
-                }
+                self.trimHistoryToLimit()
                 // The mode is read again on every press and release, so a switch
                 // needs no wiring to take effect; the line exists so a log can
                 // say which interaction was in force when a recording ran.
@@ -4588,6 +4760,26 @@ extension AppDelegate {
 
     /// The transcript the last delivery stored after corrections.
     var lastTranscriptForTesting: String? { lastTranscript }
+
+    /// The words the history holds in memory, newest first.
+    var historyTextsForTesting: [String] { history.map(\.text) }
+
+    /// The history entries in memory, newest first, with their dates and versions.
+    var historyEntriesForTesting: [HistoryStore.Entry] { history }
+
+    /// The history the open History window last drew.
+    var historyShownForTesting: [String] { historyController.debugShownHistory }
+
+    /// Delivers a take through the same path a finished recording takes.
+    func debugHandleTranscriptForTesting(_ text: String) {
+        handleTranscript(text)
+    }
+
+    /// Applies the configured history limit now, as the Settings page's change
+    /// callback does.
+    func debugApplyHistoryLimitForTesting() {
+        trimHistoryToLimit()
+    }
 
     /// The raw words the service left in the live ledger.
     var ledgerTextForTesting: String? { ledger?.displayText }
