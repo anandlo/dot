@@ -228,31 +228,57 @@ public enum HistoryStore {
         return Array(next.prefix(max(1, limit)))
     }
 
+    /// The position of the entry a take owns, or `nil` when the history has none.
+    ///
+    /// The hint is the take's own place in the list, kept by the caller from the
+    /// delivery or the edit before this one. The text check guards a hint made
+    /// stale by a trim or a clear, and the fallback covers entries found by
+    /// their words: a take whose place is not known, or a list that moved under
+    /// one whose text is still there.
+    ///
+    /// - Parameters:
+    ///   - text: the words the entry holds now.
+    ///   - hint: the entry's last known position, when one is known.
+    ///   - entries: the history as it stands in memory.
+    public static func index(
+        of text: String,
+        near hint: Int?,
+        in entries: [Entry]
+    ) -> Int? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let hint, entries.indices.contains(hint), entries[hint].text == trimmed {
+            return hint
+        }
+        return entries.firstIndex { $0.text == trimmed }
+    }
+
     /// The history with the versions of one transcript stored, or `nil`.
     ///
-    /// The card that produced `rewrite` names the transcript it was built from.
-    /// The versions are attached only to an entry with exactly that text, which
-    /// is what keeps a clear, a trim, a rebase or a reset from bringing an entry
-    /// back or from writing one transcript's rewrites onto another's. Nothing
-    /// is written when the entry already holds this snapshot, which is what
-    /// makes persisting on every card change free of disk work while a rewrite
-    /// streams: a streaming card has no snapshot at all.
+    /// The card that produced `rewrite` names the transcript it was built from,
+    /// and its take names its own entry through `hint`. The versions are
+    /// attached to that entry, so a clear, a trim, a rebase or a reset can never
+    /// bring an entry back or write one transcript's rewrites onto another's,
+    /// even when two entries hold the same words. Nothing is written when the
+    /// entry already holds this snapshot, which is what makes persisting on
+    /// every card change free of disk work while a rewrite streams: a streaming
+    /// card has no snapshot at all.
     ///
     /// - Parameters:
     ///   - rewrite: the completed versions and the selection to store.
     ///   - text: the transcript the card was built from.
+    ///   - hint: the take's entry position, when one is known.
     ///   - entries: the history as it stands in memory.
     /// - Returns: the updated history, or `nil` when nothing has to be written.
     public static func storing(
         _ rewrite: RewriteSnapshot?,
         for text: String,
+        near hint: Int?,
         in entries: [Entry]
     ) -> [Entry]? {
         guard let rewrite, let normalized = rewrite.normalized(), !normalized.versions.isEmpty else {
             return nil
         }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let index = entries.firstIndex(where: { $0.text == trimmed }) else { return nil }
+        guard let index = index(of: text, near: hint, in: entries) else { return nil }
         guard entries[index].rewrite != normalized else { return nil }
         var next = entries
         next[index].rewrite = normalized
@@ -261,22 +287,29 @@ public enum HistoryStore {
 
     /// The history with one entry's words replaced by an inline edit, or `nil`.
     ///
-    /// The entry is found by the words the history holds for that take now, so
-    /// an edit replaces the entry it came from rather than adding another one.
-    /// Its date and its place in the list are kept, and the versions built on
-    /// the old words are cleared. An emptied field leaves the entry as it was,
-    /// and a text the entry already holds returns `nil` so nothing is written for
-    /// a keystroke that changed nothing. Another entry with the same words is
-    /// left alone: nothing is merged or deleted.
+    /// The entry is resolved through ``index(of:near:in:)``: the take's own
+    /// position when the hint still holds its words, the first entry with those
+    /// words otherwise. An edit replaces the entry it came from rather than
+    /// adding another one. Its date and its place in the list are kept, and the
+    /// versions built on the old words are cleared. An emptied field leaves the
+    /// entry as it was, and a text the entry already holds returns `nil` so
+    /// nothing is written for a keystroke that changed nothing. Another entry
+    /// with the same words is left alone: nothing is merged or deleted.
+    ///
+    /// - Parameters:
+    ///   - text: the new words.
+    ///   - previous: the words the entry holds now.
+    ///   - hint: the take's entry position, when one is known.
+    ///   - entries: the history as it stands in memory.
     public static func updating(
         _ text: String,
         from previous: String,
+        near hint: Int?,
         in entries: [Entry]
     ) -> [Entry]? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let held = previous.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let index = entries.firstIndex(where: { $0.text == held }) else { return nil }
+        guard let index = index(of: previous, near: hint, in: entries) else { return nil }
         guard entries[index].text != trimmed else { return nil }
         var next = entries
         next[index].text = trimmed

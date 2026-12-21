@@ -302,7 +302,7 @@ final class HistoryStoreTests: XCTestCase {
             HistoryStore.Entry(text: "second", addedAt: Date(timeIntervalSinceReferenceDate: 5)),
         ]
         let saved = RewriteSnapshot(versions: [version(1, "short")], selectedVersionID: 1)
-        let updated = HistoryStore.storing(saved, for: "second", in: entries)
+        let updated = HistoryStore.storing(saved, for: "second", near: nil, in: entries)
         XCTAssertEqual(updated?.count, 2)
         XCTAssertNil(updated?.first?.rewrite)
         XCTAssertEqual(updated?[1].rewrite, saved)
@@ -313,10 +313,10 @@ final class HistoryStoreTests: XCTestCase {
     func testStoringWritesNothingWhenThereIsNothingNew() {
         let saved = RewriteSnapshot(versions: [version(1, "short")], selectedVersionID: 1)
         let entries = [HistoryStore.Entry(text: "words", rewrite: saved)]
-        XCTAssertNil(HistoryStore.storing(saved, for: "words", in: entries), "an unchanged snapshot was written")
-        XCTAssertNil(HistoryStore.storing(nil, for: "words", in: entries))
+        XCTAssertNil(HistoryStore.storing(saved, for: "words", near: nil, in: entries), "an unchanged snapshot was written")
+        XCTAssertNil(HistoryStore.storing(nil, for: "words", near: nil, in: entries))
         XCTAssertNil(
-            HistoryStore.storing(RewriteSnapshot(versions: [], selectedVersionID: 0), for: "words", in: entries),
+            HistoryStore.storing(RewriteSnapshot(versions: [], selectedVersionID: 0), for: "words", near: nil, in: entries),
             "an empty snapshot was written"
         )
     }
@@ -325,9 +325,9 @@ final class HistoryStoreTests: XCTestCase {
     /// come back with versions attached.
     func testStoringCannotResurrectARemovedEntryOrAttachElsewhere() {
         let saved = RewriteSnapshot(versions: [version(1, "short")], selectedVersionID: 1)
-        XCTAssertNil(HistoryStore.storing(saved, for: "words", in: []))
-        XCTAssertNil(HistoryStore.storing(saved, for: "words", in: [HistoryStore.Entry(text: "different")]))
-        XCTAssertNil(HistoryStore.storing(saved, for: "  ", in: [HistoryStore.Entry(text: "words")]))
+        XCTAssertNil(HistoryStore.storing(saved, for: "words", near: nil, in: []))
+        XCTAssertNil(HistoryStore.storing(saved, for: "words", near: nil, in: [HistoryStore.Entry(text: "different")]))
+        XCTAssertNil(HistoryStore.storing(saved, for: "  ", near: nil, in: [HistoryStore.Entry(text: "words")]))
     }
 
     /// The card's original is the text it was built from; trimming the card
@@ -335,7 +335,7 @@ final class HistoryStoreTests: XCTestCase {
     func testStoringMatchesTheEntryThroughSurroundingWhitespace() {
         let saved = RewriteSnapshot(versions: [version(1, "short")], selectedVersionID: 1)
         let entries = [HistoryStore.Entry(text: "words")]
-        let updated = HistoryStore.storing(saved, for: " words\n", in: entries)
+        let updated = HistoryStore.storing(saved, for: " words\n", near: nil, in: entries)
         XCTAssertEqual(updated?.first?.rewrite, saved)
     }
 
@@ -367,7 +367,7 @@ final class HistoryStoreTests: XCTestCase {
             HistoryStore.Entry(text: "words", addedAt: date, rewrite: saved),
             HistoryStore.Entry(text: "oldest"),
         ]
-        let updated = HistoryStore.updating("edited words", from: "words", in: entries)
+        let updated = HistoryStore.updating("edited words", from: "words", near: nil, in: entries)
         XCTAssertEqual(updated?.map(\.text), ["newest", "edited words", "oldest"])
         XCTAssertEqual(updated?[1].addedAt, date)
         XCTAssertNil(updated?[1].rewrite, "the versions built on the old words were kept")
@@ -376,11 +376,11 @@ final class HistoryStoreTests: XCTestCase {
 
     func testUpdatingAnEmptyOrUnchangedTextWritesNothing() {
         let entries = [HistoryStore.Entry(text: "words")]
-        XCTAssertNil(HistoryStore.updating("", from: "words", in: entries))
-        XCTAssertNil(HistoryStore.updating("  \n", from: "words", in: entries))
-        XCTAssertNil(HistoryStore.updating(" words ", from: "words", in: entries), "an unchanged text scheduled a write")
-        XCTAssertNil(HistoryStore.updating("edited", from: "gone", in: entries), "a removed entry came back")
-        XCTAssertNil(HistoryStore.updating("edited", from: "words", in: []))
+        XCTAssertNil(HistoryStore.updating("", from: "words", near: nil, in: entries))
+        XCTAssertNil(HistoryStore.updating("  \n", from: "words", near: nil, in: entries))
+        XCTAssertNil(HistoryStore.updating(" words ", from: "words", near: nil, in: entries), "an unchanged text scheduled a write")
+        XCTAssertNil(HistoryStore.updating("edited", from: "gone", near: nil, in: entries), "a removed entry came back")
+        XCTAssertNil(HistoryStore.updating("edited", from: "words", near: nil, in: []))
     }
 
     func testUpdatingToAnotherEntrysTextDeletesNothing() {
@@ -390,9 +390,64 @@ final class HistoryStoreTests: XCTestCase {
             HistoryStore.Entry(text: "same", addedAt: first),
             HistoryStore.Entry(text: "words", addedAt: second),
         ]
-        let updated = HistoryStore.updating("same", from: "words", in: entries)
+        let updated = HistoryStore.updating("same", from: "words", near: nil, in: entries)
         XCTAssertEqual(updated?.map(\.text), ["same", "same"])
         XCTAssertEqual(updated?.map(\.addedAt), [first, second])
+    }
+
+    func testIndexKeepsAValidHintWhoseWordsStillMatch() {
+        let entries = [
+            HistoryStore.Entry(text: "same"),
+            HistoryStore.Entry(text: "other"),
+            HistoryStore.Entry(text: "same"),
+        ]
+        XCTAssertEqual(HistoryStore.index(of: "same", near: 2, in: entries), 2)
+        XCTAssertEqual(HistoryStore.index(of: " same\n", near: 0, in: entries), 0)
+    }
+
+    func testIndexFallsBackToTheWordsWhenTheHintIsStaleOrMissing() {
+        let entries = [
+            HistoryStore.Entry(text: "same"),
+            HistoryStore.Entry(text: "other"),
+        ]
+        XCTAssertEqual(HistoryStore.index(of: "other", near: 0, in: entries), 1)
+        XCTAssertEqual(HistoryStore.index(of: "other", near: 9, in: entries), 1)
+        XCTAssertEqual(HistoryStore.index(of: "other", near: -1, in: entries), 1)
+        XCTAssertEqual(HistoryStore.index(of: "same", near: nil, in: entries), 0)
+        XCTAssertNil(HistoryStore.index(of: "gone", near: 0, in: entries))
+        XCTAssertNil(HistoryStore.index(of: "gone", near: nil, in: []))
+    }
+
+    /// Two entries hold the same words: the hint names the take's own entry,
+    /// so an edit replaces it and leaves the other one alone.
+    func testUpdatingWithAHintEditsTheTakesOwnEntry() {
+        let saved = RewriteSnapshot(versions: [version(1, "short")], selectedVersionID: 1)
+        let newer = Date(timeIntervalSinceReferenceDate: 2)
+        let older = Date(timeIntervalSinceReferenceDate: 1)
+        let entries = [
+            HistoryStore.Entry(text: "same", addedAt: newer, rewrite: saved),
+            HistoryStore.Entry(text: "same", addedAt: older),
+        ]
+        let updated = HistoryStore.updating("edited", from: "same", near: 1, in: entries)
+        XCTAssertEqual(updated?.map(\.text), ["same", "edited"])
+        XCTAssertEqual(updated?[0].addedAt, newer)
+        XCTAssertEqual(updated?[0].rewrite, saved, "the other entry's versions were cleared")
+        XCTAssertEqual(updated?[1].addedAt, older)
+        XCTAssertNil(updated?[1].rewrite)
+    }
+
+    func testStoringWithAHintAttachesToTheTakesOwnEntry() {
+        let saved = RewriteSnapshot(versions: [version(1, "short")], selectedVersionID: 1)
+        let other = RewriteSnapshot(versions: [version(1, "other")], selectedVersionID: 1)
+        let entries = [
+            HistoryStore.Entry(text: "same", rewrite: other),
+            HistoryStore.Entry(text: "same"),
+        ]
+        let updated = HistoryStore.storing(saved, for: "same", near: 1, in: entries)
+        XCTAssertEqual(updated?[0].rewrite, other, "the other entry's versions were replaced")
+        XCTAssertEqual(updated?[1].rewrite, saved)
+        let stale = HistoryStore.storing(saved, for: "same", near: 5, in: entries)
+        XCTAssertEqual(stale?[0].rewrite, saved, "a hint out of range did not fall back to the words")
     }
 
     /// A file an older build wrote still loads and is written back in the same
@@ -400,7 +455,7 @@ final class HistoryStoreTests: XCTestCase {
     func testAnOldStyleFileLoadsAndKeepsItsFormatAfterAnEdit() throws {
         try #"["words", "older"]"#.write(to: url, atomically: true, encoding: .utf8)
         let entries = HistoryStore.loadEntries(from: url)
-        let updated = try XCTUnwrap(HistoryStore.updating("edited", from: "words", in: entries))
+        let updated = try XCTUnwrap(HistoryStore.updating("edited", from: "words", near: nil, in: entries))
         HistoryStore.saveEntries(updated, to: url)
         let loaded = HistoryStore.loadEntries(from: url)
         XCTAssertEqual(loaded.map(\.text), ["edited", "older"])

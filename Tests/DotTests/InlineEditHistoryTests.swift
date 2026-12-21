@@ -26,7 +26,10 @@ final class InlineEditHistoryTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 
-    override func tearDown() {
+    nonisolated override func tearDown() {
+        MainActor.assumeIsolated {
+            AppDelegate.historyOffscreenForTesting = false
+        }
         try? FileManager.default.removeItem(at: folder)
         super.tearDown()
     }
@@ -128,14 +131,16 @@ final class InlineEditHistoryTests: XCTestCase {
     }
 
     /// A keystroke queues no write; the batch is written after a quiet second.
+    ///
+    /// The keystroke half runs with the delay set to thirty seconds, so a stall
+    /// on the main actor cannot turn the check into a race with the timer.
     func testAQuietSecondWritesTheEditAndKeystrokesDoNot() async {
-        let rig = makeRig(history: [HistoryStore.Entry(text: original, addedAt: addedAt)])
-        rig.delegate.showRememberedTranscript(original, delivery: .copied)
-        let target = beginOriginalEdit(rig)
-        let latest = edited + " Thanks."
-        let started = ContinuousClock.now
-        type(rig, target, edited)
-        type(rig, target, latest)
+        let silent = makeRig(history: [HistoryStore.Entry(text: original, addedAt: addedAt)])
+        silent.delegate.historyEditFlushDelay = 30
+        silent.delegate.showRememberedTranscript(original, delivery: .copied)
+        let silentTarget = beginOriginalEdit(silent)
+        type(silent, silentTarget, edited)
+        type(silent, silentTarget, edited + " Thanks.")
 
         await HistoryStore.drain()
         XCTAssertEqual(
@@ -143,7 +148,16 @@ final class InlineEditHistoryTests: XCTestCase {
             [original],
             "a keystroke wrote the history file"
         )
-        let written = await waitUntil("the quiet batch never reached history.json") {
+        silent.hud.endInlineEditing()
+        await HistoryStore.drain()
+
+        let rig = makeRig(history: [HistoryStore.Entry(text: original, addedAt: addedAt)])
+        rig.delegate.showRememberedTranscript(original, delivery: .copied)
+        let target = beginOriginalEdit(rig)
+        let latest = edited + " Thanks."
+        let started = ContinuousClock.now
+        type(rig, target, latest)
+        let written = await waitUntil("the quiet batch never reached history.json", timeout: 5) {
             HistoryStore.loadEntries(from: self.historyURL).map(\.text) == [latest]
         }
         XCTAssertTrue(written)
@@ -282,6 +296,7 @@ final class InlineEditHistoryTests: XCTestCase {
     func testQuitWritesAPendingOriginalEdit() async {
         _ = NSApplication.shared
         let rig = makeRig(history: [HistoryStore.Entry(text: original, addedAt: addedAt)])
+        rig.delegate.historyEditFlushDelay = 30
         rig.delegate.showRememberedTranscript(original, delivery: .copied)
         let target = beginOriginalEdit(rig)
         type(rig, target, edited)
@@ -319,5 +334,147 @@ final class InlineEditHistoryTests: XCTestCase {
             "<transcript>\n" + edited + "\n</transcript>",
             "the request used the old words"
         )
+    }
+
+    private let collided = "Call Priya at noon."
+
+    private var savedSnapshot: RewriteSnapshot {
+        RewriteSnapshot(
+            versions: [
+                RewriteVersion(
+                    id: 1,
+                    origin: .style("concise"),
+                    title: "Concise",
+                    text: "Call Priya at noon, please."
+                )
+            ],
+            selectedVersionID: 1
+        )
+    }
+
+    /// A take whose edit makes its words match a newer entry keeps its own
+    /// place: neither entry takes the other's words, date or versions.
+    func testACollidingEditKeepsEachEntryInItsOwnPlace() async {
+        let newer = addedAt.addingTimeInterval(60)
+        let saved = savedSnapshot
+        let rig = makeRig(history: [
+            HistoryStore.Entry(text: collided, addedAt: newer, rewrite: saved),
+            HistoryStore.Entry(text: original, addedAt: addedAt),
+        ])
+        rig.delegate.showRememberedTranscript(original, delivery: .copied)
+        let target = beginOriginalEdit(rig)
+        type(rig, target, collided)
+        type(rig, target, collided + "!")
+        rig.hud.endInlineEditing()
+
+        let entries = rig.delegate.historyEntriesForTesting
+        XCTAssertEqual(entries.map(\.text), [collided, collided + "!"])
+        XCTAssertEqual(entries[0].addedAt, newer, "the newer entry's date moved")
+        XCTAssertEqual(entries[0].rewrite, saved, "the newer entry lost or changed its versions")
+        XCTAssertEqual(entries[1].addedAt, addedAt, "the edited entry's date moved")
+        XCTAssertNil(entries[1].rewrite, "the edited entry kept versions built on the old words")
+
+        let written = await waitUntil("the colliding edit did not reach history.json") {
+            HistoryStore.loadEntries(from: self.historyURL).map(\.text) == [self.collided, self.collided + "!"]
+        }
+        XCTAssertTrue(written)
+        let stored = HistoryStore.loadEntries(from: historyURL)
+        XCTAssertEqual(stored.count, 2)
+        XCTAssertEqual(stored[0].addedAt, newer)
+        XCTAssertEqual(stored[0].rewrite, saved)
+        XCTAssertEqual(stored[1].addedAt, addedAt)
+        XCTAssertNil(stored[1].rewrite)
+    }
+
+    /// A rewrite of a take whose words collide with a newer entry stays on the
+    /// take's own entry and leaves the newer entry's versions alone.
+    func testARewriteAfterACollidingEditStaysOnTheTakesOwnEntry() async {
+        let newer = addedAt.addingTimeInterval(60)
+        let saved = savedSnapshot
+        let rig = makeRig(history: [
+            HistoryStore.Entry(text: collided, addedAt: newer, rewrite: saved),
+            HistoryStore.Entry(text: original, addedAt: addedAt),
+        ])
+        rig.delegate.showRememberedTranscript(original, delivery: .copied)
+        let target = beginOriginalEdit(rig)
+        type(rig, target, collided)
+        rig.hud.actions.rewrite?(RewriteStyle.concise)
+
+        let written = await waitUntil("the rewrite was filed on the newer entry or dropped") {
+            let entries = HistoryStore.loadEntries(from: self.historyURL)
+            return entries.count == 2
+                && entries[0].text == self.collided
+                && entries[0].rewrite == saved
+                && entries[1].text == self.collided
+                && entries[1].rewrite?.versions.map(\.text) == [self.rewritten]
+        }
+        XCTAssertTrue(written)
+        let entries = rig.delegate.historyEntriesForTesting
+        XCTAssertEqual(entries[0].rewrite, saved, "the newer entry's versions changed")
+        XCTAssertEqual(entries[1].rewrite?.versions.map(\.text), [rewritten])
+    }
+
+    /// A take delivered through the delegate itself is tracked like a
+    /// remembered one: an inline edit replaces its entry at once and on disk.
+    func testATakeDeliveredThroughTheDelegateSavesItsEdit() async {
+        let rig = makeRig(history: [])
+        rig.delegate.debugHandleTranscriptForTesting(original)
+        let shown = await waitUntil("the delivered take did not reach the card") {
+            rig.hud.displayedTranscript == self.original
+        }
+        XCTAssertTrue(shown)
+        let target = InlineEditTarget.original(transcript: rig.hud.transcriptIdentity)
+        XCTAssertTrue(
+            rig.hud.actions.beginInlineEdit?(target) ?? false,
+            "the card refused to begin inline editing"
+        )
+        rig.hud.actions.updateTranscript?(target, edited)
+        XCTAssertEqual(rig.delegate.historyTextsForTesting, [edited])
+        rig.hud.endInlineEditing()
+
+        let written = await waitUntil("the delivered take's edit did not reach history.json") {
+            HistoryStore.loadEntries(from: self.historyURL).map(\.text) == [self.edited]
+        }
+        XCTAssertTrue(written)
+    }
+
+    /// An open History window redraws with the edited words when the quiet
+    /// flush lands, without being brought forward or taking the edit's key.
+    func testAnOpenHistoryWindowShowsTheEditedWords() async {
+        _ = NSApplication.shared
+        AppDelegate.historyOffscreenForTesting = true
+        defer {
+            NSApplication.shared.windows.first { $0.title == "History" }?.close()
+        }
+        let rig = makeRig(history: [HistoryStore.Entry(text: original, addedAt: addedAt)])
+        rig.delegate.historyEditFlushDelay = 0.05
+        let windowsBefore = Set(NSApplication.shared.windows.map { ObjectIdentifier($0) })
+        rig.hud.actions.history?()
+        let opened = await waitUntil("the History window did not open with the history") {
+            rig.delegate.historyShownForTesting == [self.original]
+        }
+        XCTAssertTrue(opened)
+        let historyWindow = NSApplication.shared.windows.first {
+            $0.title == "History" && $0.isVisible
+                && !windowsBefore.contains(ObjectIdentifier($0))
+        }
+        XCTAssertNotNil(historyWindow, "the History window is not on screen")
+
+        rig.delegate.showRememberedTranscript(original, delivery: .copied)
+        let target = beginOriginalEdit(rig)
+        let reveals = DotWindowHost.debugRevealCount
+        type(rig, target, edited)
+
+        let refreshed = await waitUntil("the open History window did not show the edited words") {
+            rig.delegate.historyShownForTesting == [self.edited]
+        }
+        XCTAssertTrue(refreshed, "the open History window kept the dictated words")
+        XCTAssertEqual(
+            DotWindowHost.debugRevealCount,
+            reveals,
+            "the refresh brought the History window forward"
+        )
+        XCTAssertTrue(rig.hud.isEditingOriginalTranscript, "the refresh ended the edit on the card")
+        XCTAssertEqual(rig.hud.inlineEditTarget, target)
     }
 }

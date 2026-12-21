@@ -39,6 +39,8 @@ final class DotWindowHost: NSWindowController, NSWindowDelegate {
     #if DEBUG
     static var debugRetainOverride: Bool?
     static var debugSetContentSizeCount = 0
+    /// How many times the window has been brought to the front for a person.
+    static var debugRevealCount = 0
 
     static func debugResetSetContentSizeCount() { debugSetContentSizeCount = 0 }
     #endif
@@ -74,6 +76,13 @@ final class DotWindowHost: NSWindowController, NSWindowDelegate {
 
     /// Shows the window, replacing its content if it is already open.
     func present<Content: View>(@ViewBuilder content: () -> Content) {
+        replaceContent(content: content)
+        reveal()
+    }
+
+    /// Replaces the content, creating the window if it does not exist yet, and
+    /// leaves it where it is: an open window redraws without taking the key.
+    func replaceContent<Content: View>(@ViewBuilder content: () -> Content) {
         if window == nil {
             makeWindow()
         }
@@ -84,11 +93,13 @@ final class DotWindowHost: NSWindowController, NSWindowDelegate {
         #if DEBUG
         Self.debugSetContentSizeCount += 1
         #endif
-        reveal()
     }
 
     /// Shows an already built window without rebuilding its SwiftUI tree.
     func reveal() {
+        #if DEBUG
+        Self.debugRevealCount += 1
+        #endif
         isDismissing = false
         closeNotified = false
         guard let window else { return }
