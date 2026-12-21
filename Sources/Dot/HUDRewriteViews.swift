@@ -673,6 +673,7 @@ private struct FrameRewriteChipRow: View {
             },
             onPrevious: { actions.previousVersion?() },
             onNext: { actions.nextVersion?() },
+            revealStarted: { actions.revealStarted?() },
             onRerun: card.selectedVersion.styleID != nil && !card.isStreaming
                 ? { actions.rerunRewrite?() }
                 : nil
@@ -1031,6 +1032,12 @@ struct RewriteChipRow: View {
     let onSelect: (RewriteStyle) -> Void
     let onPrevious: () -> Void
     let onNext: () -> Void
+    /// Tells the card that an arrow asked for the style the row is about to reveal.
+    ///
+    /// The row calls it once the arrow's selection has arrived and before it scrolls the rail
+    /// to the style, so a reveal that lands while the card is still arriving is followed from
+    /// its first write.
+    let revealStarted: () -> Void
     let onRerun: (() -> Void)?
     /// Whether the row dissolves its trailing edge when the styles outgrow it.
     ///
@@ -1060,6 +1067,7 @@ struct RewriteChipRow: View {
         onSelect: @escaping (RewriteStyle) -> Void,
         onPrevious: @escaping () -> Void = {},
         onNext: @escaping () -> Void = {},
+        revealStarted: @escaping () -> Void = {},
         onRerun: (() -> Void)? = nil
     ) {
         self.choices = choices
@@ -1076,6 +1084,7 @@ struct RewriteChipRow: View {
         self.onSelect = onSelect
         self.onPrevious = onPrevious
         self.onNext = onNext
+        self.revealStarted = revealStarted
         self.onRerun = onRerun
     }
 
@@ -1301,6 +1310,10 @@ struct RewriteChipRow: View {
                     guard reveal.consume(selectedVersionID: newValue),
                           let styleID = selectedVersion?.styleID
                     else { return }
+                    // The card follows the rail from the reveal's first write: while the card is
+                    // still arriving, the early steps are shorter than the residue window and
+                    // would otherwise be read as the appearance's rounding and put back.
+                    revealStarted()
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
                         proxy.scrollTo(styleID, anchor: .center)
                     }

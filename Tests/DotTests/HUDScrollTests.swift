@@ -969,15 +969,11 @@ final class HUDScrollTests: XCTestCase {
             "the card's opening correction was never decided, so the rail's resting position is unknown"
         )
         let final = clip.bounds.origin.x
-        let target = hud.debugRailIntendedOrigin.x
-        print(
-            "rr2 styled version: reveal=\(reveal) landing=\(landing) target=\(target) final=\(final)"
-        )
         assertTheRailCameToRestOn(final, landing: landing, hud: hud)
         XCTAssertGreaterThan(
-            target,
+            final,
             50,
-            "the card did not record the style the row revealed, so the rail has no target"
+            "the rail did not rest on the style the row revealed: final \(final), landing \(landing)"
         )
     }
 
@@ -1142,13 +1138,17 @@ final class HUDScrollTests: XCTestCase {
         XCTAssertEqual(moves, 1, "the early next-version arrow did not run")
 
         XCTAssertTrue(
-            waitUntil(timeout: 4) { hud.debugRailIntendedOrigin.x > 50 },
-            "the card never recorded the style the early arrow revealed"
+            waitUntil(timeout: 4) {
+                (HUD.chipRowScrollView(in: hud.debugRootView)?.contentView.bounds.origin.x ?? 0) > 50
+            },
+            "the rail never reached the style the early arrow revealed: clip origin "
+                + "\(HUD.chipRowScrollView(in: hud.debugRootView)?.contentView.bounds.origin.x ?? 0), "
+                + "recorded \(hud.debugRailIntendedOrigin.x), "
+                + "restored \(hud.debugRailPositionRestored)"
         )
         // The row is laid out again when the version arrives, so the rail and its
         // clip are read again after the click.
         let railAfter = try XCTUnwrap(waitForRail(hud), "the card's style rail was lost after the click")
-        let clipAfter = railAfter.contentView
         let landing = sampleTheLanding(hud, railAfter)
         XCTAssertTrue(
             waitForRailToRest(hud, railAfter),
@@ -1158,9 +1158,267 @@ final class HUDScrollTests: XCTestCase {
             waitForTheOpeningCorrection(hud),
             "the card's opening correction was never decided, so the rail's resting position is unknown"
         )
-        let final = clipAfter.bounds.origin.x
-        print("rr2 early arrow: landing=\(landing) final=\(final)")
+        let final = (HUD.chipRowScrollView(in: hud.debugRootView) ?? railAfter)
+            .contentView.bounds.origin.x
+        XCTAssertGreaterThan(
+            final,
+            50,
+            "the rail did not come to rest on the style the early arrow revealed: "
+                + "final \(final), landing \(landing)"
+        )
         assertTheRailCameToRestOn(final, landing: landing, hud: hud)
+    }
+
+    /// An arrow's reveal that meets the card's arrival in small steps is followed from its first.
+    ///
+    /// The reveal a version arrow runs can land while the card is still appearing, in per-frame
+    /// writes shorter than the residue window. Those writes read as the appearance's own rounding:
+    /// the keep put each one back on the recorded origin before the record followed it, and the
+    /// rail stayed where it opened (measured: the rail and the record both at 0.0 in three of
+    /// eight runs of ``testAnEarlyArrowClickSurvivesTheOpeningCorrection()``). The card now starts
+    /// following the rail when the arrow asks for the reveal, before the reveal's first write
+    /// lands, and the keep stands back while the follow is armed. The reveal here is the card's
+    /// own: the arrow is clicked while the card is mid-entrance, and the reveal's frames are one
+    /// point per frame for ten frames, each followed by a keep frame that lands before the
+    /// card's main-queue read of the write, ending on the style it reveals.
+    func testARailRevealDuringTheArrivalIsFollowedFromItsFirstStep() throws {
+        try WindowCapture.requireFullMotion()
+        var moves = 0
+        var card = overflowingCard()
+        card.append(id: 1, style: card.choices[0], text: "A shorter version of the words.")
+        card.select(versionID: 0)
+        let hud = HUD(offscreen: true)
+        hud.dwell = 60
+        // The row's own scroll is not what this test measures: with motion reduced it scrolls at
+        // once, and onto the first style, which the rail already shows at its opening position,
+        // so the clip writes are the reveal's frames written below.
+        hud.debugSetReduceMotion(true)
+        var actions = HUDActions()
+        actions.nextVersion = {
+            moves += 1
+            var next = card
+            next.select(versionID: 1)
+            hud.setRewrite(next)
+        }
+        hud.actions = actions
+        hud.debugHoldAppearance(true)
+        hud.showTranscript(text: card.original, delivery: .copied, elapsed: "0:04")
+        hud.setRewrite(card)
+        hud.debugPointer(inside: true)
+        defer {
+            hud.debugHoldAppearance(false)
+            hud.hide()
+            spin(for: 0.4)
+        }
+
+        let rail = try XCTUnwrap(waitForRail(hud), "the card's style rail was not found")
+        let clip = rail.contentView
+        // A frame has to render before the test stops the loop: the card's visibility watchdog
+        // holds no claim on a card the loop has drawn, and would snap a held arrival to its rest
+        // frame if none had.
+        XCTAssertTrue(
+            waitUntil(timeout: 2) { hud.debugTickCount > 0 },
+            "the render loop never delivered a frame before the test stopped it"
+        )
+        hud.debugStopRenderLoop()
+        // The card is half way out of the notch: far enough to take the arrow's click, and still
+        // short of rest.
+        var advanced = 0
+        while advanced < 140, hud.debugPresence < 0.65 || hud.debugContent < 0.65 {
+            hud.debugAdvanceAppearance(by: 0.001)
+            advanced += 1
+        }
+        XCTAssertGreaterThanOrEqual(
+            hud.debugPresence,
+            0.65,
+            "the card did not come out far enough to take the arrow's click"
+        )
+        XCTAssertGreaterThanOrEqual(
+            hud.debugContent,
+            0.65,
+            "the card's content did not arrive far enough to take the arrow's click"
+        )
+        XCTAssertFalse(
+            hud.debugAppearanceAtRest,
+            "the card arrived before the reveal, so the reveal did not meet the appearance"
+        )
+        // Draw the appearance the test stepped by hand, so the arrow is where the transforms put
+        // it. The clock is held and the render loop is stopped, so these turns move nothing.
+        for _ in 0 ..< 3 {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+            hud.debugRootView.layoutSubtreeIfNeeded()
+        }
+        try clickTheNextVersionArrow(hud, card)
+        XCTAssertEqual(moves, 1, "the next-version arrow did not run")
+        // The selection reaches the row on the turns that follow the click; the row asks for the
+        // reveal there, and the card starts following the rail before the reveal's first write.
+        let readiness = Date().addingTimeInterval(0.2)
+        while Date() < readiness, !hud.debugRailFollowsWrites {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
+            hud.debugRootView.layoutSubtreeIfNeeded()
+        }
+
+        var now = CACurrentMediaTime()
+        var frames: [CGFloat] = []
+        for _ in 0 ..< 10 {
+            writeTheRailsClip(clip, rail, to: clip.bounds.origin.x + 1)
+            // The keep frame lands before the card reads the write: the record runs on the main
+            // queue after the frame that wrote the clip.
+            now += 1.0 / 60.0
+            hud.debugTick(now: now)
+            drainTheMainQueue()
+            frames.append(clip.bounds.origin.x)
+        }
+        XCTAssertGreaterThan(
+            clip.bounds.origin.x,
+            5,
+            "the card wrote the reveal's steps back on its recorded origin: the rail read "
+                + "\(clip.bounds.origin.x) after ten 1 pt steps, the frames \(frames)"
+        )
+        XCTAssertEqual(
+            hud.debugRailIntendedOrigin.x,
+            clip.bounds.origin.x,
+            accuracy: 0.05,
+            "the card's record did not follow the reveal's steps: the rail read "
+                + "\(clip.bounds.origin.x), the record \(hud.debugRailIntendedOrigin.x)"
+        )
+
+        // While the reveal is followed the keep stands back. The record reads the clip when the
+        // bounds-change notification reaches the main queue, which can be after the keep frame
+        // that follows the frame which wrote it: a record one point behind the rail must not pull
+        // the rail back then. The record is placed behind by hand, as that delayed read leaves it.
+        let railBefore = clip.bounds.origin.x
+        hud.debugSetRailIntendedOrigin(CGPoint(x: railBefore - 1, y: 0))
+        now += 1.0 / 60.0
+        hud.debugTick(now: now)
+        drainTheMainQueue()
+        XCTAssertEqual(
+            clip.bounds.origin.x,
+            railBefore,
+            accuracy: 0.05,
+            "the keep pulled the rail back to a record behind it while the reveal was followed: "
+                + "the rail read \(clip.bounds.origin.x) from \(railBefore)"
+        )
+
+        // The reveal's last frame lands on the style it reveals.
+        let target: CGFloat = 120
+        writeTheRailsClip(clip, rail, to: target)
+        drainTheMainQueue()
+        now += 1.0 / 60.0
+        hud.debugTick(now: now)
+        drainTheMainQueue()
+        // Let the card finish its arrival by hand, so the opening correction decides on the
+        // position the reveal kept.
+        hud.debugHoldAppearance(false)
+        for _ in 0 ..< 120 {
+            now += 1.0 / 60.0
+            hud.debugTick(now: now)
+            if hud.debugAppearanceAtRest, hud.debugRailPositionRestored { break }
+        }
+        XCTAssertTrue(hud.debugAppearanceAtRest, "the card never came to rest after the reveal")
+        XCTAssertTrue(
+            hud.debugRailPositionRestored,
+            "the card's opening correction was never decided after the reveal"
+        )
+        XCTAssertEqual(
+            clip.bounds.origin.x,
+            target,
+            accuracy: 0.5,
+            "the rail did not rest on the position the reveal ended on: it read \(clip.bounds.origin.x)"
+        )
+        XCTAssertEqual(
+            hud.debugRailIntendedOrigin.x,
+            clip.bounds.origin.x,
+            accuracy: 0.05,
+            "the card's record did not keep the position the reveal ended on: the rail read "
+                + "\(clip.bounds.origin.x), the record \(hud.debugRailIntendedOrigin.x)"
+        )
+    }
+
+    /// The appearance's residue is still written back when no arrow asked for the rail.
+    ///
+    /// Following a reveal from its first step must not turn off the keep that wipes the rounding
+    /// the card's arrival leaves in the clip: with no reveal behind them, writes inside the
+    /// residue window are the appearance's and go back on the recorded origin.
+    func testARailWriteWithoutARevealIsStillWrittenBackAsResidue() throws {
+        try WindowCapture.requireFullMotion()
+        let card = overflowingCard()
+        let hud = HUD(offscreen: true)
+        hud.dwell = 60
+        hud.debugSetReduceMotion(true)
+        hud.debugHoldAppearance(true)
+        hud.showTranscript(text: card.original, delivery: .copied, elapsed: "0:04")
+        hud.setRewrite(card)
+        hud.debugPointer(inside: true)
+        defer {
+            hud.debugHoldAppearance(false)
+            hud.hide()
+            spin(for: 0.4)
+        }
+
+        let rail = try XCTUnwrap(waitForRail(hud), "the card's style rail was not found")
+        let clip = rail.contentView
+        // A frame has to render before the test stops the loop: the card's visibility watchdog
+        // holds no claim on a card the loop has drawn, and would snap a held arrival to its rest
+        // frame if none had.
+        XCTAssertTrue(
+            waitUntil(timeout: 2) { hud.debugTickCount > 0 },
+            "the render loop never delivered a frame before the test stopped it"
+        )
+        hud.debugStopRenderLoop()
+        var advanced = 0
+        while advanced < 140, hud.debugPresence < 0.65 || hud.debugContent < 0.65 {
+            hud.debugAdvanceAppearance(by: 0.001)
+            advanced += 1
+        }
+        XCTAssertFalse(
+            hud.debugAppearanceAtRest,
+            "the card arrived before the residue was written, so the writes did not meet the appearance"
+        )
+        var now = CACurrentMediaTime()
+        for write in [CGFloat(1.5), 1.0, 2.0] {
+            writeTheRailsClip(clip, rail, to: write)
+            drainTheMainQueue()
+            now += 1.0 / 60.0
+            hud.debugTick(now: now)
+            drainTheMainQueue()
+            XCTAssertEqual(
+                clip.bounds.origin.x,
+                0,
+                accuracy: 1e-6,
+                "the card kept a \(write) pt write with no reveal behind it: the rail read "
+                    + "\(clip.bounds.origin.x)"
+            )
+        }
+        XCTAssertEqual(
+            hud.debugRailIntendedOrigin.x,
+            0,
+            accuracy: 1e-6,
+            "the card recorded the appearance's residue as a position the person chose: the record read "
+                + "\(hud.debugRailIntendedOrigin.x)"
+        )
+        XCTAssertFalse(
+            hud.debugRailFollowsWrites,
+            "the card followed the rail with no reveal behind the writes"
+        )
+        hud.debugHoldAppearance(false)
+        for _ in 0 ..< 120 {
+            now += 1.0 / 60.0
+            hud.debugTick(now: now)
+            if hud.debugAppearanceAtRest, hud.debugRailPositionRestored { break }
+        }
+        XCTAssertEqual(
+            clip.bounds.origin.x,
+            0,
+            accuracy: 0.5,
+            "the rail did not rest on its first style: it read \(clip.bounds.origin.x)"
+        )
+        XCTAssertEqual(
+            hud.debugRailIntendedOrigin.x,
+            0,
+            accuracy: 1e-6,
+            "the card's record left the first style: it read \(hud.debugRailIntendedOrigin.x)"
+        )
     }
 
     /// A version arrow's reveal survives the opening correction.
@@ -1252,7 +1510,6 @@ final class HUDScrollTests: XCTestCase {
         let railAfter = try XCTUnwrap(waitForRail(hud), "the card's style rail was lost after the click")
         let clipAfter = railAfter.contentView
         let final = clipAfter.bounds.origin.x
-        print("rr2 arrow click: landing=\(landing) final=\(final)")
         assertTheRailCameToRestOn(final, landing: landing, hud: hud)
     }
 
@@ -1785,10 +2042,13 @@ final class HUDScrollTests: XCTestCase {
     ///   - rail: its rail.
     /// - Returns: the clip origin on the last frame the correction could read.
     private func sampleTheLanding(_ hud: HUD, _ rail: NSScrollView) -> CGFloat {
-        var landing = rail.contentView.bounds.origin.x
+        func currentOrigin() -> CGFloat {
+            (HUD.chipRowScrollView(in: hud.debugRootView) ?? rail).contentView.bounds.origin.x
+        }
+        var landing = currentOrigin()
         let deadline = Date().addingTimeInterval(4)
         while Date() < deadline, !hud.debugRailPositionRestored {
-            landing = rail.contentView.bounds.origin.x
+            landing = currentOrigin()
             RunLoop.main.run(
                 mode: .default,
                 before: min(deadline, Date().addingTimeInterval(0.01))
@@ -1853,6 +2113,78 @@ final class HUDScrollTests: XCTestCase {
             "the style the arrow reveals sits \(centre - viewportWidth / 2) points along the rail, "
                 + "so revealing it cannot move the rail the 50 points this test asserts"
         )
+    }
+
+    /// Writes the rail's clip the way the row's scroll writes it.
+    private func writeTheRailsClip(_ clip: NSClipView, _ rail: NSScrollView, to origin: CGFloat) {
+        clip.scroll(to: NSPoint(x: origin, y: 0))
+        rail.reflectScrolledClipView(clip)
+    }
+
+    /// Lets the main queue deliver the card's view of a rail write.
+    ///
+    /// The card reads the rail's clip when the clip's bounds-change notification arrives, and
+    /// the card watches for it on the main queue: a test that writes the clip by hand runs the
+    /// queue so the record can see the write that frame made.
+    private func drainTheMainQueue() {
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.002))
+    }
+
+    /// Clicks the card's next-version arrow where the appearance draws it.
+    ///
+    /// The appearance scales and offsets the card, so the arrow is not where its settled
+    /// geometry puts it; the point is aimed through the transforms the card is drawn with now,
+    /// the way the early-arrow test in this file aims its click. The arrow is clicked
+    /// rather than its action called, because the row records a reveal request only when the
+    /// arrow itself runs.
+    ///
+    /// - Parameters:
+    ///   - hud: the island the card is drawn in.
+    ///   - card: the versions the card shows before the click.
+    private func clickTheNextVersionArrow(_ hud: HUD, _ card: RewriteCard) throws {
+        let cardFrame = HUDPlacement.cardFrame(
+            panelFrame: hud.debugPanel.frame,
+            cardSize: HUD.transcriptSize(text: card.original, rewrite: card),
+            topInset: HUD.shadowPadding
+        )
+        let settled = hud.debugPanel.convertPoint(fromScreen: CGPoint(
+            x: cardFrame.maxX - HUDTheme.padding - HUDRewriteLayout.versionArrowWidth / 2,
+            y: cardFrame.minY + HUDState.verticalPadding + HUDRewriteLayout.chipHeight / 2
+        ))
+        let center = hud.debugPanel.convertPoint(fromScreen: CGPoint(
+            x: cardFrame.midX,
+            y: cardFrame.midY
+        ))
+        let presence = CGFloat(hud.debugPresence)
+        let content = CGFloat(hud.debugContent)
+        // The card's appearance is the two scale and offset pairs HUDView draws: the content's
+        // 0.99 to 1 scale and 6 pt offset, then the card's 0.94 to 1 scale and 10 pt offset,
+        // both about the card's centre.
+        let innerScale = 0.99 + 0.01 * content
+        let outerScale = 0.94 + 0.06 * presence
+        let point = CGPoint(
+            x: center.x + (settled.x - center.x) * innerScale * outerScale,
+            y: center.y
+                + ((settled.y - center.y) * innerScale - (1 - content) * 6) * outerScale
+                + (1 - presence) * 10
+        )
+        // The card takes the mouse while the pointer is over it; the pointer here is the test's
+        // own, so the window is told the same.
+        hud.debugPanel.ignoresMouseEvents = false
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: type,
+                location: point,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: hud.debugPanel.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: type == .leftMouseDown ? 1 : 0
+            ))
+            hud.debugPanel.sendEvent(event)
+        }
     }
 
     private func firstScrollView(in view: NSView) -> NSScrollView? {
