@@ -129,6 +129,8 @@ final class HUD {
     var onHide: (() -> Void)?
     /// Called when a version edit ends, so the runner can write its batch.
     var onVersionEditEnded: (() -> Void)?
+    /// Called when an original inline edit ends, so its batch can be written.
+    var onTranscriptEditEnded: (() -> Void)?
     /// Called when active HUD rendering starts or stops.
     var onRenderActivityChange: ((Bool) -> Void)?
 
@@ -1148,6 +1150,7 @@ final class HUD {
     func endInlineEditing(target: InlineEditTarget?) {
         if let target, model.inlineEditTarget != target { return }
         let editedVersion = model.isEditingVersion
+        let editedTranscript = model.isEditingTranscript
         guard model.isEditingTranscript || editedVersion || panel.allowsKey else { return }
         model.inlineEditTarget = nil
         model.isEditingTranscript = false
@@ -1158,6 +1161,7 @@ final class HUD {
             panel.resignKey()
         }
         if editedVersion { onVersionEditEnded?() }
+        if editedTranscript { onTranscriptEditEnded?() }
     }
 
     /// Updates the transcript text displayed inside the HUD island while editing.

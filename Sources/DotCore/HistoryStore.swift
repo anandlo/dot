@@ -259,6 +259,31 @@ public enum HistoryStore {
         return next
     }
 
+    /// The history with one entry's words replaced by an inline edit, or `nil`.
+    ///
+    /// The entry is found by the words the history holds for that take now, so
+    /// an edit replaces the entry it came from rather than adding another one.
+    /// Its date and its place in the list are kept, and the versions built on
+    /// the old words are cleared. An emptied field leaves the entry as it was,
+    /// and a text the entry already holds returns `nil` so nothing is written for
+    /// a keystroke that changed nothing. Another entry with the same words is
+    /// left alone: nothing is merged or deleted.
+    public static func updating(
+        _ text: String,
+        from previous: String,
+        in entries: [Entry]
+    ) -> [Entry]? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let held = previous.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let index = entries.firstIndex(where: { $0.text == held }) else { return nil }
+        guard entries[index].text != trimmed else { return nil }
+        var next = entries
+        next[index].text = trimmed
+        next[index].rewrite = nil
+        return next
+    }
+
     /// The history with one more transcript at the front.
     public static func adding(
         _ text: String,

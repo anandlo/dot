@@ -184,6 +184,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var providerBuiltWithoutKey = true
     private var providerBuildGeneration: UInt64 = 0
     private var lastTranscript: String?
+    /// The words the history holds for the take on the card, when one is
+    /// tracked. An inline edit replaces that entry's words in place.
+    private var historyEntryText: String?
+    /// Whether an inline original edit changed the history since the last write.
+    private var historyEditPending = false
+    /// The timer that writes a quiet batch of original edits.
+    private var historyEditFlushTask: Task<Void, Never>?
+    /// How long an original edit waits for another keystroke before it is
+    /// saved, the same quiet second a version edit waits.
+    private static let historyEditFlushDelay: TimeInterval = 1.0
     /// The file the history is read from and written to. Tests give a
     /// delegate a file of its own so they never touch the person's history.
     private let historyURL: URL
@@ -984,6 +994,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hud.onVersionEditEnded = { [weak self] in
             self?.rewrite.endVersionEdit()
         }
+        // An original edit is written at once when its editing ends, whichever
+        // path ended it: Return, Escape, focus loss, the card hiding, a mode
+        // change or a quit.
+        hud.onTranscriptEditEnded = { [weak self] in
+            self?.flushHistoryEdit()
+        }
         // The layer belongs to the card. A card that is replaced or hidden
         // stops the stream and forgets the versions, so a late answer can never
         // attach to words nobody can see.
@@ -1019,6 +1035,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         history = updated
+        // The whole history is written here, so a quiet batch still waiting on
+        // its timer is already on its way.
+        historyEditFlushTask?.cancel()
+        historyEditFlushTask = nil
+        historyEditPending = false
         HistoryStore.saveEntriesAsync(history, to: historyURL, limit: config.historyLimit)
         Log.shared.info("history.rewrite.saved", [
             "versions": .int(snapshot.versions.count),
@@ -2998,6 +3019,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             to: history,
             limit: config.historyLimit
         )
+        let deliveredWords = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        historyEntryText = deliveredWords.isEmpty ? nil : deliveredWords
+        historyEditFlushTask?.cancel()
+        historyEditFlushTask = nil
+        historyEditPending = false
         HistoryStore.saveEntriesAsync(history, to: historyURL, limit: config.historyLimit)
         // The date of this delivery, which is not always the date the history
         // holds for these words: a sentence dictated again keeps the first date
@@ -3223,20 +3249,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Applies an inline edit made directly on the HUD island.
     ///
     /// The edit is the person's own act, so the versions built on the old words
-    /// are cleared rather than left to be fed stale text. The history keeps the
-    /// transcript that was dictated: editing the card must not rewrite what the
-    /// history says was recorded.
+    /// are cleared rather than left to be fed stale text, and the history entry
+    /// the take owns takes the new words at once: a rewrite or a version edit
+    /// that follows is kept against the edited text. The entry is written to
+    /// disk after a quiet second, or at once when editing ends. An emptied field
+    /// leaves the entry at its last non-empty words.
     private func applyInlineTranscriptEdit(_ newText: String) {
         let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
         lastTranscript = trimmed.isEmpty ? nil : newText
         hud.updateTranscriptText(newText)
         rewrite.rebaseOriginal(newText)
+        let updated = updateHistoryText(for: trimmed)
         guard !trimmed.isEmpty else { return }
         Paste.copy(newText)
         Log.shared.info("transcript.edited", [
             "characters": .int(newText.count),
-            "history_kept": .bool(!history.isEmpty),
+            "history_updated": .bool(updated),
         ])
+    }
+
+    /// Puts an inline edit's words into the history entry this take holds.
+    ///
+    /// - Returns: whether the entry's words changed.
+    private func updateHistoryText(for trimmed: String) -> Bool {
+        guard !trimmed.isEmpty, let held = historyEntryText else { return false }
+        if let next = HistoryStore.updating(trimmed, from: held, in: history) {
+            history = next
+            historyEntryText = trimmed
+            historyEditPending = true
+            scheduleHistoryEditFlush()
+            return true
+        }
+        if !history.contains(where: { $0.text == held }) {
+            historyEntryText = nil
+        }
+        return false
+    }
+
+    /// Schedules the write of an original edit once the typing has stopped.
+    private func scheduleHistoryEditFlush() {
+        historyEditFlushTask?.cancel()
+        historyEditFlushTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.historyEditFlushDelay))
+            guard let self, !Task.isCancelled else { return }
+            self.historyEditFlushTask = nil
+            self.writeHistoryEditIfPending()
+        }
+    }
+
+    /// Writes the batch of original edits now, when any is waiting.
+    private func flushHistoryEdit() {
+        historyEditFlushTask?.cancel()
+        historyEditFlushTask = nil
+        writeHistoryEditIfPending()
+    }
+
+    private func writeHistoryEditIfPending() {
+        guard historyEditPending else { return }
+        historyEditPending = false
+        HistoryStore.saveEntriesAsync(history, to: historyURL, limit: config.historyLimit)
     }
 
     private func pasteLastTranscript() {
@@ -3366,6 +3437,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// offers the same styles a fresh take would. Offering a chip is not asking
     /// the service: nothing is generated until one is clicked.
     func showRememberedTranscript(_ text: String, delivery: HUDDelivery) {
+        // The card shows the words history holds for this take, so an original
+        // edit made on it replaces that entry's words.
+        let remembered = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        historyEntryText = remembered.isEmpty ? nil : remembered
         // The history keeps the words, not how long they took to say.
         hud.showTranscript(text: text, delivery: delivery, elapsed: nil)
         // Words taken from the history were delivered on the day the entry
@@ -3422,6 +3497,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         history = []
+        historyEntryText = nil
+        historyEditFlushTask?.cancel()
+        historyEditFlushTask = nil
+        historyEditPending = false
         HistoryStore.saveEntriesAsync(history, to: historyURL)
         lastTranscript = nil
         refreshMenu()
@@ -4588,6 +4667,9 @@ extension AppDelegate {
 
     /// The transcript the last delivery stored after corrections.
     var lastTranscriptForTesting: String? { lastTranscript }
+
+    /// The words the history holds in memory, newest first.
+    var historyTextsForTesting: [String] { history.map(\.text) }
 
     /// The raw words the service left in the live ledger.
     var ledgerTextForTesting: String? { ledger?.displayText }

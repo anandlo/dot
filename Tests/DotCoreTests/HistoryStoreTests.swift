@@ -357,6 +357,58 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(saved?.versions.first?.styleID, "concise")
     }
 
+    // MARK: - An inline edit of one entry
+
+    func testUpdatingReplacesTheOneEntryAndKeepsItsDateAndPlace() {
+        let saved = RewriteSnapshot(versions: [version(1, "short")], selectedVersionID: 1)
+        let date = Date(timeIntervalSinceReferenceDate: 42)
+        let entries = [
+            HistoryStore.Entry(text: "newest"),
+            HistoryStore.Entry(text: "words", addedAt: date, rewrite: saved),
+            HistoryStore.Entry(text: "oldest"),
+        ]
+        let updated = HistoryStore.updating("edited words", from: "words", in: entries)
+        XCTAssertEqual(updated?.map(\.text), ["newest", "edited words", "oldest"])
+        XCTAssertEqual(updated?[1].addedAt, date)
+        XCTAssertNil(updated?[1].rewrite, "the versions built on the old words were kept")
+        XCTAssertEqual(entries[1].text, "words", "the input was mutated")
+    }
+
+    func testUpdatingAnEmptyOrUnchangedTextWritesNothing() {
+        let entries = [HistoryStore.Entry(text: "words")]
+        XCTAssertNil(HistoryStore.updating("", from: "words", in: entries))
+        XCTAssertNil(HistoryStore.updating("  \n", from: "words", in: entries))
+        XCTAssertNil(HistoryStore.updating(" words ", from: "words", in: entries), "an unchanged text scheduled a write")
+        XCTAssertNil(HistoryStore.updating("edited", from: "gone", in: entries), "a removed entry came back")
+        XCTAssertNil(HistoryStore.updating("edited", from: "words", in: []))
+    }
+
+    func testUpdatingToAnotherEntrysTextDeletesNothing() {
+        let first = Date(timeIntervalSinceReferenceDate: 2)
+        let second = Date(timeIntervalSinceReferenceDate: 1)
+        let entries = [
+            HistoryStore.Entry(text: "same", addedAt: first),
+            HistoryStore.Entry(text: "words", addedAt: second),
+        ]
+        let updated = HistoryStore.updating("same", from: "words", in: entries)
+        XCTAssertEqual(updated?.map(\.text), ["same", "same"])
+        XCTAssertEqual(updated?.map(\.addedAt), [first, second])
+    }
+
+    /// A file an older build wrote still loads and is written back in the same
+    /// shape, with the edited entry in it.
+    func testAnOldStyleFileLoadsAndKeepsItsFormatAfterAnEdit() throws {
+        try #"["words", "older"]"#.write(to: url, atomically: true, encoding: .utf8)
+        let entries = HistoryStore.loadEntries(from: url)
+        let updated = try XCTUnwrap(HistoryStore.updating("edited", from: "words", in: entries))
+        HistoryStore.saveEntries(updated, to: url)
+        let loaded = HistoryStore.loadEntries(from: url)
+        XCTAssertEqual(loaded.map(\.text), ["edited", "older"])
+        XCTAssertEqual(loaded.map(\.addedAt), [nil, nil])
+        let data = try Data(contentsOf: url)
+        XCTAssertEqual(HistoryStore.decodeEntries(data).map(\.text), ["edited", "older"])
+    }
+
     func testSaveEntriesAsyncFlushAndDrainPersistEntries() async {
         let first = [HistoryStore.Entry(text: "async first")]
         HistoryStore.saveEntriesAsync(first, to: url)
