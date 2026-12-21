@@ -768,15 +768,43 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
              easeOut: easeOut, easeInOut: easeInOut, smoothstep: smoothstep, lerp: lerp };
   })();
 
-  /* Dot/HUDWaveform.swift MatrixLattice and matrixDots. A ring entry is
-     {sample, bands: [5]}, oldest first, as AudioSpectrumFrame. */
+  /* Dot/HUDWaveform.swift MatrixLattice and matrixDots, with
+     MatrixLattice.displayExponent(forVoice:), voiceLevel(offset:history:writtenSamples:)
+     and voiceLevel(sampleTick:history:writtenSamples:). A ring entry is
+     {sample, bands: [5], voice}, oldest first: the spectrum's five bands and the
+     meter's ordered history at the same sample, as AudioSpectrumFrame and the
+     meter's history ring are. */
   var MatrixLattice = (function () {
     var rows = 5, maximumPitch = 5, restRadiusShare = 0.26, radiusGain = 0.02;
     var maximumRadiusShare = restRadiusShare + radiusGain, ticksPerPitch = 2;
     var litOnset = 0.00, litRamp = 0.35, displayExponent = 1.60, specularOnset = 0.35;
+    var voiceExponentDrop = 0.40, voiceOnset = 0.25;
     var edgeReachShare = 0.5, edgeFadeShare = 1, sampleRate = 60;
     function pitch(height) { return Math.min(maximumPitch, height / rows); }
     function radius(p, energy) { return p * (restRadiusShare + radiusGain * Math.min(1, Math.max(0, energy))); }
+    /* MatrixLattice.displayExponent(forVoice:): the exponent a dot's band energy
+       is raised to, from the meter's level at the dot's own sample. Quiet draws
+       at 1.60; past voiceOnset the drop eases in to 1.20. */
+    function displayExponentForVoice(voice) {
+      var level = Math.min(1, Math.max(0, voice));
+      var t = Math.min(Math.max(level / voiceOnset, 0), 1);
+      var ease = t * t * (3 - 2 * t);
+      return displayExponent - voiceExponentDrop * ease;
+    }
+    /* MatrixLattice.voiceLevel(offset:history:writtenSamples:): the level
+       `offset` ticks back from the newest sample. An offset the meter had not
+       written, or one the history does not reach, reads zero. */
+    function voiceLevel(offset, history, writtenSamples) {
+      if (!history.length || writtenSamples === null || writtenSamples === undefined) return 0;
+      if (!(offset >= 0 && offset < Math.min(writtenSamples, history.length))) return 0;
+      return Math.min(1, Math.max(0, history[history.length - 1 - offset]));
+    }
+    /* MatrixLattice.voiceLevel(sampleTick:history:writtenSamples:): the same
+       for a moving dot, whose tick is the meter's own sample number. */
+    function voiceLevelAt(sampleTick, history, writtenSamples) {
+      if (writtenSamples === null || writtenSamples === undefined) return 0;
+      return voiceLevel((writtenSamples - 1) - sampleTick, history, writtenSamples);
+    }
     function reveal(display) { return MeterRamp.smoothstep(litOnset, litOnset + litRamp, display); }
     function top(height) { return (height - pitch(height) * rows) / 2; }
     function centreY(row, height) { return top(height) + pitch(height) * (row + 0.5); }
@@ -823,6 +851,8 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
     }
     return { rows: rows, ticksPerPitch: ticksPerPitch, maximumRadiusShare: maximumRadiusShare,
              displayExponent: displayExponent, specularOnset: specularOnset,
+             voiceOnset: voiceOnset, voiceExponentDrop: voiceExponentDrop,
+             displayExponentForVoice: displayExponentForVoice, voiceLevel: voiceLevel, voiceLevelAt: voiceLevelAt,
              pitch: pitch, radius: radius, reveal: reveal, top: top, centreY: centreY, centre: centre,
              columnCount: columnCount, columnLimit: columnLimit, offset: offset, isWhole: isWhole,
              newestPairTick: newestPairTick, centreX: centreX, age: age, edgeFade: edgeFade };
@@ -834,24 +864,37 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
     var now = ring[index].bands[row], before = ring[Math.max(0, index - 1)].bands[row];
     return Math.max(now, (now + before) * 0.5);
   }
-  function matrixDot(sampleTick, column, row, centre, p, energy, edgeFade, age) {
+  /* HUDWaveform.swift matrixDots(...)'s dot(...): the band energy raised to
+     MatrixLattice.displayExponent(forVoice:) for the level of the meter at the
+     dot's own sample. The radius reads the energy itself. */
+  function matrixDot(sampleTick, column, row, centre, p, energy, voice, edgeFade, age) {
     energy = Math.min(1, Math.max(0, energy));
-    var display = Math.pow(energy, MatrixLattice.displayExponent);
+    var display = Math.pow(energy, MatrixLattice.displayExponentForVoice(voice));
     return { sampleTick: sampleTick, column: column, row: row, x: centre.x, y: centre.y,
              radius: MatrixLattice.radius(p, energy), energy: energy, display: display,
              reveal: MatrixLattice.reveal(display), edgeFade: edgeFade, age: age };
   }
-  /* HUDWaveform.matrixDots(in:history:spectrumHistory:phase:time:reduceMotion:), spectrum path. */
+  /* HUDWaveform.matrixDots(in:history:spectrumHistory:phase:time:reduceMotion:writtenSamples:),
+     spectrum path. The meter's ordered history is the ring's own samples: each
+     entry carries the meter's level at its sample, and the newest ring sample is
+     the one the meter wrote last, so writtenSamples is that sample plus one. */
   function matrixDots(size, ring, phase, reduceMotion) {
-    var p = MatrixLattice.pitch(size.height), dots = [], column, row;
+    var p = MatrixLattice.pitch(size.height), dots = [], column, row, slot;
     if (!(p > 0 && size.width > 0)) return dots;
+    var history = [];
+    for (slot = 0; slot < ring.length; slot++) history.push(ring[slot].voice);
+    var written = ring[ring.length - 1].sample + 1;
     if (reduceMotion) {
+      /* The still lattice reads the voice at the offset its column draws from,
+         column * ticksPerPitch (HUDWaveform.swift:2408-2414). */
       var count = MatrixLattice.columnCount(size);
       for (column = 0; column < count; column++) {
+        var offset = column * MatrixLattice.ticksPerPitch;
+        var stillVoice = MatrixLattice.voiceLevel(offset, history, written);
         for (row = 0; row < MatrixLattice.rows; row++) {
-          dots.push(matrixDot(-column * MatrixLattice.ticksPerPitch, column, row,
+          dots.push(matrixDot(-offset, column, row,
             MatrixLattice.centre(column, row, size.height, size.width), p,
-            matrixBand(column * MatrixLattice.ticksPerPitch, row, ring), 1, 0));
+            matrixBand(offset, row, ring), stillVoice, 1, 0));
         }
       }
       return dots;
@@ -865,15 +908,16 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
       var sample = newest - column * MatrixLattice.ticksPerPitch;
       var x = MatrixLattice.centreX(sample, clock, p, size.width);
       if (!(x - reach > 0)) continue;
-      var offset = MatrixLattice.offset(sample, ring);
-      if (offset === null) continue;
+      var index = MatrixLattice.offset(sample, ring);
+      if (index === null) continue;
       var fade = MatrixLattice.edgeFade(x, p, size.width);
+      var voice = MatrixLattice.voiceLevelAt(sample, history, written);
       for (row = 0; row < MatrixLattice.rows; row++) {
         var c = { x: x, y: MatrixLattice.centreY(row, size.height) };
-        var energy = Math.min(1, Math.max(0, matrixBand(offset, row, ring)));
+        var energy = Math.min(1, Math.max(0, matrixBand(index, row, ring)));
         var radius = MatrixLattice.radius(p, energy);
         if (!MatrixLattice.isWhole(c, radius, size)) continue;
-        dots.push(matrixDot(sample, column, row, c, p, energy, fade, MatrixLattice.age(sample, clock)));
+        dots.push(matrixDot(sample, column, row, c, p, energy, voice, fade, MatrixLattice.age(sample, clock)));
       }
     }
     return dots;
@@ -1126,6 +1170,7 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
      The live text's timing and the stop are paced for the page (below). */
   var VOICE = { rate: 60, duration: 12.418, ticks: 745,
     envelope: '0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,23,36,289,504,627,698,738,760,773,769,765,743,705,671,640,624,622,694,736,760,775,781,786,790,788,787,784,780,776,772,767,759,740,723,681,627,577,530,488,449,413,380,350,322,296,272,251,315,420,505,553,580,587,664,720,751,767,779,782,781,780,773,759,756,764,769,769,752,721,693,675,664,691,743,772,786,792,788,784,766,733,712,692,675,675,727,757,775,786,796,801,806,808,811,814,818,819,819,818,816,814,813,810,808,808,808,808,804,796,795,794,794,793,791,784,777,767,754,755,756,769,775,775,775,774,777,777,782,782,782,788,799,798,798,797,798,795,788,781,774,768,762,757,751,745,769,779,785,785,786,786,787,787,786,785,783,781,771,753,721,690,662,638,624,689,726,755,770,779,783,785,784,784,784,783,777,760,761,776,785,785,787,791,793,801,806,806,805,803,801,799,797,795,793,791,787,785,784,779,776,769,760,752,736,714,673,636,585,538,495,456,419,386,355,327,300,276,254,234,215,198,320,413,571,668,723,753,767,783,792,799,799,797,797,797,801,800,804,806,806,809,815,815,815,814,812,810,809,807,806,801,788,777,770,787,796,799,801,798,787,763,741,725,724,750,769,779,783,783,782,781,780,772,745,717,691,673,659,705,731,761,776,784,790,793,790,779,764,767,769,779,784,788,790,796,797,792,776,761,762,775,774,773,762,739,706,680,656,640,694,738,764,773,782,784,784,784,783,779,771,764,758,751,725,667,614,605,661,716,744,761,770,772,776,779,782,788,798,796,794,785,787,787,786,789,788,787,774,762,731,674,620,618,616,626,681,730,758,775,792,802,801,801,800,800,799,798,796,795,793,791,790,788,786,783,782,779,777,774,772,770,762,743,719,678,642,590,543,500,460,423,389,358,329,303,279,257,236,217,200,184,169,156,143,132,121,111,103,94,87,80,73,68,62,57,53,48,45,41,38,35,32,29,27,25,23,21,19,18,16,15,14,13,12,11,10,9,8,8,7,7,6,6,5,5,4,4,4,3,3,3,3,2,2,2,2,2,2,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0',
+    shape: '0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,30,44,374,612,714,758,778,785,788,775,765,709,620,554,500,486,553,688,747,772,785,787,791,793,789,785,779,770,762,755,745,729,689,657,565,452,362,290,232,186,149,119,95,76,61,49,39,245,423,534,581,602,601,695,751,775,783,790,789,785,782,764,730,730,755,767,767,726,654,597,571,565,657,744,782,796,797,787,778,735,659,619,590,567,628,723,766,784,793,802,805,809,811,813,816,820,820,820,816,812,808,805,801,798,802,806,807,796,778,782,784,785,786,782,765,752,732,707,735,747,770,778,776,775,774,778,778,784,783,783,790,803,802,801,797,798,792,774,760,746,736,728,722,715,707,760,779,787,785,786,787,787,787,786,782,778,774,750,709,638,579,531,497,489,652,723,763,778,786,787,787,784,785,783,781,767,727,746,775,787,786,789,793,795,805,810,809,804,800,796,791,788,784,782,778,773,771,769,761,756,744,727,712,682,637,551,482,386,309,247,198,159,127,102,81,65,52,42,33,27,21,283,427,629,724,766,781,783,795,801,805,803,799,798,797,802,801,805,807,807,810,818,817,816,812,808,805,802,799,798,787,759,736,728,774,794,799,802,793,767,711,667,642,683,741,770,783,786,785,783,781,778,758,693,633,585,562,549,672,726,769,783,791,794,796,788,762,726,752,763,779,786,790,792,798,798,785,747,717,743,771,769,767,741,688,617,570,532,515,658,737,771,780,788,788,787,786,783,772,754,741,731,717,660,528,423,468,620,716,754,770,777,777,780,781,784,791,803,797,791,768,781,781,781,787,787,783,752,727,657,530,424,518,558,605,690,749,775,788,804,810,808,806,803,801,798,796,792,790,787,783,781,777,774,771,769,765,762,758,756,754,737,695,644,559,491,393,315,252,202,162,129,104,83,66,53,43,34,27,22,18,14,11,9,7,6,5,4,3,2,2,2,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0',
     bands: [
       '0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,82,238,338,458,535,529,476,429,387,349,314,283,255,230,212,297,350,421,441,432,423,403,393,376,339,305,278,251,226,204,183,165,149,134,121,109,98,88,80,72,65,58,53,47,372,586,727,815,872,882,795,716,645,581,524,472,425,383,345,311,280,253,228,205,185,167,150,135,133,120,108,97,88,79,71,64,58,52,114,129,135,121,109,99,89,80,72,65,59,53,48,43,39,35,31,28,25,56,73,66,59,53,48,43,39,35,32,28,26,23,21,333,537,695,753,679,611,551,496,447,403,363,327,295,266,239,216,194,175,158,142,128,115,104,94,84,396,602,738,826,843,797,718,647,583,525,473,427,384,346,312,281,253,228,206,185,167,151,136,122,110,99,89,81,73,65,59,53,48,43,39,35,32,28,26,23,21,19,17,15,14,12,11,10,9,8,7,50,79,75,70,63,57,51,46,42,37,34,30,27,25,22,20,18,16,15,13,12,11,10,9,8,7,6,6,5,5,4,4,3,3,70,111,230,207,187,168,151,137,123,111,100,90,81,73,66,59,53,48,43,39,194,347,466,541,546,524,472,425,383,345,370,403,390,376,339,305,275,248,357,351,316,310,302,294,280,253,228,205,185,166,382,521,619,649,585,527,475,432,390,351,316,285,257,231,213,195,225,214,192,173,156,141,127,114,103,93,160,144,130,117,106,389,597,733,824,743,712,684,657,641,624,601,580,531,652,771,849,899,903,814,733,661,595,537,484,436,393,354,319,287,259,233,210,189,171,154,139,125,112,101,91,82,74,67,60,54,49,44,216,327,491,443,399,359,324,292,263,237,214,192,173,156,141,127,114,103,93,84,75,68,61,55,50,45,40,36,33,30,27,24,22,19,18,16,14,13,12,10,9,8,8,7,6,6,5,5,4,4,3,3,3,2,2,2,2,2,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0',
       '0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,213,481,658,773,851,902,917,877,840,757,682,615,554,499,470,603,713,784,823,846,860,868,864,865,865,851,838,825,796,717,647,583,525,473,426,384,346,312,281,253,228,206,185,167,150,136,235,403,510,578,585,668,774,843,892,929,927,895,866,781,703,657,678,689,685,617,556,501,452,422,413,549,636,680,715,664,616,555,500,451,406,366,330,467,610,703,771,799,805,815,819,818,808,799,785,772,760,808,868,906,911,901,869,834,802,723,651,684,704,739,753,719,687,658,654,627,603,580,648,732,762,761,760,758,753,741,712,684,641,614,576,541,525,554,503,453,408,505,594,649,684,684,668,644,642,640,656,691,688,685,679,671,653,603,556,501,452,407,367,331,298,268,319,349,490,594,672,700,715,708,700,665,633,570,514,469,487,495,492,496,466,439,406,378,360,398,420,458,512,559,566,568,560,539,532,524,486,446,402,362,326,294,265,239,215,194,175,157,142,128,115,104,93,84,76,68,62,56,50,45,41,61,239,353,480,462,428,396,365,329,296,288,280,282,278,278,277,255,237,230,230,229,319,400,449,479,483,474,428,385,347,313,328,328,319,309,279,251,226,204,184,166,171,284,355,403,417,403,389,350,316,284,256,231,208,188,169,152,239,296,343,343,342,308,277,250,236,222,292,322,292,265,250,225,203,183,165,154,269,243,219,197,178,160,144,130,117,169,371,502,577,642,670,666,662,631,569,567,596,612,598,539,486,438,394,365,405,480,526,579,592,587,582,570,526,493,444,400,360,390,445,479,570,626,605,545,491,442,399,359,324,292,307,277,327,358,336,322,311,357,385,493,605,663,700,695,679,659,638,618,594,577,560,545,522,497,472,441,411,371,334,301,271,244,220,198,179,161,145,131,118,106,96,86,78,70,63,57,51,46,42,37,34,30,27,25,22,20,18,16,15,13,12,11,10,9,8,7,6,6,5,5,4,4,3,3,3,2,2,2,2,2,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0',
@@ -1134,7 +1179,7 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
       '0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,341,565,700,788,836,860,873,849,827,746,672,605,545,491,443,633,753,832,884,913,935,949,941,931,914,886,861,827,793,744,671,604,545,491,442,398,359,323,291,263,237,213,192,173,156,141,127,114,103,93,84,358,563,697,767,808,839,865,881,850,766,762,812,843,850,766,690,622,560,505,572,718,813,868,891,873,856,771,695,626,564,508,480,646,744,807,850,896,923,945,958,972,981,988,987,986,978,960,932,905,878,862,872,885,891,861,799,787,776,761,749,731,660,596,537,484,500,508,549,535,516,504,492,498,498,530,559,575,631,693,705,710,697,690,670,604,544,490,442,398,359,323,291,438,492,524,510,502,499,496,490,483,471,460,449,404,364,328,296,267,240,216,334,409,453,449,442,430,418,405,417,435,444,400,360,379,453,500,500,511,564,596,653,692,689,665,643,607,557,511,472,436,398,359,329,301,271,244,220,198,179,161,145,131,118,106,96,86,78,70,63,57,51,46,42,37,34,30,27,25,22,212,339,419,414,454,544,601,647,657,648,641,633,632,626,635,639,641,663,695,691,687,657,616,574,534,496,471,425,383,345,311,404,460,490,508,481,433,391,352,317,286,351,360,362,357,348,337,327,323,291,262,236,213,192,173,246,292,393,429,456,459,459,434,391,352,356,355,390,415,456,480,518,535,485,437,394,377,378,363,349,314,283,255,230,207,187,231,295,334,327,326,318,309,301,290,261,236,212,191,172,155,140,126,114,108,242,274,292,288,281,305,317,343,411,500,490,479,432,427,404,382,359,326,298,268,242,218,196,177,159,144,129,155,285,368,446,536,588,582,575,545,500,456,415,378,354,330,303,277,249,225,202,182,164,148,133,120,108,98,88,79,71,64,58,52,47,42,38,34,31,28,25,23,20,18,17,15,13,12,11,10,9,8,7,7,6,5,5,4,4,3,3,3,3,2,2,2,2,2,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0'
     ] };
   function thousandths(text) { return text.split(',').map(function (v) { return Number(v) / 1000; }); }
-  var ENVELOPE = thousandths(VOICE.envelope), BANDS = VOICE.bands.map(thousandths), LAST_TICK = VOICE.ticks - 1;
+  var ENVELOPE = thousandths(VOICE.envelope), SHAPE = thousandths(VOICE.shape), BANDS = VOICE.bands.map(thousandths), LAST_TICK = VOICE.ticks - 1;
 
   /* The take is cut 0.9 s after the last word; what follows in the recording is silence. */
   var T_PRESS = 1.6, TAKE = 8.4, T_STOP = T_PRESS + TAKE;
@@ -1406,12 +1451,15 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
   }
 
   var ring = [], matrixBuffer = null, matrixImage = null;
-  for (var slotIndex = 0; slotIndex < 300; slotIndex++) ring.push({ sample: 0, bands: [0, 0, 0, 0, 0] });
-  /* HUDWaveform's spectrum ring at a tick: 300 samples, oldest first, silent before the take. */
+  for (var slotIndex = 0; slotIndex < 300; slotIndex++) ring.push({ sample: 0, bands: [0, 0, 0, 0, 0], voice: 0 });
+  /* HUDWaveform's spectrum ring at a tick: 300 samples, oldest first, silent before the take.
+     Each entry carries the meter's ordered history at its own sample, the ring Matrix's
+     voice gate reads (VoiceMeter.swift:380). */
   function fillRing(tick) {
     for (var i = 0; i < 300; i++) {
       var sample = tick - (299 - i), entry = ring[i], ok = sample >= 0 && sample <= LAST_TICK;
       entry.sample = sample;
+      entry.voice = ok ? SHAPE[sample] : 0;
       for (var b = 0; b < 5; b++) entry.bands[b] = ok ? BANDS[b][sample] : 0;
     }
     return ring;
