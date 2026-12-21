@@ -3288,7 +3288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         rewrite.rebaseOriginal(newText)
         let updated = updateHistoryText(for: trimmed)
         guard !trimmed.isEmpty else { return }
-        Paste.copy(newText)
+        copyToClipboard(newText)
         Log.shared.info("transcript.edited", [
             "characters": .int(newText.count),
             "history_updated": .bool(updated),
@@ -3596,6 +3596,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         historyEditFlushTask?.cancel()
         historyEditFlushTask = nil
         historyEditPending = false
+        historyRefreshRetryTask?.cancel()
+        historyRefreshRetryTask = nil
         HistoryStore.saveEntriesAsync(history, to: historyURL)
         lastTranscript = nil
         refreshMenu()

@@ -150,6 +150,11 @@ final class InlineEditHistoryTests: XCTestCase {
 
         XCTAssertEqual(rig.delegate.historyTextsForTesting, [edited])
         XCTAssertEqual(rig.delegate.lastTranscriptForTesting, edited)
+        XCTAssertEqual(
+            rig.clipboard.copied,
+            [edited],
+            "the edit wrote to the real pasteboard instead of the injected clipboard"
+        )
     }
 
     /// Ending the edit writes the words to the file with the entry's date kept.
