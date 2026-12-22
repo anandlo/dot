@@ -370,7 +370,7 @@ final class MainThreadBusyTrackerTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(suspensions.count, wanted)
         guard !suspensions.isEmpty else { return }
         let median = suspensions[suspensions.count / 2]
-        print("SUSPENSION_MS n=\(suspensions.count) p50=\(median)",
+        print("SUSPEND_MS n=\(suspensions.count) p50=\(median)",
               "p99=\(suspensions[suspensions.count * 99 / 100]) max=\(suspensions[suspensions.count - 1])")
         XCTAssertLessThan(median, 1, "a stack holds the main thread for \(median) ms")
     }
@@ -400,7 +400,8 @@ final class MainThreadBusyTrackerTests: XCTestCase {
 
     /// Two rates, because wakes in quick succession share one wake of the
     /// poller and single ones each cause their own.
-    func testAWakeOfTheRunLoopCostsLittleMore() {
+    func testAWakeOfTheRunLoopCostsLittleMore() throws {
+        try XCTSkipIf(instructions() == 0, "this machine does not report instruction counts")
         for (seconds, count) in [(0.0005, 500), (0.12, 8)] {
             var added: [Double] = []
             for _ in 0..<5 {
