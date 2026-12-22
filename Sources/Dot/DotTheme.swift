@@ -853,6 +853,9 @@ struct DotKeycap: View {
 /// The same chrome is used by Settings and Welcome, so a key looks the same
 /// wherever it is pasted. The focused ring never draws a filled stock control.
 struct DotFieldStyle: ViewModifier {
+    /// What the box leaves around the text field it holds.
+    static let padding = NSSize(width: 9, height: 7)
+
     var focused = false
 
     func body(content: Content) -> some View {
@@ -860,8 +863,8 @@ struct DotFieldStyle: ViewModifier {
             .textFieldStyle(.plain)
             .font(DotType.font(12.5, .medium))
             .foregroundStyle(DotTheme.ink)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7)
+            .padding(.horizontal, Self.padding.width)
+            .padding(.vertical, Self.padding.height)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(focused ? DotTheme.fieldFillFocused : DotTheme.fieldFill)
@@ -1199,8 +1202,11 @@ private struct DotTextEditorRepresentable: NSViewRepresentable {
         scrollView.layer?.cornerCurve = .continuous
         scrollView.layer?.masksToBounds = true
 
-        let textView = NSTextView(frame: .zero)
+        let textView = DotEditorTextView(frame: .zero)
         textView.delegate = context.coordinator
+        textView.onFocusChange = { [weak coordinator = context.coordinator] focused in
+            coordinator?.parent.onFocusChange(focused)
+        }
         textView.isEditable = true
         textView.isSelectable = true
         textView.isRichText = false
@@ -1265,20 +1271,33 @@ private struct DotTextEditorRepresentable: NSViewRepresentable {
             else { return }
             parent.text = textView.string
         }
+    }
+}
 
-        func textDidBeginEditing(_ notification: Notification) {
-            parent.onFocusChange(true)
-        }
+/// Reports when it becomes and stops being the first responder.
+///
+/// The begin and end editing messages cannot draw the ring: the first comes
+/// with the first change of the text, and the second while the text view is
+/// still the first responder.
+private final class DotEditorTextView: NSTextView {
+    var onFocusChange: ((Bool) -> Void)?
 
-        /// The ring follows the first responder rather than the notification:
-        /// a window that closes or a panel that opens resigns the responder for
-        /// its own reasons, and a field that lost the ring for that would look
-        /// unfocused while it still holds the selection.
-        func textDidEndEditing(_ notification: Notification) {
-            guard let textView = notification.object as? NSTextView,
-                  textView.window?.firstResponder !== textView
-            else { return }
-            parent.onFocusChange(false)
+    override func becomeFirstResponder() -> Bool {
+        reportFocus()
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        reportFocus()
+        return super.resignFirstResponder()
+    }
+
+    /// The answer is read a turn later, when the window has settled on a first
+    /// responder and no SwiftUI update that moved it is still running.
+    private func reportFocus() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            onFocusChange?(window?.firstResponder === self)
         }
     }
 }

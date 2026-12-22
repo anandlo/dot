@@ -158,7 +158,7 @@ struct AssistantPage: View {
     @State private var selectedStyle: StyleSelection = .builtIn(.prompt)
     @FocusState private var focusedField: Field?
 
-    private enum Field: Hashable {
+    enum Field: Hashable {
         case apiKey
         case model
         case baseURL
@@ -301,6 +301,7 @@ struct AssistantPage: View {
                         clearRevision: keyFieldClearRevision,
                         hasStoredKey: hasKey(row.id),
                         isConnecting: connecting,
+                        focus: $focusedField,
                         onConnect: { Task { @MainActor in await self.connect() } },
                         onDelete: { Task { @MainActor in await self.deleteKey() } },
                         subtitle: row.keyNote
@@ -1980,13 +1981,12 @@ struct AssistantKeyRow: View {
     let clearRevision: Int
     let hasStoredKey: Bool
     let isConnecting: Bool
+    let focus: FocusState<AssistantPage.Field?>.Binding
     let onConnect: () -> Void
     let onDelete: () -> Void
     /// A line under the row, for a page with no status row of its own.
     var subtitle: String?
     var subtitleTone: Color = DotTheme.ink2
-
-    @FocusState private var isFocused: Bool
 
     private var trimmed: String {
         field.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2009,8 +2009,8 @@ struct AssistantKeyRow: View {
             HStack(spacing: 8) {
                 SecureField(placeholder, text: $field)
                     .id(clearRevision)
-                    .modifier(DotFieldStyle(focused: isFocused))
-                    .focused($isFocused)
+                    .modifier(DotFieldStyle(focused: focus.wrappedValue == .apiKey))
+                    .focused(focus, equals: .apiKey)
                     .onSubmit(onConnect)
                     .frame(width: 240)
                     .accessibilityLabel("API key")

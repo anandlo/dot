@@ -7,8 +7,69 @@ extension Notification.Name {
     static let dotSettingsDidClose = Notification.Name("dot.settings.didClose")
 }
 
+/// A light window of Dot's.
+///
+/// AppKit moves the keyboard focus on a press only to a view that accepts it,
+/// and the paper, its labels and SwiftUI's controls do not, so the cursor would
+/// stay in a field until another field took it. A press outside the field ends
+/// the editing here instead, before the press is delivered: a button that puts
+/// the cursor somewhere still has the last word.
 @MainActor
-private final class OffscreenDotWindow: NSWindow {
+class DotWindow: NSWindow {
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, isOutsideEditedField(event.locationInWindow) {
+            makeFirstResponder(nil)
+        }
+        super.sendEvent(event)
+    }
+
+    /// Whether text is being edited in a box that does not hold this point.
+    private func isOutsideEditedField(_ point: NSPoint) -> Bool {
+        guard let editor = firstResponder as? NSTextView, editor.isEditable else { return false }
+        // A scroll bar is dragged to look around while typing.
+        if contentView?.superview?.hitTest(point) is NSScroller { return false }
+        let box: NSView
+        var rim = NSSize.zero
+        if editor.isFieldEditor, let field = editor.delegate as? NSView {
+            if let outline = Self.outline(around: field, in: contentView) {
+                box = outline
+            } else {
+                box = field
+                rim = DotFieldStyle.padding
+            }
+        } else {
+            box = editor.enclosingScrollView ?? editor
+        }
+        return !box.bounds
+            .insetBy(dx: -rim.width, dy: -rim.height)
+            .contains(box.convert(point, from: nil))
+    }
+
+    private static func outline(around field: NSView, in view: NSView?) -> NSView? {
+        guard let view, !view.isHidden else { return nil }
+        if view is DotFieldOutlineView, view.bounds.contains(view.convert(field.bounds, from: field)) {
+            return view
+        }
+        for subview in view.subviews {
+            if let found = outline(around: field, in: subview) { return found }
+        }
+        return nil
+    }
+}
+
+/// Marks the whole box of a field that ``DotFieldStyle`` does not draw, so that
+/// ``DotWindow`` counts a press on its icon or its rim as a press on the field.
+struct DotFieldOutline: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { DotFieldOutlineView() }
+    func updateNSView(_ view: NSView, context: Context) {}
+}
+
+private final class DotFieldOutlineView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+@MainActor
+private final class OffscreenDotWindow: DotWindow {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         frameRect
     }
@@ -189,7 +250,7 @@ final class DotWindowHost: NSWindowController, NSWindowDelegate {
 
     private func makeWindow() {
         let initialOrigin = offscreen ? Self.offscreenOrigin : .zero
-        let windowType: NSWindow.Type = offscreen ? OffscreenDotWindow.self : NSWindow.self
+        let windowType: NSWindow.Type = offscreen ? OffscreenDotWindow.self : DotWindow.self
         let window = windowType.init(
             contentRect: NSRect(origin: initialOrigin, size: contentSize),
             styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
