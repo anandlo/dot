@@ -14,14 +14,15 @@ import Foundation
 /// and its stamped ring, and it advances them from the script at a fixed sixtieth
 /// of a second however often it is asked, so the state it hands out for a moment
 /// is the state the card itself would hold at that moment.
-@MainActor
+///
+/// An instance is confined to the thread that made it.
 final class VisualizerFeed {
     /// How long one step of the feed is, in seconds.
-    nonisolated static let step: Double = 1.0 / 60
+    static let step: Double = 1.0 / 60
     /// The decibels a silent moment of the script is pushed at.
-    nonisolated static let quietestDecibels: Double = -58
+    static let quietestDecibels: Double = -58
     /// The decibels the loudest moment of the script is pushed at.
-    nonisolated static let loudestDecibels: Double = -8
+    static let loudestDecibels: Double = -8
 
     /// The meter the feed pushes into.
     ///
@@ -158,17 +159,17 @@ final class VisualizerFeed {
     ///
     /// - Parameter level: the level, from `0` to `1`.
     /// - Returns: the decibels to push.
-    nonisolated static func decibels(for level: Double) -> Double {
+    static func decibels(for level: Double) -> Double {
         quietestDecibels + min(1, max(0, level)) * (loudestDecibels - quietestDecibels)
     }
 
     /// The demonstration's level at a moment, brought back inside its loop.
-    nonisolated static func scriptLevel(at moment: Double) -> Double {
+    static func scriptLevel(at moment: Double) -> Double {
         DictationScript.level(at: wrapped(moment))
     }
 
     /// The demonstration's bands at a moment, brought back inside its loop.
-    nonisolated static func scriptBands(at moment: Double) -> AudioSpectrumFrame {
+    static func scriptBands(at moment: Double) -> AudioSpectrumFrame {
         DictationScript.bands(at: wrapped(moment))
     }
 
@@ -176,7 +177,7 @@ final class VisualizerFeed {
     ///
     /// - Parameter moment: the moment, possibly negative or past the loop.
     /// - Returns: the same moment, from `0` up to ``DictationScript/loop``.
-    nonisolated static func wrapped(_ moment: Double) -> Double {
+    static func wrapped(_ moment: Double) -> Double {
         let loop = DictationScript.loop
         guard loop > 0 else { return 0 }
         let wrapped = moment.truncatingRemainder(dividingBy: loop)

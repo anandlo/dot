@@ -67,6 +67,8 @@ struct VisualizerPresenterConfig: Sendable, Equatable {
     var calibration: MicrophoneCalibration?
     /// Counts changes of ``calibration`` inside one take.
     var calibrationRevision = 0
+    /// The scripted performance the take is, or `nil` for a recording.
+    var demonstration: VisualizerDemonstration?
 }
 
 /// The values a card shows from the frame the visualizer's thread drew last.
@@ -182,13 +184,17 @@ final class VisualizerFrameProducer {
     }
 
     private var committed: Committed?
+    /// The Settings tile's performance, while the take is one.
+    private var tile: VisualizerTilePerformance?
 
     /// Forgets when the last frame was, so the next frame moves nothing.
     ///
     /// A presentation that was paused resumes on a new clock: the time the
     /// display slept or the card was away is not time the shape spent moving.
+    /// A tile goes on by the time the restart took, as the main thread does.
     func resetTimebase() {
         lastTick = nil
+        tile?.takeUpAfterRestart()
     }
 
     /// The values the card shows from the last frame, without the rings.
@@ -331,11 +337,25 @@ final class VisualizerFrameProducer {
             meter.setCalibration(config.calibration)
         }
 
+        if let tile {
+            tile.advance(to: now)
+            return tile.frame(visualizer: config.visualizer, material: config.material)
+        }
+
         let dt = lastTick.map { min(max(now - $0, 0), 0.1) } ?? 0
         lastTick = now
 
         let nextLevel: Double
-        if config.isRecording, config.visible {
+        if config.isRecording, config.visible, case .card(let startedAt, _) = config.demonstration {
+            let moment = VisualizerCardDemonstration.phase(now: now, startedAt: startedAt)
+            meter.push(decibels: VisualizerFeed.decibels(for: DictationScript.level(at: moment)), now: now)
+            nextLevel = meter.envelope
+            spectrum.advance(
+                target: DictationScript.bands(at: moment),
+                writtenSamples: meter.writtenSamples,
+                dt: dt
+            )
+        } else if config.isRecording, config.visible {
             let reading = read()
             meter.push(decibels: AudioLevel.decibels(reading.level), now: now)
             nextLevel = meter.envelope
@@ -412,23 +432,37 @@ final class VisualizerFrameProducer {
     /// Starts a take the way the island opens its recording card: the meter
     /// from zero on the microphone's learned window and floor, the spectrum and
     /// the reveal empty. The level and the frame values are left as they are,
-    /// as the island leaves them.
+    /// as the island leaves them. A demonstration starts from its script instead.
     private func begin(_ config: VisualizerPresenterConfig) {
         take = config.take
         calibrationRevision = config.calibrationRevision
         meter.reset()
         meter.setCalibration(config.calibration)
-        meter.seed(floor: config.calibration?.noiseFloorDBFS)
-        wave.begin(
-            windowBottomDBFS: meter.waveWindowBottomDBFS,
-            anchorDBFS: VoiceLevelMap.anchor(for: config.calibration)
-        )
         spectrum.reset()
+        tile = nil
+        reveal = 0
+        switch config.demonstration {
+        case nil:
+            meter.seed(floor: config.calibration?.noiseFloorDBFS)
+            wave.begin(
+                windowBottomDBFS: meter.waveWindowBottomDBFS,
+                anchorDBFS: VoiceLevelMap.anchor(for: config.calibration)
+            )
+        case .card(let startedAt, let arrived):
+            // A scripted voice has no tap behind it, so the Wave row draws
+            // its history as marks that have already arrived.
+            wave = WaveDynamicsTracker()
+            spectrum = VisualizerCardDemonstration.seed(meter, startedAt: startedAt)
+            reveal = arrived
+            lastTick = startedAt
+        case .tile(let elapsed, let asOf):
+            wave = WaveDynamicsTracker()
+            tile = VisualizerTilePerformance(elapsed: elapsed, asOf: asOf)
+        }
         spectrumBuffer.removeAll(keepingCapacity: true)
         historyBuffer.removeAll(keepingCapacity: true)
         speechTopBuffer.removeAll(keepingCapacity: true)
         lastPublishedWrittenSamples = -1
-        reveal = 0
         shownReveal = 0
         committed = nil
     }
