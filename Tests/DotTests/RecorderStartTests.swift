@@ -864,8 +864,7 @@ final class RecorderStartTests: XCTestCase {
 
     /// The device list is asked once, off the main thread, and nowhere else.
     ///
-    /// A discovery session and the HAL reads behind it are synchronous questions
-    /// to the audio server. They used to be asked on the press that starts a
+    /// The HAL reads are synchronous questions to the audio server. They used to be asked on the press that starts a
     /// recording and again in `refreshMenu()`. The scan is the contract: only the
     /// catalog's cache refresh may ask, so a second caller is a failing test
     /// rather than a stall nobody sees until someone plugs in a headset.
@@ -876,7 +875,7 @@ final class RecorderStartTests: XCTestCase {
             .deletingLastPathComponent()
         let catalogPath = "Sources/Dot/MicrophoneCatalog.swift"
         let markers = [
-            "AVCaptureDevice.DiscoverySession",
+            "CoreAudioInput.inputDevices(",
             "CoreAudioInput.defaultInputUID(",
             "AudioObjectGetPropertyData(",
         ]
@@ -890,8 +889,13 @@ final class RecorderStartTests: XCTestCase {
         var scanned = 0
         for case let url as URL in enumerator where url.pathExtension == "swift" {
             let relative = url.path.replacingOccurrences(of: root.path + "/", with: "")
-            guard relative != catalogPath else { continue }
             let text = try String(contentsOf: url, encoding: .utf8)
+            // The device objects behind these listen on the main queue and block
+            // it on HAL reads whenever the microphone changes state.
+            for source in ["DiscoverySession(", "AVCaptureDevice.default", "AVCaptureDevice.devices", "AVCaptureDevice(uniqueID"] {
+                XCTAssertFalse(text.contains(source), "\(relative) creates capture devices: \(source)")
+            }
+            guard relative != catalogPath else { continue }
             for marker in markers {
                 XCTAssertFalse(
                     text.contains(marker),
@@ -905,14 +909,14 @@ final class RecorderStartTests: XCTestCase {
         let catalog = try String(contentsOf: root.appendingPathComponent(catalogPath), encoding: .utf8)
         let refresh = try XCTUnwrap(body(of: "private static func read() -> Snapshot {", in: catalog))
         XCTAssertEqual(
-            occurrences(of: "AVCaptureDevice.DiscoverySession", in: catalog),
+            occurrences(of: "CoreAudioInput.inputDevices(", in: catalog),
             1,
-            "the discovery session is not in the catalog exactly once"
+            "the device list is not read in the catalog exactly once"
         )
         XCTAssertEqual(
-            occurrences(of: "AVCaptureDevice.DiscoverySession", in: catalog),
-            occurrences(of: "AVCaptureDevice.DiscoverySession", in: refresh),
-            "the discovery session is created outside the cache refresh"
+            occurrences(of: "CoreAudioInput.inputDevices(", in: refresh),
+            1,
+            "the device list is read outside the cache refresh"
         )
         XCTAssertEqual(
             occurrences(of: "CoreAudioInput.defaultInputUID(", in: catalog),

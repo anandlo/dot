@@ -1,5 +1,6 @@
-import AVFoundation
+import AudioToolbox
 import CoreAudio
+import Foundation
 import DotCore
 
 /// The microphones the menu can switch to.
@@ -44,9 +45,8 @@ enum MicrophoneCatalog {
         cache.awaitSnapshot(timeout: timeout)
     }
 
-    /// Every input device the system knows about, annotated with the one fact
-    /// `AVCaptureDevice` cannot supply: whether CoreAudio built it as an
-    /// aggregate.
+    /// Every input device the system knows about, annotated with whether
+    /// CoreAudio built it as an aggregate.
     ///
     /// The answer comes from ``CatalogCache``: enumerating the machine's audio
     /// devices is a HAL round trip, and neither a menu refresh nor the press that
@@ -85,7 +85,7 @@ enum MicrophoneCatalog {
     ///
     /// Called at launch. The enumeration runs on the catalog's own queue, so the
     /// first press and the first menu refresh read a cache that is already being
-    /// filled instead of running a discovery session themselves.
+    /// filled instead of asking the audio server themselves.
     static func warm() {
         cache.begin()
     }
@@ -123,10 +123,8 @@ enum MicrophoneCatalog {
 /// The device list and the default input, read once and refreshed off the main
 /// thread.
 ///
-/// A discovery session and the HAL reads behind it are synchronous questions to
-/// the audio server. Both were asked on the main thread, on the press that
-/// starts a recording and on every menu refresh. Here they are asked on a
-/// private queue instead, and a reader never blocks on them: ``snapshot()`` gives
+/// The HAL reads are synchronous questions to the audio server, so they are asked
+/// on a private queue, and a reader never blocks on them: ``snapshot()`` gives
 /// the last known answer in place, and only a caller off the main thread may wait
 /// for the first one with ``awaitSnapshot(timeout:)``.
 final class CatalogCache: @unchecked Sendable {
@@ -152,7 +150,6 @@ final class CatalogCache: @unchecked Sendable {
     private var cached: Snapshot?
     private var announced = false
     private var observing = false
-    private var observers: [NSObjectProtocol] = []
     private var readOnMainThread = true
     private var reads = 0
 
@@ -278,51 +275,48 @@ final class CatalogCache: @unchecked Sendable {
         observing = true
         lock.unlock()
 
-        let center = NotificationCenter.default
-        for name in [
-            AVCaptureDevice.wasConnectedNotification,
-            AVCaptureDevice.wasDisconnectedNotification,
+        for selector in [
+            kAudioHardwarePropertyDevices,
+            kAudioHardwarePropertyDefaultInputDevice,
         ] {
-            let token = center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
-                guard let self else { return }
-                self.queue.async { [weak self] in self?.refresh() }
+            var address = AudioObjectPropertyAddress(
+                mSelector: selector,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            // The block is delivered on `queue`, so the HAL reads behind it never
+            // run on the thread that changed the input.
+            AudioObjectAddPropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject),
+                &address,
+                queue
+            ) { [weak self] _, _ in
+                self?.refresh()
             }
-            observers.append(token)
-        }
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultInputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        // The block is delivered on `queue`, so the HAL reads behind it never
-        // run on the thread that changed the input.
-        AudioObjectAddPropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            queue
-        ) { [weak self] _, _ in
-            self?.refresh()
         }
     }
 
     /// The question itself: everything that must not run on the main thread.
+    ///
+    /// The HAL answers it, never an `AVCaptureDevice` discovery session: every
+    /// device object such a session creates listens on the main queue and reads
+    /// its formats there again whenever the microphone changes state, which
+    /// blocks the main thread at the start of a recording.
     private static func read() -> Snapshot {
-        let session = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.microphone, .external],
-            mediaType: .audio,
-            position: .unspecified
-        )
-        let aggregates = CoreAudioInput.aggregateUIDs()
+        let defaultInputUID = CoreAudioInput.defaultInputUID()
         return Snapshot(
-            devices: session.devices.map { device in
-                MicrophoneDevice(
-                    uid: device.uniqueID,
-                    name: device.localizedName,
-                    isAggregate: aggregates.contains(device.uniqueID)
-                )
-            },
-            defaultInputUID: CoreAudioInput.defaultInputUID()
+            devices: defaultFirst(CoreAudioInput.inputDevices(), defaultUID: defaultInputUID),
+            defaultInputUID: defaultInputUID
         )
+    }
+
+    /// The devices with the default input in front and the rest in HAL order,
+    /// which is the order the system's own discovery session lists them in.
+    static func defaultFirst(
+        _ devices: [MicrophoneDevice],
+        defaultUID: String?
+    ) -> [MicrophoneDevice] {
+        devices.filter { $0.uid == defaultUID } + devices.filter { $0.uid != defaultUID }
     }
 }
 
@@ -400,33 +394,33 @@ enum RecordingInputIdentity {
     }
 }
 
-/// What the HAL says about an input that `AVCaptureDevice` reports.
+/// What the HAL says about the machine's inputs.
 ///
-/// A discovery session cannot tell a microphone from an aggregate that
-/// CoreAudio built to route audio between devices. The HAL can: an aggregate is
-/// an `AudioAggregateDevice` (`kAudioAggregateDeviceClassID`) rather than an
-/// `AudioDevice`, and it carries the aggregate transport. The UID is the bridge
-/// between the two.
+/// An aggregate that CoreAudio built to route audio between devices is an input
+/// too. The HAL tells it from a microphone: it is an `AudioAggregateDevice`
+/// (`kAudioAggregateDeviceClassID`) rather than an `AudioDevice`, and it carries
+/// the aggregate transport.
 enum CoreAudioInput {
-    /// The UIDs of the devices the HAL reports as aggregates.
+    /// Every device that has input streams and is not hidden by its driver.
     ///
     /// The aggregate `AVAudioEngine` creates is named
     /// `CADefaultDeviceAggregate-<pid>-0`. It is a routing graph, not an input a
-    /// person speaks into, and when the HAL gives it no name its UID is all the
-    /// discovery session has left to show.
-    ///
-    /// This hides a user-made aggregate from Audio MIDI Setup as well. A
-    /// dictation input is a microphone, not a routing graph, and an aggregate
-    /// that was chosen in the picker is still offered as
-    /// ``MicrophoneDirectory/unavailableName`` — so the trade-off is visible,
-    /// never silent.
-    static func aggregateUIDs() -> Set<String> {
-        var uids = Set<String>()
-        for device in deviceIDs() where isAggregate(device) {
-            guard let uid = string(device, kAudioDevicePropertyDeviceUID) else { continue }
-            uids.insert(uid)
+    /// person speaks into, so an aggregate is marked and the picker leaves it out.
+    /// This hides a user-made aggregate from Audio MIDI Setup as well; one that
+    /// was chosen in the picker is still offered as
+    /// ``MicrophoneDirectory/unavailableName``, so the trade-off is visible.
+    static func inputDevices() -> [MicrophoneDevice] {
+        deviceIDs().compactMap { device in
+            guard hasInputStreams(device),
+                  value(device, kAudioDevicePropertyIsHidden) != 1,
+                  let uid = string(device, kAudioDevicePropertyDeviceUID)
+            else { return nil }
+            return MicrophoneDevice(
+                uid: uid,
+                name: string(device, kAudioObjectPropertyName) ?? "",
+                isAggregate: isAggregate(device)
+            )
         }
-        return uids
     }
 
     /// The UID of the input the system would record from, or `nil`.
@@ -536,8 +530,8 @@ enum CoreAudioInput {
 
     /// The HAL device whose UID is `uid`, when it can record.
     ///
-    /// The translation is a HAL question, not a name match: a picker offers the
-    /// UID of an `AVCaptureDevice`, and CoreAudio answers with the device an
+    /// The translation is a HAL question, not a name match: a picker offers a
+    /// device UID, and CoreAudio answers with the device an
     /// audio unit has to be pointed at. A device with no input streams cannot be
     /// used as a microphone even when the HAL knows its UID.
     ///

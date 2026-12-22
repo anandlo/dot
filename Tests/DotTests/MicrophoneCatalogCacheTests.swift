@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import XCTest
 
 import DotCore
@@ -89,6 +90,53 @@ final class MicrophoneCatalogCacheTests: XCTestCase {
             "desk-mic",
             "the reader did not see the devices the announcement was for"
         )
+    }
+
+    func testTheListHoldsTheInputsTheSystemsDiscoverySessionReports() {
+        let session = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.microphone, .external],
+            mediaType: .audio,
+            position: .unspecified
+        )
+        let expected = session.devices.map { MicrophoneDevice(uid: $0.uniqueID, name: $0.localizedName) }
+        let listed = CoreAudioInput.inputDevices()
+        XCTAssertEqual(
+            MicrophoneDirectory.offered(listed).sorted { $0.uid < $1.uid },
+            MicrophoneDirectory.offered(expected.filter { device in
+                !listed.contains { $0.uid == device.uid && $0.isAggregate }
+            }).sorted { $0.uid < $1.uid }
+        )
+    }
+
+    func testTheDefaultInputIsListedFirst() {
+        let devices = ["a", "b", "c"].map { MicrophoneDevice(uid: $0, name: "Mic \($0)") }
+        XCTAssertEqual(CatalogCache.defaultFirst(devices, defaultUID: "b").map(\.uid), ["b", "a", "c"])
+        XCTAssertEqual(CatalogCache.defaultFirst(devices, defaultUID: nil).map(\.uid), ["a", "b", "c"])
+        XCTAssertEqual(CatalogCache.defaultFirst(devices, defaultUID: "gone").map(\.uid), ["a", "b", "c"])
+    }
+
+    /// A private aggregate is seen by this process alone and plays nothing.
+    @MainActor
+    func testADeviceThatAppearsIsReadAgainOffTheMainThread() async throws {
+        let cache = CatalogCache()
+        await waitUntilLoaded(cache)
+        let before = cache.readCount
+
+        var device = AudioObjectID(kAudioObjectUnknown)
+        let description: [String: Any] = [
+            kAudioAggregateDeviceUIDKey: "dot-test-\(UUID().uuidString)",
+            kAudioAggregateDeviceNameKey: "Dot test aggregate",
+            kAudioAggregateDeviceIsPrivateKey: 1,
+        ]
+        XCTAssertEqual(AudioHardwareCreateAggregateDevice(description as CFDictionary, &device), noErr)
+        defer { AudioHardwareDestroyAggregateDevice(device) }
+
+        let deadline = Date().addingTimeInterval(10)
+        while cache.readCount == before, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertGreaterThan(cache.readCount, before, "a new device did not refresh the list")
+        XCTAssertFalse(cache.didReadOnMainThread, "the list was read again on the main thread")
     }
 
     @MainActor

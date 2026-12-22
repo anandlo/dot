@@ -3,11 +3,10 @@ import Foundation
 /// One input device as the platform hands it over, before Dot decides which
 /// devices a person may pick.
 ///
-/// `AVCaptureDevice` knows that a device has an id and a name, but not what the
-/// device is. A device macOS builds to route audio between other devices is an
-/// input too, and it reaches the same discovery session as a microphone. The
-/// HAL knows the difference; that answer travels here in ``isAggregate`` so the
-/// decision stays pure and can be tested without a microphone.
+/// A device macOS builds to route audio between other devices is an input too,
+/// and the HAL lists it beside the microphones. What the HAL says it is travels
+/// here in ``isAggregate``, so the decision stays pure and can be tested without
+/// a microphone.
 public struct MicrophoneDevice: Equatable, Sendable {
     /// The stable CoreAudio UID, which is what the configuration stores.
     public let uid: String
