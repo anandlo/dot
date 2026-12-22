@@ -57,6 +57,10 @@ private func probeInstructions() -> (instructions: UInt64, cycles: UInt64)? {
 /// rewrite styles with the transcript, as the app does when a chat service is
 /// set. `DOT_REPLAY_ONSCREEN=1` places the island at the real notch and counts
 /// the frames the field detector reports dropped in each phase.
+/// `DOT_REPLAY_SHELL` places it on a notch off the screens, drawn by Core
+/// Animation for `1` and by SwiftUI for `0`. `DOT_REPLAY_PACED=1` gives the run
+/// loop one turn per 1/60 s: no display paces a window off the screens, and the
+/// loop spins as fast as it can for as long as SwiftUI animates in it.
 @MainActor
 final class HUDMainThreadReplayProbeTests: XCTestCase {
     /// Marks each phase's begin in a trace, so a profile can be cut at the
@@ -236,6 +240,10 @@ final class HUDMainThreadReplayProbeTests: XCTestCase {
         hud.visualizer = .matrix
         hud.material = .black
         hud.debugSetReduceMotion(false)
+        if !onscreen, let shell = ProcessInfo.processInfo.environment["DOT_REPLAY_SHELL"] {
+            hud.debugAllowsShell = shell == "1"
+            hud.debugPlace(on: HUDEmergenceTests.offscreenNotch)
+        }
         if onscreen {
             FrameDropMonitor.shared.hudScreen = { [weak hud] in hud?.panelScreen }
             hud.onRenderActivityChange = { active in
@@ -565,6 +573,7 @@ private final class MainThreadRecorder {
     private var origin = CACurrentMediaTime()
     private var wake: (time: CFTimeInterval, cpu: UInt64)?
     private var pendingTextUpdates = 0
+    private let paced = ProcessInfo.processInfo.environment["DOT_REPLAY_PACED"] == "1"
 
     func start() {
         let activities: CFRunLoopActivity = [.entry, .afterWaiting, .beforeWaiting, .exit]
@@ -617,6 +626,11 @@ private final class MainThreadRecorder {
             ))
             pendingTextUpdates = 0
             self.wake = nil
+            if paced {
+                let elapsed = CACurrentMediaTime() - origin
+                let next = ((elapsed * 60).rounded(.down) + 1) / 60
+                usleep(UInt32((next - elapsed) * 1_000_000))
+            }
         }
     }
 }

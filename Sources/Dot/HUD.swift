@@ -106,6 +106,11 @@ final class HUD {
     /// never asks for it.
     private let offscreen: Bool
     private var hostingView: HUDHostingView!
+    /// Plays the Black card's shape and its content's fade on the render server.
+    private let shellMotion = HUDShellMotion()
+    /// When the card that is being shown was put in motion, until its panel is
+    /// set up around it.
+    private var ledAt: CFTimeInterval?
     /// The first-use warm-up session, when one is running.
     var warmUp: HUDWarmUpSession?
     /// The live model the warm-up reads but never changes.
@@ -461,7 +466,13 @@ final class HUD {
         // and the card has to be laid out against the panel it is in.
         container.autoresizingMask = [.width, .height]
         hostingView.autoresizingMask = [.width, .height]
-        container.addSubview(hostingView)
+        shellMotion.shell.frame = container.bounds
+        shellMotion.shell.autoresizingMask = [.width, .height]
+        shellMotion.holder.frame = container.bounds
+        shellMotion.holder.autoresizingMask = [.width, .height]
+        shellMotion.holder.addSubview(hostingView)
+        container.addSubview(shellMotion.shell)
+        container.addSubview(shellMotion.holder)
         panel.contentView = container
 
         frameModel.visualizerSink.onPresentationViewChange = { [weak self] view, attached in
@@ -500,7 +511,8 @@ final class HUD {
             reduceMotionOverride: reduceMotion ? true : nil,
             placement: placement,
             size: placement?.panelFrame.size ?? Self.panelSize,
-            onCanvasDraw: onCanvasDraw
+            onCanvasDraw: onCanvasDraw,
+            shell: shellAllowed ? shellMotion : nil
         )
     }
 
@@ -519,6 +531,8 @@ final class HUD {
     ///   - placement: where the panel is and where its notch is, or `nil` when
     ///     the card has no display to pour out of.
     ///   - size: the size of the panel.
+    ///   - shell: what draws the Black card's shape on Core Animation, or `nil`
+    ///     for a tree that draws all of the card itself.
     /// - Returns: the tree the panel hosts.
     static func rootView(
         model: HUDModel,
@@ -528,7 +542,8 @@ final class HUD {
         reduceMotionOverride: Bool? = nil,
         placement: HUDEmergence.Placement?,
         size: CGSize,
-        onCanvasDraw: (@Sendable (CFTimeInterval, Double) -> Void)? = nil
+        onCanvasDraw: (@Sendable (CFTimeInterval, Double) -> Void)? = nil,
+        shell: HUDShellMotion? = nil
     ) -> AnyView {
         AnyView(
             ZStack(alignment: .top) {
@@ -540,7 +555,8 @@ final class HUD {
                     actions: actions,
                     reduceMotionOverride: reduceMotionOverride,
                     onCanvasDraw: onCanvasDraw,
-                    emergence: placement?.scene
+                    emergence: placement?.scene,
+                    shell: shell
                 )
                 .padding(.top, placement?.cardTopInset ?? shadowPadding)
             }
@@ -589,6 +605,7 @@ final class HUD {
         set {
             model.material = newValue
             applyPanelAppearance()
+            syncShell()
             pushVisualizerSettingsUpdateIfLive()
         }
     }
@@ -674,6 +691,7 @@ final class HUD {
 
     /// Opens the recording card.
     private func openRecordingCard(_ mode: HUDMode) {
+        leadCard(to: mode, size: HUDState.recordingCard.size)
         // A take the visualizer's thread is still drawing ends here, before the
         // meter is reset for the new one.
         endVisualizerTake(keepingHandoff: false)
@@ -743,6 +761,7 @@ final class HUD {
             FrameDropMonitor.shared.mark("live_text")
         }
         if model.liveText.isEmpty != trimmed.isEmpty {
+            sizeWillChange(to: trimmed.isEmpty ? HUDState.recordingCard.size : HUDState.liveCard.size)
             model.showLiveText(trimmed)
             FrameDropMonitor.shared.mark("card")
         }
@@ -764,6 +783,8 @@ final class HUD {
     ///   - done: how many requests have been sent, `0` before the first one.
     ///   - total: how many the recording needs in all.
     func showTranscribing(done: Int = 0, total: Int = 0) {
+        let size = CGSize(width: HUDState.recordingWidth, height: HUDState.recordingHeight)
+        leadCard(to: .working, size: size)
         isPreviewingVisualizer = false
         isPreviewingMaterial = false
         clearActionFeedback()
@@ -771,10 +792,7 @@ final class HUD {
         model.grammar = nil
         model.grammarWasLong = false
         model.workingDetail = HUDProgress.detail(done: done, total: total)
-        setMode(
-            .working,
-            size: CGSize(width: HUDState.recordingWidth, height: HUDState.recordingHeight)
-        )
+        setMode(.working, size: size)
         present()
     }
 
@@ -802,6 +820,19 @@ final class HUD {
         grammar: DictationTarget? = nil,
         grammarWasLong: Bool = false
     ) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let measuredContentHeight = Self.transcriptContentHeight(text: trimmed)
+        let cardSize = CGSize(
+            width: HUDState.transcriptWidth,
+            height: HUDTheme.headerHeight + 1 + HUDTranscript.bodyHeight(contentHeight: measuredContentHeight)
+        )
+        let mode = HUDMode.transcript(
+            text: trimmed,
+            delivery: delivery,
+            elapsed: elapsed,
+            destination: destination
+        )
+        if !trimmed.isEmpty { leadCard(to: mode, size: cardSize) }
         endInlineEditing()
         model.transcriptIdentity += 1
         isPreviewingVisualizer = false
@@ -812,7 +843,6 @@ final class HUD {
         // stream from the old take cannot attach its result to these words.
         onTranscriptEnded?()
         clearLiveText()
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             showMessage(text: "Nothing was heard.", symbol: "waveform.slash")
             return
@@ -824,20 +854,7 @@ final class HUD {
         // A rewrite belongs to the take that carried it, so a new transcript
         // starts with no layer. The runner sets it once the card is up.
         model.rewrite = nil
-        let measuredContentHeight = Self.transcriptContentHeight(text: trimmed)
-        let cardSize = CGSize(
-            width: HUDState.transcriptWidth,
-            height: HUDTheme.headerHeight + 1 + HUDTranscript.bodyHeight(contentHeight: measuredContentHeight)
-        )
-        setMode(
-            .transcript(
-                text: trimmed,
-                delivery: delivery,
-                elapsed: elapsed,
-                destination: destination
-            ),
-            size: cardSize
-        )
+        setMode(mode, size: cardSize)
         present()
         let effectiveDwell = delivery == .pasted ? min(dwellSeconds, 3.5) : dwellSeconds
         startDwelling(duration: effectiveDwell)
@@ -890,19 +907,19 @@ final class HUD {
         actionHandler: (() -> Void)? = nil,
         dwell: TimeInterval? = nil
     ) {
+        let mode = HUDMode.message(text: text, symbol: symbol)
+        let size = CGSize(
+            width: Self.messageWidth(text: text, actionTitle: action),
+            height: HUDState.recordingHeight
+        )
+        leadCard(to: mode, size: size)
         isPreviewingVisualizer = false
         isPreviewingMaterial = false
         clearActionFeedback()
         clearLiveText()
         model.grammar = nil
         model.grammarWasLong = false
-        setMode(
-            .message(text: text, symbol: symbol),
-            size: CGSize(
-                width: Self.messageWidth(text: text, actionTitle: action),
-                height: HUDState.recordingHeight
-            )
-        )
+        setMode(mode, size: size)
         // Set after the mode, so the state change cannot clear the button that
         // belongs to the message it just moved to.
         if let action, let actionHandler {
@@ -978,6 +995,8 @@ final class HUD {
 
     /// Shows the island with a live simulated voice wave so a visualizer can be chosen by eye.
     func previewVisualizer(_ visualizer: HUDVisualizer) {
+        let size = CGSize(width: HUDState.recordingWidth, height: HUDState.recordingHeight)
+        leadCard(to: .recording(elapsed: "0:02"), size: size)
         // A demonstration is drawn on this thread from the script.
         endVisualizerTake(keepingHandoff: false)
         model.visualizer = visualizer
@@ -1018,12 +1037,9 @@ final class HUD {
         if frameModel.elapsedLabel != "0:02" {
             frameModel.elapsedLabel = "0:02"
         }
-        setMode(
-            .recording(elapsed: "0:02"),
-            size: CGSize(width: HUDState.recordingWidth, height: HUDState.recordingHeight)
-        )
+        setMode(.recording(elapsed: "0:02"), size: size)
         present()
-        lastTick = now
+        if !shellDraws { lastTick = now }
         // A still preview is a picture rather than a performance: there is no
         // movement to finish, so it stays until the person moves on from it.
         scheduleDismiss(in: reduceMotion ? nil : Self.previewDismissDelay)
@@ -1094,16 +1110,15 @@ final class HUD {
     /// - Parameter shortcut: the label of the record shortcut.
     func showReady(shortcut: String) {
         guard Self.canShowReady(over: model.mode, visible: model.isVisible) else { return }
+        let size = CGSize(width: HUDState.readyWidth, height: HUDState.readyHeight)
+        leadCard(to: .ready(shortcut: shortcut), size: size)
         isPreviewingVisualizer = false
         isPreviewingMaterial = false
         clearActionFeedback()
         clearLiveText()
         model.grammar = nil
         model.grammarWasLong = false
-        setMode(
-            .ready(shortcut: shortcut),
-            size: CGSize(width: HUDState.readyWidth, height: HUDState.readyHeight)
-        )
+        setMode(.ready(shortcut: shortcut), size: size)
         present()
         Log.shared.info("hud.ready.shown")
         scheduleReadyDismiss()
@@ -1177,6 +1192,7 @@ final class HUD {
 
     /// Hides the card.
     func hide() {
+        leadDeparture()
         // A take that is hidden settles on this thread, from the frame the
         // visualizer's thread drew last.
         endVisualizerTake()
@@ -1213,7 +1229,7 @@ final class HUD {
             Log.shared.info("hud.ready.hidden")
         }
         model.isVisible = false
-        ensureRenderingActive()
+        wakeTheLoopKeepingItsTime()
 
         if reduceMotion {
             contentSpring.snap(to: 0)
@@ -1258,6 +1274,7 @@ final class HUD {
         isPreviewingMaterial = false
         clearActionFeedback()
         panel.orderOut(nil)
+        if shellDraws { shellMotion.putAway(in: placement?.scene) }
         stopRendering()
     }
 
@@ -1432,6 +1449,11 @@ final class HUD {
         frameModel.presence = clamped
         model.emergence = value
         model.presence = clamped
+        if shellDraws, let scene = placement?.scene {
+            var appearance = shellAppearance()
+            appearance.emerge.snap(to: value)
+            shellMotion.pin(appearance, in: scene)
+        }
     }
 
     /// Sets the motion setting. The headless test uses it because the system's
@@ -1458,6 +1480,25 @@ final class HUD {
     private(set) var debugTickCount = 0
 
 #if DEBUG
+    /// Whether the Black card may be drawn on Core Animation. A test clears it to
+    /// measure the same card drawn by SwiftUI.
+    var debugAllowsShell = true {
+        didSet {
+            hostingView?.rootView = makeRootView()
+            syncShell()
+        }
+    }
+
+    /// Lets a card off the screens stop its frame loop at rest, as one on a
+    /// display does.
+    var debugSleepsOffscreen = false
+
+    /// Whether the frame loop has stopped under a still card.
+    var debugLoopSleeps: Bool { isRenderLoopSleepingForStaticIdle }
+
+    /// What plays the Black card's motion, for the headless tests.
+    var debugShellMotion: HUDShellMotion { shellMotion }
+
     /// The model a frame-pacing measurement renders from.
     var debugModel: HUDModel { model }
 
@@ -1609,7 +1650,154 @@ final class HUD {
 
     // MARK: - The loop
 
+    /// Whether the card's shape is drawn on Core Animation.
+    ///
+    /// It is for the Black material on a display. Liquid Glass can only be
+    /// drawn by SwiftUI, and so is a card the panel found no display for.
+    private var shellDraws: Bool {
+        shellAllowed && model.material == .black && placement != nil
+    }
+
+    private var shellAllowed: Bool {
+        #if DEBUG
+        debugAllowsShell
+        #else
+        true
+        #endif
+    }
+
+    /// The springs as the shell plays them, with the order to go home that a
+    /// departing card's shape is still due.
+    private func shellAppearance() -> HUDShellMotion.Appearance {
+        var emerge = emergeSpring
+        var departure: HUDMotionScore.Departure?
+        if let dismissal, !dismissal.shapeStarted, !reduceMotion {
+            departure = HUDMotionScore.Departure(delay: min(
+                HUDMotionScore.departureDelay(content: contentSpring),
+                max(0, 0.12 - dismissal.elapsed)
+            ))
+        }
+        // The crossfade writes the spring's value and leaves its target alone.
+        if reduceMotion { emerge.to(target: reduceFade.target) }
+        return HUDShellMotion.Appearance(
+            emerge: emerge,
+            content: contentSpring,
+            fade: reduceMotion ? reduceFade : nil,
+            departure: departure
+        )
+    }
+
+    /// Hands the card to the shell or back to SwiftUI when the material or the
+    /// display it is on changes.
+    private func syncShell() {
+        guard shellDraws, let scene = placement?.scene else {
+            shellMotion.release()
+            return
+        }
+        guard shellMotion.shell.isHidden else { return }
+        if model.isVisible || dismissal != nil {
+            if model.isVisible { wakeTheLoopKeepingItsTime() }
+            shellMotion.take(shellAppearance(), size: model.cardSize, in: scene, now: lastTick ?? CACurrentMediaTime())
+        } else {
+            shellMotion.shell.isHidden = false
+            shellMotion.putAway(in: scene)
+        }
+    }
+
+    /// Puts the shape of the next card in motion before anything else is done
+    /// for it.
+    ///
+    /// Every function that shows a card calls this first. The commit at the end
+    /// is what makes the order matter: once the model has been written, a
+    /// commit lays the new content out before it returns, and the shape would
+    /// stand still for as long as that takes.
+    ///
+    /// - Parameters:
+    ///   - mode: the card that is about to be shown.
+    ///   - size: its size.
+    private func leadCard(to mode: HUDMode, size: CGSize) {
+        guard model.material == .black, shellAllowed, !model.isVisible || !Self.sameKind(mode, model.mode) else { return }
+        let now = CACurrentMediaTime()
+        catchUp(to: now)
+        dismissal = nil
+        if !model.isVisible {
+            placePanel()
+            panel.ignoresMouseEvents = true
+        }
+        guard shellDraws, let scene = placement?.scene else { return }
+        aimAppearanceAtRest()
+        contentSpring.snap(to: 0)
+        contentSpring.to(target: 1, duration: 0.34, bounce: 0.10)
+        if !panel.isVisible { panel.orderFrontRegardless() }
+        shellMotion.lead(shellAppearance(), to: size, in: scene, now: now)
+        ledAt = now
+        CATransaction.flush()
+    }
+
+    /// Puts the departure of the card in motion before the hide writes the model.
+    private func leadDeparture() {
+        guard shellDraws, model.isVisible, let scene = placement?.scene else { return }
+        let now = CACurrentMediaTime()
+        catchUp(to: now)
+        if reduceMotion {
+            reduceFade.to(0)
+        } else {
+            contentSpring.to(target: 0, duration: 0.12, bounce: 0)
+            dismissal = Dismissal(elapsed: 0, shapeStarted: false)
+        }
+        shellMotion.lead(shellAppearance(), to: nil, in: scene, now: now)
+        // The loop may be asleep under a still card, and then this is the
+        // moment the departure is timed from.
+        lastTick = now
+        CATransaction.flush()
+    }
+
+    /// Tells the shell that a card that stays up is about to change size.
+    private func sizeWillChange(to size: CGSize) {
+        guard shellDraws, model.isVisible else { return }
+        shellMotion.sizeWillChange(shellAppearance(), to: size)
+    }
+
+    /// Moves the springs to a moment between two frames.
+    private func catchUp(to now: CFTimeInterval) {
+        guard shellDraws, let last = lastTick, now > last else { return }
+        lastTick = now
+        #if DEBUG
+        if debugAppearanceHeld { return }
+        #endif
+        advanceShell(by: now - last)
+    }
+
+    /// Moves the springs by all of the time that passed, however long that was.
+    ///
+    /// The render server did not wait for this thread, so a stall may not be cut
+    /// short here as it is where this thread draws the motion. The steps keep
+    /// the order of a departure, words first and then the shape.
+    private func advanceShell(by dt: Double) {
+        var remaining = min(max(dt, 0), HUDMotionScore.longest * 2)
+        shellMotion.advance(by: remaining)
+        while remaining > 0 {
+            let step = min(remaining, 1.0 / 60)
+            advanceAppearance(by: step)
+            remaining -= step
+        }
+    }
+
+    /// Sends the springs of the appearance to a card at rest.
+    private func aimAppearanceAtRest() {
+        if reduceMotion {
+            reduceFade.to(1)
+        } else if poursFromTheNotch {
+            emergeSpring.to(target: 1, duration: 0.65, bounce: 0.12)
+        } else {
+            emergeSpring.to(target: 1, duration: 0.36, bounce: 0.16)
+        }
+    }
+
     private func present() {
+        if shellDraws, ledAt == nil, !model.isVisible { leadCard(to: model.mode, size: model.cardSize) }
+        let ledAt = ledAt
+        self.ledAt = nil
         cancelWarmUpFirstUse()
         hideTask?.cancel()
         hideTask = nil
@@ -1622,6 +1810,8 @@ final class HUD {
         stopPointerTracking()
 
         let now = CACurrentMediaTime()
+        // A new display goes on with the motion from the moment it was led.
+        if let ledAt { lastTick = ledAt }
         // The user may have moved to another display, or a display may have
         // been unplugged, since the last time the card was up. Place it again
         // before it is ordered front, so it can never appear off-screen.
@@ -1635,7 +1825,7 @@ final class HUD {
         panel.orderFrontRegardless()
         verifyPanelVisibility()
         model.isVisible = true
-        lastTick = nil
+        if ledAt == nil, !shellDraws { lastTick = nil }
         lastWakeTimestamp = nil
         presentedAt = now
         hasRenderedSincePresent = false
@@ -1659,13 +1849,9 @@ final class HUD {
             contentSpring.snap(to: 1)
             frameModel.content = 1
             model.content = 1
-            reduceFade.to(1)
-        } else {
-            if poursFromTheNotch {
-                emergeSpring.to(target: 1, duration: 0.65, bounce: 0.12)
-            } else {
-                emergeSpring.to(target: 1, duration: 0.36, bounce: 0.16)
-            }
+        }
+        aimAppearanceAtRest()
+        if !reduceMotion {
             if contentSpring.target < 1 {
                 contentSpring.to(target: 1, duration: 0.34, bounce: 0.10)
             }
@@ -2472,8 +2658,23 @@ final class HUD {
         startRendering()
     }
 
+    /// Starts the frame loop again for a motion that is already playing.
+    ///
+    /// The motion is timed from when it was handed to the render server, so the
+    /// first frame has to count the time since then.
+    private func wakeTheLoopKeepingItsTime() {
+        let last = lastTick
+        ensureRenderingActive()
+        if shellDraws { lastTick = last }
+    }
+
     private func sleepRenderLoopIfStaticIdle() {
-        guard !offscreen, model.isVisible else { return }
+        #if DEBUG
+        let sleeps = !offscreen || debugSleepsOffscreen
+        #else
+        let sleeps = !offscreen
+        #endif
+        guard sleeps, model.isVisible else { return }
         isRenderLoopSleepingForStaticIdle = true
         renderLoop.stop()
         lastTick = nil
@@ -2566,6 +2767,7 @@ final class HUD {
         model.emergence = 1
         model.presence = 1
         model.content = 1
+        if shellDraws { shellMotion.showContent(shellAppearance(), now: CACurrentMediaTime()) }
         debugFallbackCount += 1
         Log.shared.warn("hud.render.fallback", [
             "elapsed_ms": .double(elapsed),
@@ -2612,19 +2814,28 @@ final class HUD {
             ])
         }
 
-        let dt = lastTick.map { min(max(now - $0, 0), 0.1) } ?? 0
-        lastTick = now
+        let passed = lastTick.map { max(now - $0, 0) } ?? 0
+        let dt = min(passed, 0.1)
+        lastTick = max(now, lastTick ?? now)
         if case .recording = model.mode, model.isVisible, !frameStats.isRecording {
             frameStats.start(backend: renderLoop.activeBackend.rawValue)
         }
 
         #if DEBUG
-        if !debugAppearanceHeld {
+        let advances = !debugAppearanceHeld
+        #else
+        let advances = true
+        #endif
+        if shellDraws {
+            if advances { advanceShell(by: passed) }
+            if debugHoldTheEntrance, let scene = placement?.scene {
+                shellMotion.pin(shellAppearance(), in: scene)
+            } else if advances {
+                shellMotion.frame(shellAppearance(), now: now)
+            }
+        } else if advances {
             advanceAppearance(by: dt)
         }
-        #else
-        advanceAppearance(by: dt)
-        #endif
         if case .transcript = model.mode, model.rewrite?.showsChips == true {
             restoreTheRailsOpeningPosition(now: now)
         }
@@ -2842,6 +3053,7 @@ final class HUD {
            !isWorking,
            !isTranscriptAnimating,
            frameModel.reveal <= 0,
+           !shellDraws || shellMotion.isSettled,
            !showsRewriteChips || railPositionRestored {
             sleepRenderLoopIfStaticIdle()
         }
@@ -2900,16 +3112,22 @@ final class HUD {
         if reduceMotion {
             reduceFade.advance(dt)
             if reduceFade.isResting { reduceFade.snap(to: reduceFade.target) }
+            // Motion can be allowed again while a card is up, which must stay up.
+            emergeSpring.to(target: reduceFade.target)
             emergeSpring.snap(to: reduceFade.value)
             writeFrame(reduceFade.value, to: \.emergence)
             writeFrame(reduceFade.value, to: \.presence)
         } else {
+            // Motion can be reduced while a card is up, and its fade starts here.
+            reduceFade.snap(to: emergeSpring.target)
             emergeSpring.advance(dt)
             if emergeSpring.isResting { emergeSpring.snap(to: emergeSpring.target) }
             writeFrame(emergeSpring.value, to: \.emergence)
             writeFrame(min(max(emergeSpring.value, 0), 1), to: \.presence)
         }
-        contentSpring.advance(dt)
+        // The words wait for their layout on the render server, and their clock
+        // starts when they are shown.
+        if !(shellDraws && shellMotion.contentWaits) { contentSpring.advance(dt) }
         if contentSpring.isResting { contentSpring.snap(to: contentSpring.target) }
         writeFrame(min(max(contentSpring.value, 0), 1), to: \.content)
 
@@ -3855,6 +4073,8 @@ final class HUD {
             // the frame the visualizer's thread drew last.
             endVisualizerTake()
         }
+        if changed, model.isVisible, ledAt == nil { leadCard(to: mode, size: size) }
+        if ledAt == nil { sizeWillChange(to: size) }
         if changed { FrameDropMonitor.shared.mark("mode") }
         if model.cardSize != size { FrameDropMonitor.shared.mark("card") }
         model.mode = mode
@@ -4027,6 +4247,11 @@ final class HUD {
         if changed {
             hostingView?.rootView = makeRootView()
             FrameDropMonitor.shared.mark("rebuilt")
+            syncShell()
+            if shellDraws {
+                if model.isVisible { wakeTheLoopKeepingItsTime() }
+                shellMotion.resume(shellAppearance(), in: placement.scene, now: lastTick ?? CACurrentMediaTime())
+            }
         }
         FrameDropMonitor.shared.mark("placed")
         // A new display can mean a new refresh rate or backing scale, which the
@@ -4247,7 +4472,9 @@ final class HUD {
         }
         ensureRenderingActive()
         guard case .transcript(let text, _, _, _) = model.mode else { return }
-        model.cardSize = Self.transcriptSize(text: text, rewrite: card)
+        let size = Self.transcriptSize(text: text, rewrite: card)
+        sizeWillChange(to: size)
+        model.cardSize = size
         guard let card else {
             // The rail is gone with the layer, so a gesture that belonged to it
             // cannot carry into whatever the card shows next.

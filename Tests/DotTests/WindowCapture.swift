@@ -281,6 +281,55 @@ enum WindowCapture {
         scale == scale.rounded() ? String(Int(scale)) : String(Double(scale))
     }
 
+    /// The extent of the opaque pixels through the middle of a window, in pixels.
+    ///
+    /// It reads the middle column and the row half way down what it finds, so it
+    /// is cheap enough to follow a card in motion from another thread.
+    ///
+    /// - Parameter window: the window's number.
+    /// - Returns: the box from the window's top left, or zero for an empty picture.
+    static func outline(of window: CGWindowID) -> CGRect {
+        guard let image = windowImage(window), image.width > 1, image.height > 1 else { return .zero }
+        let width = image.width
+        let height = image.height
+        func strip(_ size: CGSize, _ rect: CGRect) -> [UInt8] {
+            var pixels = [UInt8](repeating: 0, count: Int(size.width * size.height) * 4)
+            pixels.withUnsafeMutableBytes { raw in
+                let context = CGContext(
+                    data: raw.baseAddress,
+                    width: Int(size.width),
+                    height: Int(size.height),
+                    bitsPerComponent: 8,
+                    bytesPerRow: Int(size.width) * 4,
+                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )
+                context?.draw(image, in: rect)
+            }
+            return pixels
+        }
+        // A shadow is at most 0.55 opaque, which is 140 of 255.
+        func opaque(_ pixels: [UInt8]) -> ClosedRange<Int>? {
+            let hits = stride(from: 3, to: pixels.count, by: 4).filter { pixels[$0] > 150 }
+            guard let first = hits.first, let last = hits.last else { return nil }
+            return first / 4 ... last / 4
+        }
+        let full = CGSize(width: width, height: height)
+        let column = strip(
+            CGSize(width: 1, height: height),
+            CGRect(origin: CGPoint(x: -width / 2, y: 0), size: full)
+        )
+        guard let tall = opaque(column) else { return .zero }
+        // The buffer's first row is the top of the picture; drawing counts from the bottom.
+        let middle = height - 1 - (tall.lowerBound + tall.upperBound) / 2
+        let row = strip(
+            CGSize(width: width, height: 1),
+            CGRect(origin: CGPoint(x: 0, y: -middle), size: full)
+        )
+        guard let wide = opaque(row) else { return .zero }
+        return CGRect(x: wide.lowerBound, y: tall.lowerBound, width: wide.count, height: tall.count)
+    }
+
     /// The one call that returns the composited window, out of the framework.
     private static func windowImage(_ window: CGWindowID) -> CGImage? {
         typealias CreateImage = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
