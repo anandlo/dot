@@ -29,7 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     init(
         hud: HUD = HUD(),
         recorder: Recorder = Recorder(),
-        historyURL: URL = HistoryStore.defaultURL(),
+        historyURL: URL = AppDelegate.launchFileURL(HistoryStore.defaultURL()),
         access: CredentialAccessEnvironment = .live,
         endpoints: CredentialEndpointEnvironment = .live,
         readsStoredConfiguration: Bool = true,
@@ -821,7 +821,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// leave the app on a provider that was deleted.
     private func loadConfiguration() {
         let loaded = ProviderMigration.loadConfiguration(
-            from: DotConfig.defaultURL(),
+            from: Self.launchFileURL(DotConfig.defaultURL()),
             probe: injectedLaunchProbe
         )
         config = loaded.config
@@ -4388,14 +4388,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The file a launch logs to.
     ///
-    /// A test process that drives the launch gets a file of its own. It shares
-    /// the Mac with the person running it, and lines it wrote into their log
-    /// would read as their own app's frames, takes and stalls.
+    /// Lines a test wrote into the person's log would read as their own app's
+    /// frames, takes and stalls.
     static func launchLogURL(underTest: Bool = SingleInstance.runsUnderXCTest()) -> URL {
-        guard underTest else { return Log.defaultURL() }
+        launchFileURL(Log.defaultURL(), underTest: underTest)
+    }
+
+    /// The file this process uses in place of one of the person's own.
+    ///
+    /// A test process shares the Mac with the person running it, so its log,
+    /// configuration and history go to a folder of its own.
+    static func launchFileURL(_ url: URL, underTest: Bool = SingleInstance.runsUnderXCTest()) -> URL {
+        guard underTest else { return url }
         return FileManager.default.temporaryDirectory
             .appendingPathComponent("DotTests-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
-            .appendingPathComponent(Log.fileName)
+            .appendingPathComponent(url.lastPathComponent)
     }
 
     /// Whether this process may claim the global shortcuts and the mouse
@@ -4664,9 +4671,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pendingSave?.cancel()
         pendingSave = nil
         let snapshot = config
+        let url = Self.launchFileURL(DotConfig.defaultURL())
         configSaveQueue.sync {
             do {
-                try snapshot.save()
+                try snapshot.save(to: url)
             } catch {
                 Log.shared.error("config.save.failed", ["error": .string(error.localizedDescription)])
             }
@@ -4678,9 +4686,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if Self.configurationSavesSuppressedForTesting { return }
         #endif
         let snapshot = config
+        let url = Self.launchFileURL(DotConfig.defaultURL())
         configSaveQueue.async {
             do {
-                try snapshot.save()
+                try snapshot.save(to: url)
             } catch {
                 Task { @MainActor in
                     Log.shared.error("config.save.failed", ["error": .string(error.localizedDescription)])
@@ -4757,6 +4766,20 @@ extension AppDelegate {
         configStore.config = value
         configStore.onWrite = onWrite
     }
+
+    /// Saves the configuration now, the way a finished take does, or once the
+    /// typing has stopped, the way a settings field does.
+    func saveConfigurationForTesting(debounced: Bool) {
+        debounced ? scheduleConfigurationSave() : saveConfiguration()
+    }
+
+    /// Reads the stored configuration, the way a launch does.
+    func loadConfigurationForTesting() {
+        loadConfiguration()
+    }
+
+    /// The configuration in memory.
+    var configurationForTesting: DotConfig { config }
 
     /// The transcript the last delivery stored after corrections.
     var lastTranscriptForTesting: String? { lastTranscript }
