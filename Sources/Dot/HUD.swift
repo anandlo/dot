@@ -997,7 +997,6 @@ final class HUD {
     func previewVisualizer(_ visualizer: HUDVisualizer) {
         let size = CGSize(width: HUDState.recordingWidth, height: HUDState.recordingHeight)
         leadCard(to: .recording(elapsed: "0:02"), size: size)
-        // A demonstration is drawn on this thread from the script.
         endVisualizerTake(keepingHandoff: false)
         model.visualizer = visualizer
         clearLiveText()
@@ -1021,25 +1020,14 @@ final class HUD {
         // of filling up from an empty history, and the trace it opens on is the
         // take the live frames below go on to draw rather than a second, different
         // voice measured by a second, different path.
-        let seedSeconds = Double(Waveform.historyLength) / Waveform.sampleRate
-        let feed = VisualizerFeed(
-            meter: meter,
-            from: now - seedSeconds,
-            level: { time in
-                DictationScript.level(at: Self.wrapped(time - now + Self.previewOffset, loop: DictationScript.loop))
-            },
-            bands: { time in
-                DictationScript.bands(at: Self.wrapped(time - now + Self.previewOffset, loop: DictationScript.loop))
-            }
-        )
-        feed.seed(to: now)
-        spectrum = feed.spectrum
+        spectrum = VisualizerCardDemonstration.seed(meter, startedAt: now)
         if frameModel.elapsedLabel != "0:02" {
             frameModel.elapsedLabel = "0:02"
         }
         setMode(.recording(elapsed: "0:02"), size: size)
         present()
         if !shellDraws { lastTick = now }
+        engageVisualizerPresenter(demonstration: .card(startedAt: now, reveal: reveal))
         // A still preview is a picture rather than a performance: there is no
         // movement to finish, so it stays until the person moves on from it.
         scheduleDismiss(in: reduceMotion ? nil : Self.previewDismissDelay)
@@ -1053,12 +1041,7 @@ final class HUD {
     static let previewDismissDelay: TimeInterval = DictationScript.loop
 
     /// Where inside the loop the demonstration starts.
-    ///
-    /// The script opens with a second of room before the first syllable, and the
-    /// card is at its most legible when the voice begins a moment after the card
-    /// has arrived, so the clock starts four tenths of a second in: on the breath
-    /// before the first word, with the seeded history behind it already speaking.
-    static let previewOffset: Double = 0.4
+    static let previewOffset: Double = VisualizerCardDemonstration.offset
 
     /// The moment of the demonstration a clock reading sits at.
     ///
@@ -1067,8 +1050,7 @@ final class HUD {
     ///   - startedAt: the moment the preview started.
     /// - Returns: the position in the loop, in seconds.
     static func previewPhase(now: TimeInterval, startedAt: TimeInterval) -> Double {
-        let elapsed = max(0, now - startedAt) + previewOffset
-        return elapsed.truncatingRemainder(dividingBy: DictationScript.loop)
+        VisualizerCardDemonstration.phase(now: now, startedAt: startedAt)
     }
 
     /// A moment of the demonstration, brought back inside its loop.
@@ -2872,7 +2854,7 @@ final class HUD {
 
         let nextLevel: Double
         if case .recording = model.mode, model.isVisible {
-            if isPreviewingVisualizer {
+            if isPreviewingVisualizer, !drivesVisualizer {
                 let previewTime = Self.previewPhase(now: now, startedAt: recordingStartedAt)
                 let voice = DictationScript.level(at: previewTime)
                 meter.push(decibels: VisualizerFeed.decibels(for: voice), now: now)
@@ -2883,10 +2865,13 @@ final class HUD {
                     frameModel.elapsedLabel = nextElapsed
                 }
             } else if drivesVisualizer {
-                // The visualizer's thread feeds the meter from the microphone;
-                // the card shows the level of the frame it drew last.
+                // The visualizer's thread feeds the meter, from the microphone
+                // or the script; the card shows the level of the frame it drew
+                // last.
                 nextLevel = presenterValues?.level ?? frameModel.level
-                let nextElapsed = HUDClock.string(for: now - recordingStartedAt)
+                let nextElapsed = HUDClock.string(
+                    for: now - recordingStartedAt + (isPreviewingVisualizer ? 2 : 0)
+                )
                 if frameModel.elapsedLabel != nextElapsed {
                     frameModel.elapsedLabel = nextElapsed
                 }
@@ -3600,10 +3585,17 @@ final class HUD {
     /// same calibration. This thread draws the take from its own meter until
     /// it sees that thread showing frames the display reported on screen, so
     /// a take never starts on a blank or a still card.
-    private func engageVisualizerPresenter() {
-        guard let presenter = visualizerPresenter, !Self.presenterDisabled, !isPreviewingVisualizer else { return }
+    ///
+    /// - Parameter demonstration: the scripted performance to draw instead of
+    ///   the microphone, which no calibration applies to.
+    private func engageVisualizerPresenter(demonstration: VisualizerDemonstration? = nil) {
+        guard let presenter = visualizerPresenter, !Self.presenterDisabled else { return }
         presenterHandoffPending = false
-        presenter.beginTake(calibration: calibration)
+        if let demonstration {
+            presenter.beginTake(calibration: nil, demonstration: demonstration, surface: .cardDemo)
+        } else {
+            presenter.beginTake(calibration: calibration)
+        }
         presenterDrivesTake = true
         presenterPresentedEpoch = -1
         presenterTakeShown = false
@@ -3751,7 +3743,7 @@ final class HUD {
             // stops presenting after a restart falls back and counts towards
             // the same streak as a take that never presented.
             presenterPresentedEpoch = reading.epoch
-            Self.noPresentationStreak = 0
+            if visualizerPresenter?.currentConfig.demonstration == nil { Self.noPresentationStreak = 0 }
         }
         let sink = frameModel.visualizerSink
         if reading.isShowing {
@@ -3957,15 +3949,20 @@ final class HUD {
         guard presenterDrivesTake else { return }
         // A take the thread drew nothing for and a take the display never
         // showed are the same count: the thread put nothing on the screen.
+        // A demonstration's do not count, so choosing a style in Settings never
+        // decides how the recordings after it are drawn.
+        let isDemonstration = visualizerPresenter?.currentConfig.demonstration != nil
         if reason == "no_presentation" || reason == "no_commit" {
-            Self.noPresentationStreak += 1
+            if !isDemonstration { Self.noPresentationStreak += 1 }
             if Self.noPresentationStreak >= Self.noPresentationLimit {
                 Self.presenterDisabled = true
             }
         } else {
             Self.presenterDisabled = true
         }
+        let surface: VisualizerPresenterSurface = isDemonstration ? .cardDemo : .take
         Log.shared.warn("visualizer.presenter.fallback", [
+            "surface": .string(surface.rawValue),
             "reason": .string(reason),
             "consecutive": .int(Self.noPresentationStreak),
             "sticky": .bool(Self.presenterDisabled),

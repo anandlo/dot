@@ -3,6 +3,13 @@ import Foundation
 import QuartzCore
 import os
 
+/// Where a presenter's take is shown, as its frame line names it.
+enum VisualizerPresenterSurface: String, Sendable {
+    case take
+    case cardDemo = "card_demo"
+    case tileDemo = "tile_demo"
+}
+
 /// The visualizer's frames, measured where they reach the screen.
 ///
 /// The owner judges the visualizer by his own takes, so each take ends with one
@@ -41,7 +48,7 @@ final class VisualizerPresenterStatistics: Sendable {
 
     private static let presentedCounter = OSAllocatedUnfairLock(initialState: 0)
 
-    /// Every frame a presenter has put on screen since launch.
+    /// Every frame the island's presenter has put on screen since launch.
     ///
     /// It only grows. `FrameDropMonitor` and `MainThreadHeartbeat` read it at
     /// both ends of a gap, so their lines can say how many visualizer frames
@@ -67,6 +74,7 @@ final class VisualizerPresenterStatistics: Sendable {
         /// for an earlier take is not counted here: a drawable of the take
         /// before can still be in flight when the next take begins.
         var take = 0
+        var surface = VisualizerPresenterSurface.take
         /// When the take began, on the media clock, for the two firsts below.
         var startedAt: CFTimeInterval = 0
         var presented = 0
@@ -141,6 +149,12 @@ final class VisualizerPresenterStatistics: Sendable {
     }
 
     private let window = OSAllocatedUnfairLock(initialState: Window())
+    /// Whether these frames count in ``presentedFrames``.
+    private let countsPresentedFrames: Bool
+
+    init(countsPresentedFrames: Bool = true) {
+        self.countsPresentedFrames = countsPresentedFrames
+    }
 
     /// How long each switch between the two layers took, in milliseconds,
     /// the last 1024 of them.
@@ -165,11 +179,17 @@ final class VisualizerPresenterStatistics: Sendable {
     ///   - now: when the take began, on the media clock.
     ///   - take: which take the window measures; frames and reports that name
     ///     another take are not counted in it.
-    func beginTake(now: CFTimeInterval = CACurrentMediaTime(), take: Int = 0) {
+    ///   - surface: where the take is shown.
+    func beginTake(
+        now: CFTimeInterval = CACurrentMediaTime(),
+        take: Int = 0,
+        surface: VisualizerPresenterSurface = .take
+    ) {
         window.withLock {
             $0.reset(active: true)
             $0.startedAt = now
             $0.take = take
+            $0.surface = surface
         }
     }
 
@@ -213,7 +233,7 @@ final class VisualizerPresenterStatistics: Sendable {
         take: Int = 0
     ) {
         guard time > 0 else { return }
-        Self.presentedCounter.withLock { $0 += 1 }
+        if countsPresentedFrames { Self.presentedCounter.withLock { $0 += 1 } }
         window.withLock { window in
             guard window.active, window.take == take else { return }
             if window.firstPresentedAt == nil { window.firstPresentedAt = reportedAt }
@@ -262,15 +282,16 @@ final class VisualizerPresenterStatistics: Sendable {
     /// - Returns: the summary, or `nil` when no take was being measured.
     @discardableResult
     func finishTake() -> Summary? {
-        let finished: Snapshot? = window.withLock { window in
+        let finished: (Snapshot, VisualizerPresenterSurface)? = window.withLock { window in
             guard window.active else { return nil }
             let snapshot = window.snapshot
             window.reset(active: false)
-            return snapshot
+            return (snapshot, window.surface)
         }
-        guard let finished else { return nil }
-        let summary = Self.summary(of: finished)
+        guard let (snapshot, surface) = finished else { return nil }
+        let summary = Self.summary(of: snapshot)
         Log.shared.info("visualizer.presenter.frames", [
+            "surface": .string(surface.rawValue),
             "presented": .int(summary.presented),
             "interval_p50_ms": .double(summary.intervalP50),
             "interval_p95_ms": .double(summary.intervalP95),

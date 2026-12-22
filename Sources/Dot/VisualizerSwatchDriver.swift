@@ -3,33 +3,46 @@ import DotCore
 import QuartzCore
 import SwiftUI
 
-/// Drives the animated visualizer swatch in Settings using a monotonic
-/// `CADisplayLink` (`HUDRenderLoop`) instead of wall-clock `TimelineView`.
+/// Drives the animated visualizer swatch in Settings.
 ///
-/// Pushes frames directly into `frameSink` for the synchronous `CALayer` without
-/// invalidating any SwiftUI views on `SettingsView` or the Appearance page.
+/// The visualizer's own thread draws it, so it keeps moving while Settings lays
+/// itself out. A monotonic `CADisplayLink` on the main thread (`HUDRenderLoop`)
+/// draws it until the display has shown a frame of that thread, and wherever
+/// that thread cannot show one: off the screens, scrolled out of view, or after
+/// it failed.
+///
+/// Either way frames bypass SwiftUI and invalidate no view of `SettingsView` or
+/// the Appearance page.
 @MainActor
 final class VisualizerSwatchDriver: ObservableObject {
     /// Where inside the dictation script the swatch demonstration opens.
-    static let startOffset: Double = VisualizerTile.stillTime
+    static let startOffset: Double = VisualizerTilePerformance.startOffset
     /// Maximum frame delta applied per tick so wakeups or window moves never
     /// cause the feed to jump ahead and trigger a reset.
-    static let maxFrameDelta: Double = 1.0 / 15.0
-    /// Extra history seeded ahead of the opening frame so wide tiles open full.
-    private static let seedLeadSeconds: Double = 3.0
+    static let maxFrameDelta: Double = VisualizerTilePerformance.maxFrameDelta
+    /// How many times in a row the thread may show nothing before the driver
+    /// stops asking it, until something changes what the tile is shown on.
+    private static let noPresentationLimit = 3
 
-    private(set) var history: [Double] = []
-    private(set) var spectrumHistory: [AudioSpectrumFrame] = []
-    private(set) var phase: Double = 0
-    private(set) var time: Double = VisualizerSwatchDriver.startOffset
+    /// The performance as the main thread last drew it. It stands still while
+    /// the visualizer's thread shows the tile.
+    private var performance = VisualizerTilePerformance()
+
+    var history: [Double] { performance.feed.history }
+    var spectrumHistory: [AudioSpectrumFrame] { performance.feed.ring }
+    var phase: Double { performance.feed.phase }
+    var time: Double { performance.feed.time }
 
     let frameSink = VisualizerFrameSink()
     private let renderLoop = HUDRenderLoop()
-    private var feed: VisualizerFeed?
-    private var lastWrittenSamples = -1
-    private var windowSpanDB = HUDWaveform.Stardust.defaultSpanDB
-    private var lastTick: CFTimeInterval?
-    private var elapsed: Double = 0
+    private let presenterEnvironment: VisualizerPresenter.Environment
+    private var presenter: VisualizerPresenter?
+    /// The view the tile's frames are shown in.
+    private weak var tileView: LiveVisualizerNSView?
+    /// Whether the visualizer's thread has a take of the tile open.
+    private var isThreadEngaged = false
+    private var isThreadDisabled = false
+    private var noPresentationStreak = 0
     private weak var hostView: NSView?
     private weak var observedWindow: NSWindow?
     private var activeVisualizer: HUDVisualizer?
@@ -37,8 +50,10 @@ final class VisualizerSwatchDriver: ObservableObject {
     private var isHeadless = false
     private var isWindowVisible = true
     private var isAppHidden = false
+    private var areDisplaysAsleep = false
     nonisolated(unsafe) private var windowObservers: [NSObjectProtocol] = []
     nonisolated(unsafe) private var appObservers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var workspaceObservers: [NSObjectProtocol] = []
     nonisolated(unsafe) private var latencyActivity: NSObjectProtocol?
 
     var debugActiveClockCount: Int {
@@ -49,14 +64,32 @@ final class VisualizerSwatchDriver: ObservableObject {
         renderLoop.activeBackend
     }
 
+    var debugPresenter: VisualizerPresenter? { presenter }
+    var debugThreadShows: Bool { threadShows }
+
     private var isCountedAsFrameSource = false
 
-    init() {
+    /// What the tile's presenter runs with in the app.
+    static var tilePresenterEnvironment: VisualizerPresenter.Environment {
+        var environment = VisualizerPresenter.Environment()
+        environment.canvasSize = VisualizerTilePerformance.maximumSize
+        environment.countsPresentedFrames = false
+        return environment
+    }
+
+    convenience init() {
+        self.init(presenterEnvironment: Self.tilePresenterEnvironment)
+    }
+
+    init(presenterEnvironment: VisualizerPresenter.Environment) {
+        self.presenterEnvironment = presenterEnvironment
         renderLoop.wakeProvider = { [weak self] in
             guard let self, let view = self.hostView, let window = view.window else { return nil }
             return (view, Self.screenID(of: window.screen))
         }
-        seedInitialState()
+        frameSink.onPresentationViewChange = { [weak self] view, attached in
+            self?.tileViewDidChange(view, attached: attached)
+        }
     }
 
     deinit {
@@ -69,25 +102,13 @@ final class VisualizerSwatchDriver: ObservableObject {
         for observer in appObservers {
             NotificationCenter.default.removeObserver(observer)
         }
+        for observer in workspaceObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
     }
 
     func currentFrame(visualizer: HUDVisualizer, material: HUDMaterial) -> VisualizerFrame {
-        VisualizerFrame(
-            visualizer: visualizer,
-            material: material,
-            history: history,
-            spectrumHistory: spectrumHistory,
-            time: time,
-            level: 0.68,
-            phase: phase,
-            pulse: 0.25,
-            ceiling: 1,
-            writtenSamples: lastWrittenSamples >= 0 ? lastWrittenSamples : nil,
-            windowSpanDB: windowSpanDB,
-            reveal: 1,
-            reduceMotion: false,
-            highlight: true
-        )
+        performance.frame(visualizer: visualizer, material: material)
     }
 
     func configure(activeVisualizer: HUDVisualizer?, isRunning: Bool, headless: Bool) {
@@ -97,17 +118,17 @@ final class VisualizerSwatchDriver: ObservableObject {
         self.isHeadless = headless
 
         if headless {
-            stopLoop()
+            standStill()
             if visualizerChanged {
-                seedInitialState()
+                restartPerformance()
             }
             return
         }
 
         installAppObserversIfNeeded()
 
-        if visualizerChanged || feed == nil {
-            seedInitialState()
+        if visualizerChanged {
+            restartPerformance()
         }
 
         updateLoopState()
@@ -117,6 +138,7 @@ final class VisualizerSwatchDriver: ObservableObject {
         self.hostView = hostView
         if observedWindow !== hostView?.window {
             installWindowObservers(for: hostView?.window)
+            noPresentationStreak = 0
         }
         refreshWindowState()
         updateLoopState()
@@ -124,7 +146,9 @@ final class VisualizerSwatchDriver: ObservableObject {
 
     func stop() {
         shouldRun = false
-        stopLoop()
+        standStill()
+        presenter?.shutdown()
+        presenter = nil
         removeWindowObservers()
         removeAppObservers()
         hostView = nil
@@ -134,66 +158,58 @@ final class VisualizerSwatchDriver: ObservableObject {
         tick(now: now)
     }
 
-    private func seedInitialState() {
-        let seeded = VisualizerFeed.seeded(at: Self.startOffset, leadSeconds: Self.seedLeadSeconds)
-        feed = seeded
-        elapsed = 0
-        lastTick = nil
-        lastWrittenSamples = -1
-        publish(from: seeded)
+    /// Starts the performance over, as a newly chosen visualizer does.
+    private func restartPerformance() {
+        disengageThread()
+        noPresentationStreak = 0
+        performance = VisualizerTilePerformance()
+        publish()
     }
 
     private func tick(now: CFTimeInterval) {
         guard shouldRun, !isHeadless else { return }
-        if feed == nil {
-            seedInitialState()
+        if threadShows {
+            noPresentationStreak = 0
+            stopLoop()
+            return
         }
-        guard let feed else { return }
-        let dt = lastTick.map { min(max(now - $0, 0), Self.maxFrameDelta) } ?? 0
-        lastTick = now
-        elapsed += dt
-        feed.advance(to: Self.startOffset + elapsed)
-        publish(from: feed)
+        performance.advance(to: now)
+        publish()
+        // A tile that scrolls into view, or whose first frames were not shown,
+        // goes to the visualizer's thread from here.
+        if !isThreadEngaged { engageThread() }
     }
 
-    private func publish(from feed: VisualizerFeed) {
-        let written = feed.meter.writtenSamples
-        if written != lastWrittenSamples || history.isEmpty || spectrumHistory.isEmpty {
-            lastWrittenSamples = written
-            feed.meter.copyOrderedHistory(into: &history)
-            windowSpanDB = feed.meter.windowSpanDB
-            feed.spectrum.copyOrderedRing(into: &spectrumHistory)
-        }
-        let nextPhase = feed.phase
-        if phase != nextPhase {
-            phase = nextPhase
-        }
-        let nextTime = feed.time
-        if time != nextTime {
-            time = nextTime
-        }
+    private func publish() {
         if let visualizer = activeVisualizer {
             frameSink.push(currentFrame(visualizer: visualizer, material: .black))
         }
     }
 
     private func updateLoopState() {
-        let canAnimate = shouldRun && !isHeadless && isWindowVisible && !isAppHidden
+        let canAnimate = shouldRun && !isHeadless && isWindowVisible && !isAppHidden && !areDisplaysAsleep
         guard canAnimate else {
-            stopLoop()
+            standStill()
             return
-        }
-        guard !renderLoop.isRunning else { return }
-        lastTick = nil
-        if !isCountedAsFrameSource {
-            isCountedAsFrameSource = true
-            FrameDropMonitor.shared.begin("swatch")
         }
         if latencyActivity == nil {
             latencyActivity = ProcessInfo.processInfo.beginActivity(
                 options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
                 reason: "Animate the visualizer swatch"
             )
+        }
+        engageThread()
+        guard !threadShows, !renderLoop.isRunning else { return }
+        if isThreadEngaged, let publication = presenter?.reading().publication {
+            takeUp(from: publication)
+        }
+        startLoop()
+    }
+
+    private func startLoop() {
+        if !isCountedAsFrameSource {
+            isCountedAsFrameSource = true
+            FrameDropMonitor.shared.begin("swatch")
         }
         let screenID = Self.screenID(of: hostView?.window?.screen)
         renderLoop.start(
@@ -205,17 +221,138 @@ final class VisualizerSwatchDriver: ObservableObject {
         }
     }
 
+    /// Stops the main thread's clock.
     private func stopLoop() {
         renderLoop.stop()
-        lastTick = nil
+        performance.resetTimebase()
         if isCountedAsFrameSource {
             isCountedAsFrameSource = false
             FrameDropMonitor.shared.end("swatch")
         }
+    }
+
+    /// Stops both clocks and holds the tile where it is.
+    private func standStill() {
+        disengageThread()
+        stopLoop()
         if let latencyActivity {
             ProcessInfo.processInfo.endActivity(latencyActivity)
             self.latencyActivity = nil
         }
+    }
+
+    // MARK: - The visualizer's own thread
+
+    /// Whether the visualizer's thread has the tile, so this thread draws none.
+    private var threadShows: Bool {
+        isThreadEngaged && presenter?.reading().isShowing == true
+    }
+
+    private func tileViewDidChange(_ view: LiveVisualizerNSView, attached: Bool) {
+        if attached {
+            tileView = view
+        } else if tileView === view {
+            tileView = nil
+        } else {
+            return
+        }
+        updateLoopState()
+    }
+
+    /// Hands the tile to the visualizer's thread where that thread can show it.
+    ///
+    /// A layer that is scrolled out of view has no frame presented, so the
+    /// thread is only asked while some of the tile is in view.
+    private func engageThread() {
+        guard !isThreadDisabled,
+              noPresentationStreak < Self.noPresentationLimit,
+              let visualizer = activeVisualizer,
+              let view = tileView,
+              view.window != nil,
+              view.bounds.height == presenterEnvironment.canvasSize.height,
+              view.bounds.width > 0,
+              view.bounds.width <= presenterEnvironment.canvasSize.width,
+              presenterEnvironment.isOnScreen(view)
+        else {
+            disengageThread()
+            return
+        }
+        if !isThreadEngaged {
+            // A view that does not clip reports what its ancestors show, even
+            // where none of that is the view itself.
+            guard view.visibleRect.intersects(view.bounds) else { return }
+            let presenter = presenter ?? makePresenter()
+            self.presenter = presenter
+            presenter.beginTake(
+                calibration: nil,
+                demonstration: .tile(
+                    elapsed: performance.elapsed,
+                    asOf: performance.lastTick ?? CACurrentMediaTime()
+                ),
+                surface: .tileDemo
+            )
+            presenter.update { config in
+                config.visualizer = visualizer
+                config.material = .black
+                config.visible = true
+                config.isRecording = true
+            }
+            isThreadEngaged = true
+        }
+        presenter?.show(on: view)
+    }
+
+    /// Takes the tile back, at the frame the thread showed last.
+    private func disengageThread() {
+        guard isThreadEngaged, let presenter else { return }
+        let wasShowing = threadShows
+        isThreadEngaged = false
+        let publication = presenter.takeBack()
+        presenter.statistics.finishTake()
+        if wasShowing, let publication { takeUp(from: publication) }
+    }
+
+    private func takeUp(from publication: VisualizerPresenterPublication) {
+        performance = VisualizerTilePerformance(
+            elapsed: max(0, publication.frame.time - Self.startOffset),
+            asOf: CACurrentMediaTime()
+        )
+        publish()
+    }
+
+    private func makePresenter() -> VisualizerPresenter {
+        let presenter = VisualizerPresenter(
+            reader: VisualizerAudioReader(read: { .silence }),
+            environment: presenterEnvironment
+        )
+        presenter.onFallback = { [weak self] reason in
+            self?.fallBack(reason: reason)
+        }
+        return presenter
+    }
+
+    /// Draws the tile on this thread because the other showed nothing.
+    ///
+    /// A tile that was scrolled away before its first frame gets another try;
+    /// a missing device or a clock that could not start does not.
+    private func fallBack(reason: String) {
+        guard isThreadEngaged else { return }
+        noPresentationStreak += 1
+        let mayRetry = reason == "no_presentation" || reason == "no_commit"
+        isThreadDisabled = !mayRetry
+        let givesUp = isThreadDisabled || noPresentationStreak >= Self.noPresentationLimit
+        Log.shared.warn("visualizer.presenter.fallback", [
+            "surface": .string(VisualizerPresenterSurface.tileDemo.rawValue),
+            "reason": .string(reason),
+            "consecutive": .int(noPresentationStreak),
+            "sticky": .bool(givesUp),
+        ])
+        disengageThread()
+        if givesUp {
+            presenter?.shutdown()
+            presenter = nil
+        }
+        updateLoopState()
     }
 
     private func refreshWindowState() {
@@ -246,6 +383,7 @@ final class VisualizerSwatchDriver: ObservableObject {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
+                    self?.noPresentationStreak = 0
                     self?.refreshWindowState()
                     self?.updateLoopState()
                 }
@@ -256,6 +394,7 @@ final class VisualizerSwatchDriver: ObservableObject {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
+                    self?.noPresentationStreak = 0
                     self?.refreshWindowState()
                     self?.updateLoopState()
                 }
@@ -267,7 +406,7 @@ final class VisualizerSwatchDriver: ObservableObject {
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.isWindowVisible = false
-                    self?.stopLoop()
+                    self?.standStill()
                 }
             },
         ]
@@ -299,7 +438,31 @@ final class VisualizerSwatchDriver: ObservableObject {
                     self?.updateLoopState()
                 }
             },
+            center.addObserver(
+                forName: NSApplication.willTerminateNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.stop() }
+            },
         ]
+        // A sleeping display presents nothing, which is no fault of the thread.
+        workspaceObservers = [
+            (NSWorkspace.screensDidSleepNotification, true),
+            (NSWorkspace.screensDidWakeNotification, false),
+        ].map { name, asleep in
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: name,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.areDisplaysAsleep = asleep
+                    self?.noPresentationStreak = 0
+                    self?.updateLoopState()
+                }
+            }
+        }
     }
 
     private func removeWindowObservers() {
@@ -315,6 +478,11 @@ final class VisualizerSwatchDriver: ObservableObject {
             NotificationCenter.default.removeObserver(observer)
         }
         appObservers.removeAll()
+        for observer in workspaceObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
+        workspaceObservers.removeAll()
+        areDisplaysAsleep = false
     }
 
     private static func screenID(of screen: NSScreen?) -> Int? {

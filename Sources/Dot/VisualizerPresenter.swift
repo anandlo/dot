@@ -192,7 +192,11 @@ final class VisualizerPresenterChannel: Sendable {
     }
 
     let state = OSAllocatedUnfairLock(initialState: State())
-    let statistics = VisualizerPresenterStatistics()
+    let statistics: VisualizerPresenterStatistics
+
+    init(countsPresentedFrames: Bool = true) {
+        statistics = VisualizerPresenterStatistics(countsPresentedFrames: countsPresentedFrames)
+    }
 
     /// Wakes the visualizer's thread to read the state again.
     func ring() {
@@ -241,6 +245,8 @@ enum VisualizerStepOutcome: Equatable {
 /// What the visualizer's thread is started with.
 struct VisualizerWorkerOptions: Sendable {
     var clock: VisualizerPresenterClock
+    /// The largest visualizer the thread is asked to draw, in points.
+    var canvasSize: CGSize = VisualizerRasterGeometry.maximumSize
     var delivery: (@Sendable (VisualizerDeliveredFrame) -> Void)?
     /// On the timer and manual clocks, whether a delivered frame counts as on
     /// screen. Read once per frame.
@@ -476,7 +482,7 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
     /// every frame, so nothing the main thread does to the layer's frame or
     /// scale can leave a drawable of another size in the queue.
     private func fitDrawable(scale: CGFloat) {
-        let canvas = VisualizerRasterGeometry.canvas(scale: scale)
+        let canvas = VisualizerRasterGeometry.canvas(size: options.canvasSize, scale: scale)
         guard let layer = layerHandle?.layer, !canvas.isEmpty else { return }
         let size = CGSize(width: canvas.width, height: canvas.height)
         guard layer.drawableSize != size else { return }
@@ -572,7 +578,7 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
         let config = snapshot.config
         let take = config.take
         let geometry = VisualizerRasterGeometry(size: config.boundsSize, scale: config.backingScale)
-        let canvas = VisualizerRasterGeometry.canvas(scale: config.backingScale)
+        let canvas = VisualizerRasterGeometry.canvas(size: options.canvasSize, scale: config.backingScale)
         fitDrawable(scale: config.backingScale)
 
         guard let frame = producer.step(
@@ -758,7 +764,8 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
     }
 }
 
-/// Draws the island's live visualizer on a thread of its own.
+/// Draws a live visualizer, the island's or the Settings tile's, on a thread
+/// of its own.
 ///
 /// Every other frame of the island is made on the main thread, and a main
 /// thread that is busy for tens of milliseconds at a card transition used to
@@ -776,6 +783,13 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
 final class VisualizerPresenter {
     struct Environment {
         var clock: VisualizerPresenterClock = .displayLink
+        /// The largest visualizer the presenter draws, in points. Its height is
+        /// the height of every view it draws on, because a frame is pinned to
+        /// the view's left edge and centred between its top and its bottom.
+        var canvasSize: CGSize = VisualizerRasterGeometry.maximumSize
+        /// Whether its frames are the ones the main thread's watchdogs count
+        /// across a gap, which are the island's.
+        var countsPresentedFrames = true
         /// Whether a view is on a display that can show the presenter's frames.
         var isOnScreen: @MainActor (NSView) -> Bool = { $0.window?.screen != nil }
         /// The pixels per point of the window a view is in.
@@ -820,7 +834,7 @@ final class VisualizerPresenter {
         workers.withLock { $0 -= 1 }
     }
 
-    let channel = VisualizerPresenterChannel()
+    let channel: VisualizerPresenterChannel
     let environment: Environment
     private let reader: VisualizerAudioReader
     private var thread: Thread?
@@ -847,6 +861,7 @@ final class VisualizerPresenter {
     init(reader: VisualizerAudioReader, environment: Environment = Environment()) {
         self.reader = reader
         self.environment = environment
+        channel = VisualizerPresenterChannel(countsPresentedFrames: environment.countsPresentedFrames)
     }
 
     deinit {
@@ -880,6 +895,7 @@ final class VisualizerPresenter {
         let reader = reader
         let options = VisualizerWorkerOptions(
             clock: environment.clock,
+            canvasSize: environment.canvasSize,
             delivery: environment.delivery,
             reportsPresentation: environment.reportsPresentation,
             frameDelivered: environment.frameDelivered,
@@ -897,9 +913,17 @@ final class VisualizerPresenter {
     /// Starts a new take: the meter starts from zero on the microphone's
     /// learned window and the take's frame statistics begin.
     ///
-    /// - Parameter calibration: what Dot learned about the microphone, clamped.
-    func beginTake(calibration: MicrophoneCalibration?) {
+    /// - Parameters:
+    ///   - calibration: what Dot learned about the microphone, clamped.
+    ///   - demonstration: the scripted performance the take is, if it is one.
+    ///   - surface: where the take is shown, for its frame line.
+    func beginTake(
+        calibration: MicrophoneCalibration?,
+        demonstration: VisualizerDemonstration? = nil,
+        surface: VisualizerPresenterSurface = .take
+    ) {
         config.take += 1
+        config.demonstration = demonstration
         config.calibration = calibration
         config.calibrationRevision = 0
         let config = config
@@ -909,7 +933,7 @@ final class VisualizerPresenter {
             state.handoff = nil
             state.handoffRequested = false
         }
-        channel.statistics.beginTake(take: config.take)
+        channel.statistics.beginTake(take: config.take, surface: surface)
     }
 
     /// Tells the take's meter the microphone's calibration changed.
@@ -931,6 +955,7 @@ final class VisualizerPresenter {
         next.backingScale = config.backingScale
         next.maximumFramesPerSecond = config.maximumFramesPerSecond
         next.take = config.take
+        next.demonstration = config.demonstration
         next.calibration = config.calibration
         next.calibrationRevision = config.calibrationRevision
         guard next != config else { return }

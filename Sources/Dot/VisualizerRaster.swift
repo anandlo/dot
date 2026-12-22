@@ -55,8 +55,8 @@ struct VisualizerRasterGeometry: Equatable, Sendable {
     }
 
     /// The canvas of the largest visualizer at a scale.
-    static func canvas(scale: CGFloat) -> VisualizerRasterGeometry {
-        VisualizerRasterGeometry(size: maximumSize, scale: scale)
+    static func canvas(size: CGSize = maximumSize, scale: CGFloat) -> VisualizerRasterGeometry {
+        VisualizerRasterGeometry(size: size, scale: scale)
     }
 }
 
