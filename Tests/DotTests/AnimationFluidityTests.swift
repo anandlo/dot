@@ -277,11 +277,15 @@ final class AnimationFluidityTests: XCTestCase {
             let observer = hud.debugModel.objectWillChange.sink { _ in invalidations += 1 }
             let startTicks = hud.debugTickCount
             pumpRunLoop(seconds: 0.25)
+            // Counted before the card comes to rest, which writes its resting
+            // values to the model once, about 0.65 s after it appears.
+            let steadyInvalidations = invalidations
+            pumpRunLoop(seconds: FrameTiming.observationSeconds(0.25) - 0.25)
             withExtendedLifetime(observer) {}
 
             let deltaTicks = hud.debugTickCount - startTicks
             XCTAssertGreaterThanOrEqual(deltaTicks, FrameTiming.minimumCount(8), "\(visualizer.rawValue) preview advanced only \(deltaTicks) ticks")
-            XCTAssertEqual(invalidations, 0, "\(visualizer.rawValue) steady preview invalidated HUDModel")
+            XCTAssertEqual(steadyInvalidations, 0, "\(visualizer.rawValue) steady preview invalidated HUDModel")
 
             let history = hud.debugFrameModel.history
             XCTAssertGreaterThan(history.max() ?? 0, 0.15, "\(visualizer.rawValue) preview history stayed flat")
@@ -303,7 +307,7 @@ final class AnimationFluidityTests: XCTestCase {
 
         hud.previewMaterial(.glass)
         let materialStartTicks = hud.debugTickCount
-        pumpRunLoop(seconds: 0.25)
+        pumpRunLoop(seconds: FrameTiming.observationSeconds(0.25))
         XCTAssertGreaterThanOrEqual(hud.debugTickCount - materialStartTicks, FrameTiming.minimumCount(8))
         XCTAssertTrue(hud.isPreviewing)
 
