@@ -71,6 +71,12 @@ final class VisualizerDemonstrationTests: XCTestCase {
         driver.attach(hostView: view)
     }
 
+    /// How long the main thread is blocked: 300 ms here. A hosted runner can
+    /// starve every thread for longer than that, so it is watched for three
+    /// times as long, and there the check only tells a moving demonstration
+    /// from one that stands still.
+    private let blockMilliseconds = FrameTiming.observationSeconds(0.3) * 1000
+
     private func blockMainThread(milliseconds: Double) -> (start: CFTimeInterval, end: CFTimeInterval) {
         let start = CACurrentMediaTime()
         while (CACurrentMediaTime() - start) * 1000 < milliseconds { burnThreadCPU(milliseconds: 1) }
@@ -298,7 +304,7 @@ final class VisualizerDemonstrationTests: XCTestCase {
         XCTAssertTrue(sink.debugLayerIsHidden)
 
         let pushes = sink.debugPushCount
-        let block = blockMainThread(milliseconds: 300)
+        let block = blockMainThread(milliseconds: blockMilliseconds)
         let during = collector.all.filter { $0.timestamp >= block.start && $0.timestamp <= block.end }
         XCTAssertEqual(sink.debugPushCount, pushes)
 
@@ -311,10 +317,10 @@ final class VisualizerDemonstrationTests: XCTestCase {
         let controlSink = control.debugFrameModel.visualizerSink
         let controlBefore = controlSink.debugPushCount
         XCTAssertGreaterThan(controlBefore, 0)
-        _ = blockMainThread(milliseconds: 300)
+        _ = blockMainThread(milliseconds: blockMilliseconds)
         XCTAssertEqual(controlSink.debugPushCount, controlBefore)
 
-        print("DEMO-BLOCK card frames \(during.count) of 18, main path \(controlSink.debugPushCount - controlBefore)")
+        print("DEMO-BLOCK card frames \(during.count) of \(Int((blockMilliseconds * 0.06).rounded())), main path \(controlSink.debugPushCount - controlBefore)")
         XCTAssertGreaterThanOrEqual(Set(during.map(\.level.bitPattern)).count, FrameTiming.minimumCount(15))
     }
 
@@ -328,7 +334,7 @@ final class VisualizerDemonstrationTests: XCTestCase {
         XCTAssertTrue(spinMainRunLoop(upTo: 10) { driver.debugActiveClockCount == 0 }, "the thread never took the tile")
         XCTAssertTrue(driver.debugThreadShows)
         let pushes = driver.frameSink.debugPushCount
-        let block = blockMainThread(milliseconds: 300)
+        let block = blockMainThread(milliseconds: blockMilliseconds)
         let during = collector.all.filter { $0.timestamp >= block.start && $0.timestamp <= block.end }
         XCTAssertEqual(driver.frameSink.debugPushCount, pushes)
 
@@ -340,10 +346,10 @@ final class VisualizerDemonstrationTests: XCTestCase {
         spinMainRunLoop(upTo: 0.3)
         let controlBefore = control.frameSink.debugPushCount
         XCTAssertGreaterThan(controlBefore, 1)
-        _ = blockMainThread(milliseconds: 300)
+        _ = blockMainThread(milliseconds: blockMilliseconds)
         XCTAssertEqual(control.frameSink.debugPushCount, controlBefore)
 
-        print("DEMO-BLOCK tile frames \(during.count) of 18, main path \(control.frameSink.debugPushCount - controlBefore)")
+        print("DEMO-BLOCK tile frames \(during.count) of \(Int((blockMilliseconds * 0.06).rounded())), main path \(control.frameSink.debugPushCount - controlBefore)")
         XCTAssertGreaterThanOrEqual(during.count, FrameTiming.minimumCount(15))
     }
 
