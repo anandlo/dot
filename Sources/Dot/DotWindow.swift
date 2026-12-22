@@ -97,6 +97,7 @@ final class DotWindowHost: NSWindowController, NSWindowDelegate {
     private var hosting: NSHostingController<AnyView>?
     private var isDismissing = false
     private var closeNotified = false
+    private var wasPlaced = false
     #if DEBUG
     static var debugRetainOverride: Bool?
     static var debugSetContentSizeCount = 0
@@ -170,11 +171,18 @@ final class DotWindowHost: NSWindowController, NSWindowDelegate {
             window.orderFrontRegardless()
             return
         }
-        if !isOnScreen(window) {
-            center(window)
-        }
+        placeForReveal()
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Centres the window the first time it is shown, because it may have been
+    /// built while another display was the main one. Later it stays where the
+    /// person left it, unless that place is no longer on any display.
+    func placeForReveal() {
+        guard let window, !wasPlaced || !isOnScreen(window) else { return }
+        wasPlaced = true
+        center(window)
     }
 
     /// Fades the window out, then closes it or orders it out for a retained
@@ -279,6 +287,7 @@ final class DotWindowHost: NSWindowController, NSWindowDelegate {
         window.contentViewController = hosting
         self.hosting = hosting
         self.window = window
+        wasPlaced = false
 
         // Installing the hosting controller also installs its empty root view,
         // and AppKit collapses the window to that view's zero fitting size.

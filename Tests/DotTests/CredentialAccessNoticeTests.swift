@@ -473,7 +473,7 @@ final class CredentialAccessNoticeTests: XCTestCase {
         config.assistant.chat.baseURL = "http://127.0.0.1:9/v\(UUID().uuidString)"
         let store = ConfigStore(config: config)
         let page = AssistantPage(
-            config: store.configBinding,
+            config: ObservedObject(wrappedValue: store).projectedValue.config,
             onChange: {},
             onSetKey: { _, _, _ in nil },
             onDeleteKey: { _ in nil },
@@ -587,7 +587,7 @@ final class CredentialAccessNoticeTests: XCTestCase {
         let serviceKey = AssistantConnectionCache.serviceKey(config.assistant.chat)
         let store = ConfigStore(config: config)
         let page = AssistantPage(
-            config: store.configBinding,
+            config: ObservedObject(wrappedValue: store).projectedValue.config,
             onChange: {},
             onSetKey: { _, _, _ in nil },
             onDeleteKey: { _ in nil },
@@ -703,7 +703,7 @@ final class CredentialAccessNoticeTests: XCTestCase {
         config.assistant.chat.baseURL = "http://127.0.0.1:9/v\(UUID().uuidString)"
         let store = ConfigStore(config: config)
         let page = AssistantPage(
-            config: store.configBinding,
+            config: ObservedObject(wrappedValue: store).projectedValue.config,
             onChange: {},
             onSetKey: { _, _, _ in nil },
             onDeleteKey: { _ in nil },
@@ -809,7 +809,7 @@ final class CredentialAccessNoticeTests: XCTestCase {
         config.assistant.chat.baseURL = "http://127.0.0.1:9/v\(UUID().uuidString)"
         let store = ConfigStore(config: config)
         let page = AssistantPage(
-            config: store.configBinding,
+            config: ObservedObject(wrappedValue: store).projectedValue.config,
             onChange: {},
             onSetKey: { _, _, _ in nil },
             onDeleteKey: { _ in nil },
