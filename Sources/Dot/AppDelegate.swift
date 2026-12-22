@@ -133,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var changeArrivedAt: CFTimeInterval?
     /// Watches the main thread for the gaps a person feels.
     private let heartbeat = MainThreadHeartbeat()
+    private let busyTracker = MainThreadBusyTracker()
     /// A save that is waiting for the typing to stop.
     private var pendingSave: DispatchWorkItem?
     /// How Dot asks for microphone access.
@@ -486,6 +487,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // launch card, the menu and the press only ever read the answer.
         MicrophoneCatalog.warm()
         heartbeat.start()
+        busyTracker.start()
         FrameDropMonitor.shared.start()
         // A dictation app is asked to do its one job by a key press that may
         // arrive hours after the last one. App Nap will happily put an idle,
@@ -694,6 +696,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         providerRefreshTimer?.invalidate()
         statusItem.tearDown()
         heartbeat.stop()
+        busyTracker.stop()
         FrameDropMonitor.shared.stop()
         // A visit still open writes its line on the log's own queue, and
         // AppKit posts its termination notice only after this method returns,

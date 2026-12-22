@@ -62,6 +62,9 @@ DotTests.HaloMotionTests/testHaloEvidenceRenders
 DotTests.HaloMotionTests/testHaloGlassEvidence
 DotTests.HaloMotionTests/testHaloSpringLadder
 DotTests.HaloMotionTests/testTheRingsReadOnGlass
+# Hosted runners are virtual machines whose instruction counter reads zero; the
+# cost limit runs and asserts on a real Mac.
+DotTests.MainThreadBusyTrackerTests/testAWakeOfTheRunLoopCostsLittleMore
 DotTests.MatrixFramePacingProbeTests/testLiveRecordingCadenceInputAndFrameStrip
 DotTests.MatrixFramePacingProbeTests/testLiveTranscriptionMainActorCostAfterOffload
 DotTests.MatrixFramePacingProbeTests/testLiveTranscriptionPreparationCost
