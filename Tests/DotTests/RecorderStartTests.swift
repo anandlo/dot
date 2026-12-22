@@ -879,6 +879,9 @@ final class RecorderStartTests: XCTestCase {
             "CoreAudioInput.defaultInputUID(",
             "AudioObjectGetPropertyData(",
         ]
+        // The device objects behind these listen on the main queue and block it on
+        // HAL reads whenever the microphone changes state.
+        let captureDeviceSources = ["DiscoverySession(", "AVCaptureDevice.default", "AVCaptureDevice.devices", "AVCaptureDevice(uniqueID"]
 
         let enumerator = try XCTUnwrap(
             FileManager.default.enumerator(
@@ -890,9 +893,7 @@ final class RecorderStartTests: XCTestCase {
         for case let url as URL in enumerator where url.pathExtension == "swift" {
             let relative = url.path.replacingOccurrences(of: root.path + "/", with: "")
             let text = try String(contentsOf: url, encoding: .utf8)
-            // The device objects behind these listen on the main queue and block
-            // it on HAL reads whenever the microphone changes state.
-            for source in ["DiscoverySession(", "AVCaptureDevice.default", "AVCaptureDevice.devices", "AVCaptureDevice(uniqueID"] {
+            for source in captureDeviceSources {
                 XCTAssertFalse(text.contains(source), "\(relative) creates capture devices: \(source)")
             }
             guard relative != catalogPath else { continue }
@@ -905,9 +906,21 @@ final class RecorderStartTests: XCTestCase {
             scanned += 1
         }
         XCTAssertGreaterThan(scanned, 50, "the scan did not reach the app's sources")
+        let engine = try XCTUnwrap(
+            FileManager.default.enumerator(
+                at: root.appendingPathComponent("Sources/DotCore"),
+                includingPropertiesForKeys: nil
+            )
+        )
+        for case let url as URL in engine where url.pathExtension == "swift" {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            for source in captureDeviceSources {
+                XCTAssertFalse(text.contains(source), "\(url.lastPathComponent) creates capture devices: \(source)")
+            }
+        }
 
         let catalog = try String(contentsOf: root.appendingPathComponent(catalogPath), encoding: .utf8)
-        let refresh = try XCTUnwrap(body(of: "private static func read() -> Snapshot {", in: catalog))
+        let refresh = try XCTUnwrap(body(of: "private static func read() -> Snapshot? {", in: catalog))
         XCTAssertEqual(
             occurrences(of: "CoreAudioInput.inputDevices(", in: catalog),
             1,

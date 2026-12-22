@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreAudio
+import os
 import XCTest
 
 import DotCore
@@ -92,20 +93,67 @@ final class MicrophoneCatalogCacheTests: XCTestCase {
         )
     }
 
-    func testTheListHoldsTheInputsTheSystemsDiscoverySessionReports() {
+    func testTheListHoldsTheInputsTheSystemsDiscoverySessionReports() throws {
         let session = AVCaptureDevice.DiscoverySession(
             deviceTypes: [.microphone, .external],
             mediaType: .audio,
             position: .unspecified
         )
-        let expected = session.devices.map { MicrophoneDevice(uid: $0.uniqueID, name: $0.localizedName) }
-        let listed = CoreAudioInput.inputDevices()
+        let aggregates = [kAudioDeviceTransportTypeAggregate, kAudioDeviceTransportTypeAutoAggregate]
+        let expected = session.devices.map {
+            MicrophoneDevice(
+                uid: $0.uniqueID,
+                name: $0.localizedName,
+                isAggregate: aggregates.contains(UInt32(bitPattern: $0.transportType))
+            )
+        }
+        let listed = try XCTUnwrap(CoreAudioInput.inputDevices())
         XCTAssertEqual(
             MicrophoneDirectory.offered(listed).sorted { $0.uid < $1.uid },
-            MicrophoneDirectory.offered(expected.filter { device in
-                !listed.contains { $0.uid == device.uid && $0.isAggregate }
-            }).sorted { $0.uid < $1.uid }
+            MicrophoneDirectory.offered(expected).sorted { $0.uid < $1.uid }
         )
+    }
+
+    /// A recording refuses a configured microphone the cache does not list, so a
+    /// read the HAL refused must not empty the list.
+    @MainActor
+    func testAFailedReadKeepsTheLastListAndIsAskedAgain() async throws {
+        let answers = OSAllocatedUnfairLock<[CatalogCache.Snapshot?]>(initialState: [
+            CatalogCache.Snapshot(devices: [MicrophoneDevice(uid: "desk", name: "Desk mic")]),
+            nil,
+            CatalogCache.Snapshot(devices: [MicrophoneDevice(uid: "head", name: "Headset")]),
+        ])
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        let held = DispatchSemaphore(value: 0)
+        let cache = CatalogCache(retryDelay: 0.01, discovery: {
+            let count = asked.withLock { $0 += 1; return $0 }
+            if count == 3 { held.wait() }
+            return answers.withLock { $0.count > 1 ? $0.removeFirst() : $0[0] }
+        })
+        await waitUntilLoaded(cache)
+        cache.debugRefresh()
+        try await wait(for: "the retry") { asked.withLock { $0 } == 3 }
+        XCTAssertEqual(cache.snapshot().devices.map(\.uid), ["desk"], "a failed read emptied the list")
+        held.signal()
+        try await wait(for: "the retried list") { cache.snapshot().devices.map(\.uid) == ["head"] }
+    }
+
+    /// The first read has no earlier answer to keep, so the list stays loading.
+    @MainActor
+    func testAFailedFirstReadIsNotReportedAsNoDevices() async throws {
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        let held = DispatchSemaphore(value: 0)
+        let cache = CatalogCache(retryDelay: 0.01, discovery: {
+            let count = asked.withLock { $0 += 1; return $0 }
+            if count == 1 { return nil }
+            held.wait()
+            return CatalogCache.Snapshot(devices: [MicrophoneDevice(uid: "desk", name: "Desk mic")])
+        })
+        try await wait(for: "the retry") { asked.withLock { $0 } == 2 }
+        XCTAssertFalse(cache.snapshot().isLoaded)
+        held.signal()
+        await waitUntilLoaded(cache)
+        XCTAssertEqual(cache.snapshot().devices.map(\.uid), ["desk"])
     }
 
     func testTheDefaultInputIsListedFirst() {
@@ -116,8 +164,11 @@ final class MicrophoneCatalogCacheTests: XCTestCase {
     }
 
     /// A private aggregate is seen by this process alone and plays nothing.
+    ///
+    /// Its removal is asynchronous, so the test waits for it: a late event would
+    /// reach the live cache of the next test.
     @MainActor
-    func testADeviceThatAppearsIsReadAgainOffTheMainThread() async throws {
+    func testADeviceThatAppearsOrLeavesIsReadAgainOffTheMainThread() async throws {
         let cache = CatalogCache()
         await waitUntilLoaded(cache)
         let before = cache.readCount
@@ -129,14 +180,21 @@ final class MicrophoneCatalogCacheTests: XCTestCase {
             kAudioAggregateDeviceIsPrivateKey: 1,
         ]
         XCTAssertEqual(AudioHardwareCreateAggregateDevice(description as CFDictionary, &device), noErr)
-        defer { AudioHardwareDestroyAggregateDevice(device) }
+        try await wait(for: "the new device") { cache.readCount > before }
+        let present = cache.readCount
 
+        XCTAssertEqual(AudioHardwareDestroyAggregateDevice(device), noErr)
+        try await wait(for: "the removal") { cache.readCount > present }
+        XCTAssertFalse(cache.didReadOnMainThread, "the list was read again on the main thread")
+    }
+
+    @MainActor
+    private func wait(for what: String, _ done: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(10)
-        while cache.readCount == before, Date() < deadline {
+        while !done(), Date() < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
-        XCTAssertGreaterThan(cache.readCount, before, "a new device did not refresh the list")
-        XCTAssertFalse(cache.didReadOnMainThread, "the list was read again on the main thread")
+        XCTAssertTrue(done(), "timed out waiting for \(what)")
     }
 
     @MainActor

@@ -145,8 +145,13 @@ final class CatalogCache: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.anandlo.dot.microphone-catalog", qos: .userInitiated)
     /// Signalled when a load finishes, so a caller off the main thread can wait.
     private let ready = NSCondition()
-    /// The question itself, injectable so a test can make it slow.
-    private let discovery: @Sendable () -> Snapshot
+    /// The question itself, injectable so a test can make it slow. `nil` is a
+    /// read the HAL refused, which is not the same as a machine with no inputs.
+    private let discovery: @Sendable () -> Snapshot?
+    private let retryDelay: TimeInterval
+    /// Whether a failed read is already waiting to be asked again. Only touched
+    /// on `queue`.
+    private var retryPending = false
     private var cached: Snapshot?
     private var announced = false
     private var observing = false
@@ -155,10 +160,16 @@ final class CatalogCache: @unchecked Sendable {
 
     /// Creates a cache. The first load starts here, on the cache's own queue.
     ///
-    /// - Parameter discovery: makes the snapshot. The live cache enumerates the
-    ///   machine; a test supplies one that takes as long as an audio server that
-    ///   is busy.
-    init(discovery: @escaping @Sendable () -> Snapshot = { CatalogCache.read() }) {
+    /// - Parameters:
+    ///   - discovery: makes the snapshot. The live cache enumerates the
+    ///     machine; a test supplies one that takes as long as an audio server
+    ///     that is busy.
+    ///   - retryDelay: how long a failed read waits before it is asked again.
+    init(
+        retryDelay: TimeInterval = 1,
+        discovery: @escaping @Sendable () -> Snapshot? = { CatalogCache.read() }
+    ) {
+        self.retryDelay = retryDelay
         self.discovery = discovery
         begin()
     }
@@ -222,6 +233,11 @@ final class CatalogCache: @unchecked Sendable {
     func debugSetSnapshot(_ snapshot: Snapshot) {
         store(snapshot)
     }
+
+    /// What a HAL event does.
+    func debugRefresh() {
+        queue.async { [weak self] in self?.refresh() }
+    }
     #endif
 
     /// Fills the cache on `queue`, once.
@@ -233,12 +249,26 @@ final class CatalogCache: @unchecked Sendable {
         // The observers are installed before the first read, so a device that
         // arrives while the first list is being built is never missed.
         startObserving()
-        store(discovery())
+        refresh()
     }
 
-    /// Re-reads the devices and the default input. Runs on `queue`.
+    /// Reads the devices and the default input. Runs on `queue`.
+    ///
+    /// A failed read keeps the last good answer, because a recording refuses a
+    /// configured microphone the cache does not list, and it is asked again.
     private func refresh() {
-        store(discovery())
+        if let snapshot = discovery() {
+            store(snapshot)
+            return
+        }
+        guard !retryPending else { return }
+        retryPending = true
+        Log.shared.warn("microphone.catalog.read_failed", [:])
+        queue.asyncAfter(deadline: .now() + retryDelay) { [weak self] in
+            guard let self else { return }
+            self.retryPending = false
+            self.refresh()
+        }
     }
 
     /// Records one discovery and its thread, and wakes whoever is waiting.
@@ -286,12 +316,15 @@ final class CatalogCache: @unchecked Sendable {
             )
             // The block is delivered on `queue`, so the HAL reads behind it never
             // run on the thread that changed the input.
-            AudioObjectAddPropertyListenerBlock(
+            let status = AudioObjectAddPropertyListenerBlock(
                 AudioObjectID(kAudioObjectSystemObject),
                 &address,
                 queue
             ) { [weak self] _, _ in
                 self?.refresh()
+            }
+            if status != noErr {
+                Log.shared.warn("microphone.catalog.listener_failed", ["status": .int(Int(status))])
             }
         }
     }
@@ -302,10 +335,11 @@ final class CatalogCache: @unchecked Sendable {
     /// device object such a session creates listens on the main queue and reads
     /// its formats there again whenever the microphone changes state, which
     /// blocks the main thread at the start of a recording.
-    private static func read() -> Snapshot {
+    private static func read() -> Snapshot? {
+        guard let devices = CoreAudioInput.inputDevices() else { return nil }
         let defaultInputUID = CoreAudioInput.defaultInputUID()
         return Snapshot(
-            devices: defaultFirst(CoreAudioInput.inputDevices(), defaultUID: defaultInputUID),
+            devices: defaultFirst(devices, defaultUID: defaultInputUID),
             defaultInputUID: defaultInputUID
         )
     }
@@ -409,9 +443,14 @@ enum CoreAudioInput {
     /// This hides a user-made aggregate from Audio MIDI Setup as well; one that
     /// was chosen in the picker is still offered as
     /// ``MicrophoneDirectory/unavailableName``, so the trade-off is visible.
-    static func inputDevices() -> [MicrophoneDevice] {
-        deviceIDs().compactMap { device in
-            guard hasInputStreams(device),
+    ///
+    /// A device whose streams cannot be read is kept: a microphone is never left
+    /// out because the HAL could not answer.
+    ///
+    /// - Returns: the devices, or `nil` when the HAL did not give the list.
+    static func inputDevices() -> [MicrophoneDevice]? {
+        deviceIDs()?.compactMap { device in
+            guard inputStreamsPresent(device) ?? true,
                   value(device, kAudioDevicePropertyIsHidden) != 1,
                   let uid = string(device, kAudioDevicePropertyDeviceUID)
             else { return nil }
@@ -581,8 +620,8 @@ enum CoreAudioInput {
         inputStreamsPresent(device) ?? false
     }
 
-    /// The devices the HAL lists right now.
-    private static func deviceIDs() -> [AudioDeviceID] {
+    /// The devices the HAL lists right now, or `nil` when it cannot say.
+    private static func deviceIDs() -> [AudioDeviceID]? {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDevices,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -595,7 +634,7 @@ enum CoreAudioInput {
             0,
             nil,
             &size
-        ) == noErr else { return [] }
+        ) == noErr else { return nil }
         var devices = [AudioDeviceID](
             repeating: 0,
             count: Int(size) / MemoryLayout<AudioDeviceID>.size
@@ -607,7 +646,7 @@ enum CoreAudioInput {
             nil,
             &size,
             &devices
-        ) == noErr else { return [] }
+        ) == noErr else { return nil }
         return devices
     }
 
