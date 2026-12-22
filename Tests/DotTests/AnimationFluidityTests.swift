@@ -276,7 +276,7 @@ final class AnimationFluidityTests: XCTestCase {
             var invalidations = 0
             let observer = hud.debugModel.objectWillChange.sink { _ in invalidations += 1 }
             let startTicks = hud.debugTickCount
-            pumpRunLoop(seconds: 0.25)
+            pumpRunLoop(seconds: FrameTiming.observationSeconds(0.25))
             withExtendedLifetime(observer) {}
 
             let deltaTicks = hud.debugTickCount - startTicks
@@ -303,7 +303,7 @@ final class AnimationFluidityTests: XCTestCase {
 
         hud.previewMaterial(.glass)
         let materialStartTicks = hud.debugTickCount
-        pumpRunLoop(seconds: 0.25)
+        pumpRunLoop(seconds: FrameTiming.observationSeconds(0.25))
         XCTAssertGreaterThanOrEqual(hud.debugTickCount - materialStartTicks, FrameTiming.minimumCount(8))
         XCTAssertTrue(hud.isPreviewing)
 
