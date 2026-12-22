@@ -93,6 +93,16 @@ struct HistoryView: View {
             copiedID = nil
         }
         .onExitCommand { handleExit() }
+        .background {
+            // SwiftUI sends the exit command along the focus, and there is none
+            // after a press beside the search field.
+            Button("", action: handleExit)
+                .keyboardShortcut(.cancelAction)
+                .focusable(false)
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .onChange(of: tabTarget) { _, target in
             guard target != 0 else { return }
             searchFocused = true
@@ -163,6 +173,7 @@ struct HistoryView: View {
         .padding(.leading, 10)
         .padding(.trailing, 8)
         .frame(height: 34)
+        .background(DotFieldOutline())
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(searchFocused ? DotTheme.fieldFillFocused : DotTheme.fieldFill)

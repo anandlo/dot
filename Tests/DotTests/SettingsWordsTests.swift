@@ -332,6 +332,145 @@ final class SettingsWordsTests: XCTestCase {
         XCTAssertTrue(mounted.window.firstResponder === editor, "the field editor lost first responder after typing Anand")
     }
 
+    /// Mounts three corrections with the cursor in the first Write field.
+    private func editingFirstWrite(_ session: Session) throws -> (Mounted, NSTextField, NSTextView) {
+        try session.show()
+        let mounted = try mounted(session)
+        scrollToBottom(mounted)
+        let write = try XCTUnwrap(textFields(placeholder: "Write", in: mounted).first)
+        let frame = frameInHosting(write, mounted)
+        try sendClick(mounted, at: CGPoint(x: frame.midX, y: frame.midY))
+        let editor = try XCTUnwrap(write.currentEditor() as? NSTextView, "a click did not put the cursor in the Write field")
+        XCTAssertTrue(mounted.window.firstResponder === editor)
+        return (mounted, write, editor)
+    }
+
+    /// The window as the window server drew it, which has the box and its ring.
+    private func picture(_ mounted: Mounted) throws -> WindowCapture.Pixels {
+        mounted.container.layoutSubtreeIfNeeded()
+        let picture = try XCTUnwrap(WindowCapture.capture(mounted.window), "the window server returned no picture of Settings")
+        XCTAssertFalse(picture.isBlank, "the picture of Settings is one colour")
+        return picture
+    }
+
+    /// The largest difference of a channel between two pictures of the box
+    /// around a field, along its left border, where no text and no cursor is.
+    private func borderDifference(
+        _ lhs: WindowCapture.Pixels,
+        _ rhs: WindowCapture.Pixels,
+        of field: NSTextField,
+        in window: NSWindow
+    ) -> Double {
+        let box = field.convert(field.bounds, to: nil).insetBy(dx: -9, dy: -7)
+        let xs = Int(box.minX * lhs.scale)..<Int((box.minX + 6) * lhs.scale)
+        let top = window.frame.height - box.maxY
+        let ys = Int((top + 10) * lhs.scale)..<Int((top + box.height - 10) * lhs.scale)
+        var largest = 0.0
+        for y in ys {
+            for x in xs {
+                let a = lhs.pixel(x, y), b = rhs.pixel(x, y)
+                largest = max(largest, abs(a.0 - b.0), abs(a.1 - b.1), abs(a.2 - b.2))
+            }
+        }
+        return largest
+    }
+
+    /// A press on the page's own surface takes the cursor and the ring out of
+    /// the field and keeps what was typed.
+    func testAPressBesideTheFieldEndsTheEditing() throws {
+        let session = Session(config: threeRows())
+        defer { session.close() }
+        try session.show()
+        let resting = try mounted(session)
+        scrollToBottom(resting)
+        let before = try picture(resting)
+
+        let (mounted, write, _) = try editingFirstWrite(session)
+        let editing = try picture(mounted)
+        try sendKey("s", keyCode: 1, to: mounted.window)
+        XCTAssertTrue(settle { session.store.config.wordReplacements[0].write != "Alpha" }.reached)
+        let typed = session.store.config.wordReplacements[0].write
+
+        let row = frameInHosting(write, mounted)
+        // Beside the column labels, on the card, with no control under it.
+        try sendClick(mounted, at: CGPoint(x: row.midX, y: row.minY - 24))
+        XCTAssertNil(write.currentEditor(), "the cursor stayed in the field")
+        XCTAssertTrue(mounted.window.firstResponder === mounted.window)
+        XCTAssertEqual(session.store.config.wordReplacements[0].write, typed)
+        XCTAssertEqual(write.stringValue, typed)
+
+        let after = try picture(mounted)
+        let shown = borderDifference(before, editing, of: write, in: mounted.window)
+        let left = borderDifference(before, after, of: write, in: mounted.window)
+        print("WORDS-RING editing=\(shown) after=\(left) of 255")
+        XCTAssertGreaterThan(shown, 40, "the focused field drew no ring, so this test cannot see one go")
+        XCTAssertLessThanOrEqual(left, 2, "the ring stayed around the field")
+    }
+
+    /// Text an input method is still composing is kept when the field is left.
+    func testAPressBesideTheFieldKeepsTextBeingComposed() throws {
+        let session = Session(config: threeRows())
+        defer { session.close() }
+        let (mounted, write, editor) = try editingFirstWrite(session)
+        let all = NSRange(location: 0, length: (editor.string as NSString).length)
+        editor.setMarkedText("\u{304B}\u{306A}", selectedRange: NSRange(location: 2, length: 0), replacementRange: all)
+        XCTAssertTrue(editor.hasMarkedText())
+        let row = frameInHosting(write, mounted)
+        try sendClick(mounted, at: CGPoint(x: row.midX, y: row.minY - 24))
+        XCTAssertNil(write.currentEditor())
+        XCTAssertEqual(write.stringValue, "\u{304B}\u{306A}")
+        XCTAssertEqual(session.store.config.wordReplacements[0].write, "\u{304B}\u{306A}")
+    }
+
+    /// The box is nine points wider than the text it holds, and a press on that
+    /// rim is still a press on the field.
+    func testAPressOnTheRimOfTheFieldKeepsTheCursor() throws {
+        let session = Session(config: threeRows())
+        defer { session.close() }
+        let (mounted, write, editor) = try editingFirstWrite(session)
+        let frame = frameInHosting(write, mounted)
+        for point in [
+            CGPoint(x: frame.minX - 7, y: frame.midY),
+            CGPoint(x: frame.maxX + 7, y: frame.midY),
+            CGPoint(x: frame.midX, y: frame.minY - 5),
+            CGPoint(x: frame.midX, y: frame.maxY + 5),
+        ] {
+            try sendClick(mounted, at: point)
+            XCTAssertTrue(mounted.window.firstResponder === editor, "a press at \(point) on the field \(frame) took the cursor away")
+        }
+    }
+
+    /// A press on another field moves the cursor there, in one click.
+    func testAPressOnAnotherFieldMovesTheCursor() throws {
+        let session = Session(config: threeRows())
+        defer { session.close() }
+        let (mounted, write, _) = try editingFirstWrite(session)
+        let heard = try XCTUnwrap(textFields(placeholder: "When Dot hears, comma separated", in: mounted).first)
+        let frame = frameInHosting(heard, mounted)
+        try sendClick(mounted, at: CGPoint(x: frame.midX, y: frame.midY))
+        XCTAssertNil(write.currentEditor())
+        XCTAssertNotNil(heard.currentEditor(), "the click did not reach the other field")
+        pump(0.3)
+        XCTAssertTrue(mounted.window.firstResponder === heard.currentEditor(), "the other field lost the cursor again")
+    }
+
+    /// Add word still puts the cursor in the new row when it is pressed while
+    /// another field holds the cursor.
+    func testAddWordWhileEditingFocusesTheNewRow() throws {
+        let session = Session(config: threeRows())
+        defer { session.close() }
+        let (mounted, _, _) = try editingFirstWrite(session)
+        let add = try addWordProxy(in: mounted)
+        try sendClick(mounted, at: CGPoint(x: add.frame.midX, y: add.frame.midY))
+        let focused = settle {
+            mounted.container.layoutSubtreeIfNeeded()
+            let writes = textFields(placeholder: "Write", in: mounted)
+            guard writes.count == 4, let editor = writes[3].currentEditor() else { return false }
+            return mounted.window.firstResponder === editor
+        }
+        XCTAssertTrue(focused.reached, "Add word did not move the cursor to the new row")
+    }
+
     /// Closing Settings and reopening it draws the rows in the store, including
     /// changes written while it was closed.
     func testCloseAndReopenShowsTheStoredRows() throws {
