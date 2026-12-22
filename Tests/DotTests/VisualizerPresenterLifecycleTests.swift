@@ -133,6 +133,7 @@ final class VisualizerPresenterLifecycleTests: XCTestCase {
         hud.setLevelProvider { ScriptedVoice.reading(at: CACurrentMediaTime()).level }
         hud.setSpectrumProvider { ScriptedVoice.reading(at: CACurrentMediaTime()).spectrum }
         hud.debugInstallVisualizerPresenter(presenter)
+        hud.debugPlace(on: HUDEmergenceTests.offscreenNotch)
         hud.showRecording(elapsed: "0:00")
         hud.debugRootView.layoutSubtreeIfNeeded()
         return hud

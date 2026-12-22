@@ -104,6 +104,7 @@ final class HUDWarmUpSession {
             case .renderers:
                 currentHostingView = nil
                 drawRenderers()
+                if material == .black { drawShell() }
             default:
                 drawCard(step)
                 modesDone += 1
@@ -249,6 +250,31 @@ final class HUDWarmUpSession {
                 frame.reduceMotion = true
                 VisualizerCGRenderer.draw(frame, in: context, size: size, scratch: scratch)
             }
+        }
+    }
+
+    /// Bakes one entrance and draws the layers it plays on.
+    private func drawShell() {
+        let notch = CGSize(width: HUDEmergence.Source.plainWidth, height: 32)
+        let scene = HUDEmergence.Scene(
+            source: HUDEmergence.Source(
+                rect: CGRect(origin: CGPoint(x: (HUD.panelSize.width - notch.width) / 2, y: 0), size: notch),
+                cornerRadius: 10
+            ),
+            panelWidth: HUD.panelSize.width,
+            cardTopInset: notch.height + 10
+        )
+        let score = HUDMotionScore(HUDMotionScore.Input(
+            emerge: DotCore.Spring(value: 0, target: 1, duration: 0.65, bounce: 0.12),
+            content: DotCore.Spring(value: 0, target: 1, duration: 0.34, bounce: 0.10),
+            width: DotCore.Spring(value: HUDState.recordingWidth, target: HUDState.recordingWidth),
+            height: DotCore.Spring(value: HUDState.recordingHeight, target: HUDState.recordingHeight),
+            scene: scene
+        ))
+        let shell = HUDShellView(frame: CGRect(origin: .zero, size: HUD.panelSize))
+        shell.play(score, from: CACurrentMediaTime())
+        if let context = Self.bitmapContext(width: Int(HUD.panelSize.width), height: Int(HUD.panelSize.height)) {
+            shell.layer?.render(in: context)
         }
     }
 

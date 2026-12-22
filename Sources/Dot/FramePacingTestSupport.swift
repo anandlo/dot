@@ -69,13 +69,17 @@ enum HUDTickProbe {
 enum BodyEvalProbe {
     static var captures = false
     static var count = 0
+    /// Runs inside the card's body, so a test can make its layout slow.
+    static var onRecord: (() -> Void)?
 
     static func reset() {
         captures = false
         count = 0
+        onRecord = nil
     }
 
     static func record() {
+        onRecord?()
         guard captures else { return }
         count += 1
     }

@@ -131,6 +131,9 @@ struct HUDView: View {
     /// A card with no display behind it — a still, a documentation render, the
     /// HUD a headless test keeps off the screens — keeps the fade.
     var emergence: HUDEmergence.Scene? = nil
+    /// What draws the Black card's shape, shadow and surface on Core Animation,
+    /// or `nil` for a card this view draws whole.
+    var shell: HUDShellMotion? = nil
 
     /// The motion setting the card obeys.
     var reduceMotion: Bool { reduceMotionOverride ?? systemReduceMotion }
@@ -191,7 +194,9 @@ struct HUDView: View {
         let _ = BodyEvalProbe.record()
 #endif
         Group {
-            if let emergence {
+            if emergence != nil, let shell, model.material == .black {
+                filling(shell)
+            } else if let emergence {
                 pouring(emergence)
             } else {
                 fading
@@ -268,6 +273,26 @@ struct HUDView: View {
             alignment: .topLeading
         )
         .animation(animation(.shape), value: model.cardSize)
+    }
+
+    /// The content of a card whose shape the shell draws under it.
+    ///
+    /// The content is laid out at the card's size and nothing here follows the
+    /// appearance: the render server fades, moves and clips it with the shape.
+    /// When the size of a card that stays up changes, the size is sprung here
+    /// and reported to the shell on every frame of the spring.
+    ///
+    /// - Parameter shell: what draws the card's shape.
+    /// - Returns: the content at the card's size.
+    private func filling(_ shell: HUDShellMotion) -> some View {
+        content
+            .frame(width: model.cardSize.width, height: model.cardSize.height)
+            .clipShape(shape)
+            .overlay(alignment: .topTrailing) { tooltip }
+            .background(alignment: .topLeading) {
+                HUDShellFollower(size: model.cardSize, layout: shell.layout, motion: shell)
+            }
+            .animation(shell.leadsSize ? nil : animation(.shape), value: model.cardSize)
     }
 
     /// The tooltip of the hovered or recently confirmed button, when there is one.
