@@ -25,11 +25,13 @@ final class HUDWarmUpLaunchTests: XCTestCase {
         delegate.installHUDActions()
         AppDelegate.firstUseWarmUpSchedulingOverride = true
         AppDelegate.firstUseWarmUpWindowStatesOverride = []
+        AppDelegate.settingsOffscreenForTesting = true
     }
 
     override func tearDown() async throws {
         AppDelegate.firstUseWarmUpSchedulingOverride = false
         AppDelegate.firstUseWarmUpWindowStatesOverride = nil
+        AppDelegate.settingsOffscreenForTesting = false
         delegate = nil
         hud = nil
         Log.shared.flush()
@@ -73,6 +75,47 @@ final class HUDWarmUpLaunchTests: XCTestCase {
         XCTAssertEqual(try warmUpLines().count, 1)
     }
 
+    func testSettingsIsBuiltOutOfSightAfterTheWarmUp() throws {
+        showLaunchCardThenHide()
+        waitUntil({ (try? self.lines("settings.built_ahead").count == 1) ?? false }, timeout: 30)
+        XCTAssertEqual(try lines("hud.warmup").count, 1)
+        XCTAssertEqual(try lines("settings.built_ahead").first?["steps"] as? Int, 6)
+        XCTAssertFalse(NSApp.windows.contains { $0.title == "Dot Settings" && $0.isVisible })
+    }
+
+    func testATakeStopsTheSettingsBuildAndTheNextHiddenCardResumesIt() throws {
+        showLaunchCardThenHide()
+        waitUntil { self.delegate.debugSettingsIsBuilt }
+        XCTAssertTrue(delegate.debugSettingsIsBuilt)
+        delegate.debugNoteTakeStarted()
+        waitUntil { (try? self.lines("settings.built_ahead").count == 1) ?? false }
+        let first = try XCTUnwrap(lines("settings.built_ahead").first?["steps"] as? Int)
+        XCTAssertLessThan(first, 6, "the build ran on after a take had started")
+
+        hud.showReady(shortcut: "⌘⇧M")
+        hud.hide()
+        waitUntil({ (try? self.lines("settings.built_ahead").count == 2) ?? false }, timeout: 30)
+        let steps = try lines("settings.built_ahead").compactMap { $0["steps"] as? Int }
+        XCTAssertEqual(steps.reduce(0, +), 6, "the build did not go on where it stopped")
+    }
+
+    func testAVisibleWindowKeepsSettingsFromBeingBuilt() throws {
+        delegate.debugNoteTakeStarted()
+        AppDelegate.firstUseWarmUpWindowStatesOverride = [
+            .init(isVisible: true, canBecomeMain: true),
+        ]
+        hud.showReady(shortcut: "⌘⇧M")
+        hud.hide()
+        RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+        XCTAssertFalse(delegate.debugSettingsIsBuilt)
+
+        AppDelegate.firstUseWarmUpWindowStatesOverride = []
+        hud.showReady(shortcut: "⌘⇧M")
+        hud.hide()
+        waitUntil { self.delegate.debugSettingsIsBuilt }
+        XCTAssertTrue(delegate.debugSettingsIsBuilt)
+    }
+
     func testXCTestIsolationStillSuppressesSchedulingByDefault() throws {
         AppDelegate.firstUseWarmUpSchedulingOverride = false
         showLaunchCardThenHide()
@@ -94,12 +137,14 @@ final class HUDWarmUpLaunchTests: XCTestCase {
         }
     }
 
-    private func warmUpLines() throws -> [[String: Any]] {
+    private func warmUpLines() throws -> [[String: Any]] { try lines("hud.warmup") }
+
+    private func lines(_ event: String) throws -> [[String: Any]] {
         Log.shared.flush()
         let text = try String(contentsOf: directory.appendingPathComponent(Log.fileName), encoding: .utf8)
         return try text.split(separator: "\n").compactMap { line in
             guard let object = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                  object["event"] as? String == "hud.warmup" else { return nil }
+                  object["event"] as? String == event else { return nil }
             return object
         }
     }

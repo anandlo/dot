@@ -25,7 +25,10 @@ final class SettingsReplaySelection {
 final class SettingsPageRequest {
     var tab: Int
     var providers: [MenuProvider]
+    /// Counts the times the window was shown; zero while it is only built.
     var revision = 0
+    /// Pages built before anyone visits them.
+    var pagesBuiltAhead: Set<SettingsView.Page> = []
     var microphoneDevices: [MicrophoneDevice] = []
     var defaultInputUID: String?
 
@@ -83,7 +86,10 @@ struct SettingsView: View {
     /// It is the store's published value, so a write through any control is
     /// seen by the view: the page redraws and `.onChange(of: config)` saves and
     /// applies the change once.
-    @Binding private var config: DotConfig
+    private var config: DotConfig {
+        get { store.config }
+        nonmutating set { store.config = newValue }
+    }
     /// The store `config` is read from and written to.
     @ObservedObject private var store: ConfigStore
     /// The providers that can be chosen.
@@ -91,6 +97,17 @@ struct SettingsView: View {
 
     private var effectiveProviders: [MenuProvider] {
         pageRequest?.providers ?? providers
+    }
+
+    /// Whether the window was built ahead of its first show. Until then it reads
+    /// no key and no microphone, and reports no change.
+    private var isUnshown: Bool { pageRequest?.revision == 0 }
+
+    /// The visited pages and those built ahead of a visit. An unshown window
+    /// starts with none, so that its frame and each page are separate steps.
+    private var builtPages: Set<Page> {
+        let ahead = pageRequest?.pagesBuiltAhead ?? []
+        return isUnshown ? ahead : visitedPages.union(ahead)
     }
 
     private var effectiveMicrophoneDevices: [MicrophoneDevice] {
@@ -253,7 +270,6 @@ struct SettingsView: View {
         modelFetch: (@Sendable (String, URL?, String?, AuthStyle?) async -> [AvailableModel])? = nil
     ) {
         _store = ObservedObject(wrappedValue: store)
-        _config = store.configBinding
         self.providers = providers
         self.requestedTab = tab
         let initialPage = (Page(rawValue: tab) ?? .general).resolved
@@ -302,6 +318,7 @@ struct SettingsView: View {
         .background(DotPaper())
         .dotAppearance(config.appearance)
         .onChange(of: config) { _, _ in
+            guard !isUnshown else { return }
             onChange()
         }
         .onChange(of: requestedTab) { _, value in
@@ -326,11 +343,12 @@ struct SettingsView: View {
             keyFieldClearRevision &+= 1
         }
         .onAppear {
-            guard handledShowRevision == 0 || pageRequest == nil else { return }
+            guard handledShowRevision == 0 || pageRequest == nil, !isUnshown else { return }
             handledShowRevision = pageRequest?.revision ?? 0
             performShowWork()
         }
         .onChange(of: config.provider) { _, _ in
+            guard !isUnshown else { return }
             availableModels = []
             isCustomModelSelected = false
             keyField.text = ""
@@ -345,7 +363,7 @@ struct SettingsView: View {
             startCredentialCheck(immediate: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: MicrophoneCatalog.didLoadNotification)) { _ in
-            guard !headless else { return }
+            guard !headless, !isUnshown else { return }
             // The list this window opened with was read before the catalog
             // finished its first load: the same read again is the whole update.
             microphoneDevices = MicrophoneCatalog.devices()
@@ -422,7 +440,7 @@ struct SettingsView: View {
                 .zIndex(2)
             ZStack(alignment: .topLeading) {
                 ForEach(Self.cachedPages) { tabPage in
-                    if visitedPages.contains(tabPage) {
+                    if builtPages.contains(tabPage) {
                         SettingsCachedTab(
                             isVisible: selected == tabPage,
                             surface: tabPage == .about ? "about" : nil,
@@ -491,7 +509,7 @@ struct SettingsView: View {
 
     private var assistantPage: some View {
         AssistantPageTab(
-            config: $config,
+            config: $store.config,
             onChange: {},
             onSetKey: onSetAPIKey,
             onDeleteKey: onDeleteAPIKey,
@@ -503,7 +521,7 @@ struct SettingsView: View {
 
     private func select(_ page: Page) {
         let resolved = page.resolved
-        let wasVisited = visitedPages.contains(resolved)
+        let wasBuilt = builtPages.contains(resolved)
         visitedPages.insert(resolved)
         guard resolved != selected else { return }
         focusedField = nil
@@ -514,7 +532,7 @@ struct SettingsView: View {
         if previous == .provider {
             credentials.cancel()
         }
-        if wasVisited && resolved == .provider {
+        if wasBuilt && resolved == .provider {
             startCredentialCheck(immediate: true)
             refreshModels(userInitiated: false)
         }
@@ -674,7 +692,7 @@ struct SettingsView: View {
                 isOn: launchBinding
             )
             SettingsDivider()
-            DwellSliderRow(dwellSeconds: $config.hudDwellSeconds)
+            DwellSliderRow(dwellSeconds: $store.config.hudDwellSeconds)
             SettingsDivider()
             toggleRow(
                 title: "Include transcripts in the log",
@@ -1070,6 +1088,8 @@ struct SettingsView: View {
             languageSection
         }
         .onAppear {
+            // Built ahead, the page appears while another one is showing.
+            guard selected == .provider else { return }
             startCredentialCheck(immediate: true)
             refreshModels(userInitiated: false)
         }
@@ -1483,7 +1503,7 @@ struct SettingsView: View {
         let providerID = config.provider
         // A render and a headless host have no key to read and no service to
         // ask; they draw the list they were handed.
-        guard !headless else { return }
+        guard !headless, !isUnshown else { return }
         guard providerID != ProviderIdentifier.apple else { return }
         let typedKey = trimmedKey
         if typedKey.isEmpty, !userInitiated {
@@ -2297,7 +2317,7 @@ struct SettingsView: View {
     ///   edit, is the reason for the check.
     func startCredentialCheck(immediate: Bool, userInitiated: Bool = false) {
         guard credentialPreview == nil else { return }
-        guard !headless || allowsOffscreenChecks else { return }
+        guard !headless || allowsOffscreenChecks, !isUnshown else { return }
         let check = {
             self.credentials.endpointControl = self.credentialEndpoint
             self.credentials.check(

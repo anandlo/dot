@@ -34,15 +34,4 @@ final class ConfigStore: ObservableObject {
     init(config: DotConfig = .default) {
         self.config = config
     }
-
-    /// A binding to the published configuration.
-    ///
-    /// The settings window derives its `config` binding from this, so a control
-    /// that writes through it writes the store and not a copy of it.
-    var configBinding: Binding<DotConfig> {
-        Binding(
-            get: { self.config },
-            set: { self.config = $0 }
-        )
-    }
 }

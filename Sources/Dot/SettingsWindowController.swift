@@ -4,12 +4,13 @@ import SwiftUI
 
 /// Owns the settings window.
 ///
-/// The host is created the first time settings are asked for and reused after
-/// that; it owns the window and rebuilds it after a close. Dot is an accessory
-/// app, so opening the window is the one moment it deliberately comes
-/// forward — and only because the user picked Settings. The window itself is
-/// the shared `DotWindowHost`: transparent title bar, native traffic lights
-/// and the warm paper surface.
+/// The host is created once, out of sight while Dot is idle after launch or
+/// when settings are first asked for, and reused after that; it owns the
+/// window and rebuilds it after a close. Dot is an accessory app, so opening
+/// the window is the one moment it deliberately comes forward, and only
+/// because the user picked Settings. The window itself is the shared
+/// `DotWindowHost`: transparent title bar, native traffic lights and the warm
+/// paper surface.
 @MainActor
 final class SettingsWindowController {
     private var host: DotWindowHost?
@@ -28,7 +29,36 @@ final class SettingsWindowController {
         host?.window?.isVisible ?? false
     }
 
-    /// Shows the settings.
+    /// The pages built ahead of a first visit. About is not among them: its
+    /// entrance plays when the page is built.
+    private static let pagesBuiltAhead: [SettingsView.Page] = [
+        .general, .provider, .shortcuts, .appearance, .assistant,
+    ]
+
+    /// The next page to build before anyone visits it, once the window exists.
+    private var nextPageAhead: SettingsView.Page? {
+        Self.pagesBuiltAhead.first { pageRequest?.pagesBuiltAhead.contains($0) != true }
+    }
+
+    /// Whether building ahead still has something to do.
+    var canBuildAhead: Bool { host?.hasContent != true || nextPageAhead != nil }
+
+    var isBuilt: Bool { host?.hasContent == true }
+
+    /// Builds one more page behind the current one.
+    func buildNextPage() {
+        guard isBuilt, let page = nextPageAhead else { return }
+        pageRequest?.pagesBuiltAhead.insert(page)
+        layOut()
+    }
+
+    private func layOut() {
+        host?.window?.contentView?.layoutSubtreeIfNeeded()
+        host?.window?.displayIfNeeded()
+    }
+
+    /// Shows the settings, or with `reveal` off builds the window for a later
+    /// show and leaves it out of sight.
     func show(
         store: ConfigStore,
         providers: [MenuProvider],
@@ -46,22 +76,26 @@ final class SettingsWindowController {
         credentialEndpoint: CredentialEndpointControl? = nil,
         credentialBundle: CredentialBundleStore = .shared,
         selectionBinding: SettingsReplaySelection? = nil,
-        keyField suppliedKeyField: KeyField? = nil
+        keyField suppliedKeyField: KeyField? = nil,
+        reveal: Bool = true
     ) {
+        guard reveal || !isBuilt else { return }
         self.onClose = onClose
         if keyField == nil { keyField = suppliedKeyField ?? KeyField() }
         let request = existingPageRequest(providers: providers)
         request.tab = tab
         request.providers = providers
-        request.microphoneDevices = headless ? [] : MicrophoneCatalog.devices()
-        request.defaultInputUID = headless ? nil : MicrophoneCatalog.recordingDeviceUID(configured: nil)
-        request.revision += 1
+        if reveal {
+            request.microphoneDevices = headless ? [] : MicrophoneCatalog.devices()
+            request.defaultInputUID = headless ? nil : MicrophoneCatalog.recordingDeviceUID(configured: nil)
+            request.revision += 1
+        }
         let host = existingHost()
         let field = keyField!
         if host.isRetained && host.hasContent {
             host.reveal()
         } else {
-            host.present {
+            host.replaceContent {
                 SettingsView(
                     store: store,
                     providers: providers,
@@ -87,6 +121,7 @@ final class SettingsWindowController {
                 .environment(\.assistantStyleSelectionPreview, selectionBinding?.assistantStyleSelection)
                 #endif
             }
+            if reveal { host.reveal() } else { layOut() }
         }
     }
 

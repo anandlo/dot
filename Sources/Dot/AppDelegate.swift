@@ -449,6 +449,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// which a first-use warm-up may start.
     private var launchCardShown = false
     private var firstUseWarmUpTask: Task<Void, Never>?
+    private var settingsBuildTask: Task<Void, Never>?
     private var firstUseWarmUpRan = false
     private var firstUseWarmUpObservers: [NotificationObserverBox] = []
 
@@ -1033,6 +1034,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if self.launchCardShown {
                 self.launchCardShown = false
                 self.scheduleFirstUseWarmUp()
+            } else {
+                self.scheduleSettingsBuild()
             }
             if self.state == .idle {
                 self.stopPreviewEscapeWatch()
@@ -1358,14 +1361,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return HUDWarmUpGate.permitsStart(windows: NSApp.windows)
     }
 
-    private func scheduleFirstUseWarmUp() {
-        let schedulingAllowed: Bool
+    private static var firstUseSchedulingAllowed: Bool {
         #if DEBUG
-        schedulingAllowed = Self.firstUseWarmUpSchedulingOverride || !SingleInstance.runsUnderXCTest()
-        #else
-        schedulingAllowed = !SingleInstance.runsUnderXCTest()
+        if firstUseWarmUpSchedulingOverride { return true }
         #endif
-        guard schedulingAllowed, !firstUseWarmUpRan else { return }
+        return !SingleInstance.runsUnderXCTest()
+    }
+
+    private func scheduleFirstUseWarmUp() {
+        guard Self.firstUseSchedulingAllowed, !firstUseWarmUpRan else { return }
         installFirstUseWarmUpObservers()
         // HUD.hide() calls onHide before it clears model.isVisible. The delayed
         // task is the first point where visibility can be trusted, so only the
@@ -1383,7 +1387,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard !self.hud.isVisible, Self.warmUpWindowStatesAllowed else { return }
             self.firstUseWarmUpRan = true
             self.stopFirstUseWarmUpObservers()
-            self.hud.warmUpFirstUse()
+            self.hud.warmUpFirstUse().onFinish = { [weak self] in self?.scheduleSettingsBuild() }
+        }
+    }
+
+    /// Builds the Settings window and its pages while Dot is idle, so the first
+    /// opening only has to show them. One page per step, with the main thread
+    /// free in between; a take, a card or a window stops it, and the next card
+    /// that hides starts it again where it stopped.
+    private func scheduleSettingsBuild() {
+        guard Self.firstUseSchedulingAllowed, settingsController.canBuildAhead else { return }
+        settingsBuildTask?.cancel()
+        settingsBuildTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            var steps = 0
+            var longestMS = 0.0
+            while let self, !Task.isCancelled, self.settingsController.canBuildAhead,
+                  self.state == .idle, !self.hud.isVisible, Self.warmUpWindowStatesAllowed {
+                let started = CACurrentMediaTime()
+                if self.settingsController.isBuilt {
+                    self.settingsController.buildNextPage()
+                } else {
+                    self.openSettings(reveal: false)
+                }
+                longestMS = max(longestMS, (CACurrentMediaTime() - started) * 1000)
+                steps += 1
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard steps > 0 else { return }
+            Log.shared.info("settings.built_ahead", [
+                "steps": .int(steps),
+                "longest_step_ms": .double(longestMS),
+            ])
         }
     }
 
@@ -1418,6 +1453,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stopFirstUseWarmUpObservers()
         firstUseWarmUpTask?.cancel()
         firstUseWarmUpRan = true
+        settingsBuildTask?.cancel()
         launchCardShown = false
     }
 
@@ -1427,6 +1463,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     var debugFirstUseWarmUpRan: Bool { firstUseWarmUpRan }
+    var debugSettingsIsBuilt: Bool { settingsController.isBuilt }
 
     /// Runs what `beginRecording()` runs for the warm-up when a take really
     /// starts, without opening the microphone in a test.
@@ -4161,7 +4198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func openSettings(tab: Int = 0) {
+    private func openSettings(tab: Int = 0, reveal: Bool = true) {
         let currentProviders = providers
         settingsController.show(
             store: configStore,
@@ -4333,7 +4370,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             credentialAccess: credentialAccessControl,
             credentialEndpoint: endpoints.control,
-            credentialBundle: endpoints.bundle
+            credentialBundle: endpoints.bundle,
+            reveal: reveal
         )
     }
 

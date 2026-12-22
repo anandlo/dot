@@ -79,6 +79,47 @@ final class SettingsPageReplayProbeTests: XCTestCase {
             return
         }
 
+        func open(revealing: Bool) {
+            controller.show(
+                store: store,
+                providers: MenuBuilder.providerRows(config: store.config) { _ in false },
+                tab: 0,
+                onChange: {},
+                onSetAPIKey: { _, _, _ in nil },
+                onChangeShortcut: {},
+                selectionBinding: selection,
+                reveal: revealing
+            )
+        }
+
+        if let mode = ProcessInfo.processInfo.environment["DOT_SETTINGS_WARM"] {
+            let hud = HUD(offscreen: true)
+            hud.warmUpFirstUse()
+            let deadline = Date(timeIntervalSinceNow: 30)
+            while hud.debugWarmUpSession != nil, Date() < deadline { runMainLoop(seconds: 0.05) }
+            XCTAssertNil(hud.debugWarmUpSession)
+            if mode == "ahead" {
+                var index = 0
+                while controller.canBuildAhead, index < 10 {
+                    let wall = CACurrentMediaTime()
+                    let cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                    if controller.isBuilt { controller.buildNextPage() } else { open(revealing: false) }
+                    let cpuMS = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpu) / 1e6
+                    print(String(format: "WARM run=%d mode=ahead page=step%d wall=%.2f cpu=%.2f footprint=%.2f",
+                                 Self.runIndex, index, (CACurrentMediaTime() - wall) * 1000, cpuMS, Self.footprintMB()))
+                    index += 1
+                    runMainLoop(seconds: 0.1)
+                }
+                XCTAssertFalse(controller.canBuildAhead)
+            }
+            runMainLoop(seconds: 1)
+            print(String(format: "FOOTPRINT run=%d mode=%@ mb=%.2f", Self.runIndex, mode, Self.footprintMB()))
+            if let wait = ProcessInfo.processInfo.environment["DOT_SETTINGS_HOLD"].flatMap(Double.init) {
+                runMainLoop(seconds: wait)
+                print(String(format: "FOOTPRINT-HELD run=%d mode=%@ mb=%.2f", Self.runIndex, mode, Self.footprintMB()))
+            }
+        }
+
         FrameDropMonitor.shared.debugReset()
         FrameDropMonitor.shared.start()
         defer { FrameDropMonitor.shared.stop() }
@@ -106,17 +147,7 @@ final class SettingsPageReplayProbeTests: XCTestCase {
         }
 
         func open(_ pass: String) {
-            step(pass, .general) {
-                controller.show(
-                    store: store,
-                    providers: MenuBuilder.providerRows(config: store.config) { _ in false },
-                    tab: 0,
-                    onChange: {},
-                    onSetAPIKey: { _, _, _ in nil },
-                    onChangeShortcut: {},
-                    selectionBinding: selection
-                )
-            }
+            step(pass, .general) { open(revealing: true) }
         }
 
         func visit(_ pass: String, includeGeneral: Bool) {
@@ -132,9 +163,14 @@ final class SettingsPageReplayProbeTests: XCTestCase {
         step("close", .general) { controller.close() }
         open("reopen")
         visit("reopen-first", includeGeneral: false)
+        for cycle in 2 ..< 5 {
+            controller.close()
+            open("reopen\(cycle)")
+        }
         controller.close()
 
-        XCTAssertEqual(steps.count, 1 + (pages.count - 1) + pages.count + 1 + 1 + (pages.count - 1))
+        print(String(format: "FOOTPRINT-END run=%d mb=%.2f", Self.runIndex, Self.footprintMB()))
+        XCTAssertEqual(steps.count, 1 + (pages.count - 1) + pages.count + 1 + 1 + (pages.count - 1) + 3)
         XCTAssertTrue(steps.allSatisfy { $0.seconds > 0 })
     }
 
@@ -240,6 +276,16 @@ final class SettingsPageReplayProbeTests: XCTestCase {
         } else {
             try? Data((line + "\n").utf8).write(to: url)
         }
+    }
+
+    private static func footprintMB() -> Double {
+        var info = rusage_info_v4()
+        let status = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0)
+            }
+        }
+        return status == 0 ? Double(info.ri_phys_footprint) / 1_048_576 : 0
     }
 
     private func runMainLoop(seconds: TimeInterval) {

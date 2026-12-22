@@ -54,6 +54,7 @@ final class HUDWarmUpSession {
     private(set) var aborted = false
     private(set) var isFinished = false
     weak var debugLastHostingView: NSView?
+    var onFinish: (() -> Void)?
 
     private weak var hud: HUD?
     private let visualizer: HUDVisualizer
@@ -294,6 +295,7 @@ final class HUDWarmUpSession {
             ])
         }
         if hud?.warmUp === self { hud?.warmUp = nil }
+        onFinish?()
     }
 
     private static func bitmapContext(width: Int, height: Int) -> CGContext? {
