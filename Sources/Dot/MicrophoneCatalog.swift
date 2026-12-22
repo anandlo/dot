@@ -134,6 +134,8 @@ final class CatalogCache: @unchecked Sendable {
         var defaultInputUID: String?
         /// Whether the first load has finished.
         var isLoaded = true
+        /// Whether every input could be identified.
+        var isComplete = true
 
         /// What a cache answers before its first load finishes.
         static let loading = Snapshot(devices: [], defaultInputUID: nil, isLoaded: false)
@@ -150,8 +152,10 @@ final class CatalogCache: @unchecked Sendable {
     private let discovery: @Sendable () -> Snapshot?
     private let retryDelay: TimeInterval
     /// Whether a failed read is already waiting to be asked again. Only touched
-    /// on `queue`.
+    /// on `queue`, like the count.
     private var retryPending = false
+    /// The reads in a row that failed or left out an input.
+    private var failedReads = 0
     private var cached: Snapshot?
     private var announced = false
     private var observing = false
@@ -255,16 +259,25 @@ final class CatalogCache: @unchecked Sendable {
     /// Reads the devices and the default input. Runs on `queue`.
     ///
     /// A failed read keeps the last good answer, because a recording refuses a
-    /// configured microphone the cache does not list, and it is asked again.
+    /// configured microphone the cache does not list. It is asked again after a
+    /// delay that doubles up to a minute. An input that still has no readable UID
+    /// at the third read is left out, so one broken device cannot freeze the list.
     private func refresh() {
-        if let snapshot = discovery() {
+        let snapshot = discovery()
+        if let snapshot, snapshot.isComplete || failedReads >= 2 {
+            failedReads = 0
             store(snapshot)
             return
         }
+        failedReads += 1
         guard !retryPending else { return }
         retryPending = true
-        Log.shared.warn("microphone.catalog.read_failed", [:])
-        queue.asyncAfter(deadline: .now() + retryDelay) { [weak self] in
+        Log.shared.warn("microphone.catalog.read_failed", [
+            "partial": .bool(snapshot != nil),
+            "failed_reads": .int(failedReads),
+        ])
+        let delay = min(60, retryDelay * pow(2, Double(min(failedReads - 1, 6))))
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
             self.retryPending = false
             self.refresh()
@@ -336,11 +349,12 @@ final class CatalogCache: @unchecked Sendable {
     /// its formats there again whenever the microphone changes state, which
     /// blocks the main thread at the start of a recording.
     private static func read() -> Snapshot? {
-        guard let devices = CoreAudioInput.inputDevices() else { return nil }
+        guard let inputs = CoreAudioInput.inputDevices() else { return nil }
         let defaultInputUID = CoreAudioInput.defaultInputUID()
         return Snapshot(
-            devices: defaultFirst(devices, defaultUID: defaultInputUID),
-            defaultInputUID: defaultInputUID
+            devices: defaultFirst(inputs.devices, defaultUID: defaultInputUID),
+            defaultInputUID: defaultInputUID,
+            isComplete: inputs.isComplete
         )
     }
 
@@ -444,22 +458,29 @@ enum CoreAudioInput {
     /// was chosen in the picker is still offered as
     /// ``MicrophoneDirectory/unavailableName``, so the trade-off is visible.
     ///
-    /// A device whose streams cannot be read is kept: a microphone is never left
-    /// out because the HAL could not answer.
+    /// A device whose streams cannot be read is kept. One whose UID cannot be read
+    /// has no identity to list, so the answer is marked incomplete.
     ///
     /// - Returns: the devices, or `nil` when the HAL did not give the list.
-    static func inputDevices() -> [MicrophoneDevice]? {
-        deviceIDs()?.compactMap { device in
+    static func inputDevices() -> (devices: [MicrophoneDevice], isComplete: Bool)? {
+        guard let ids = deviceIDs() else { return nil }
+        var devices: [MicrophoneDevice] = []
+        var isComplete = true
+        for device in ids {
             guard inputStreamsPresent(device) ?? true,
-                  value(device, kAudioDevicePropertyIsHidden) != 1,
-                  let uid = string(device, kAudioDevicePropertyDeviceUID)
-            else { return nil }
-            return MicrophoneDevice(
+                  value(device, kAudioDevicePropertyIsHidden) != 1
+            else { continue }
+            guard let uid = string(device, kAudioDevicePropertyDeviceUID) else {
+                isComplete = false
+                continue
+            }
+            devices.append(MicrophoneDevice(
                 uid: uid,
                 name: string(device, kAudioObjectPropertyName) ?? "",
                 isAggregate: isAggregate(device)
-            )
+            ))
         }
+        return (devices, isComplete)
     }
 
     /// The UID of the input the system would record from, or `nil`.

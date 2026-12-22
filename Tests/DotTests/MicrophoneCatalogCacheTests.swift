@@ -107,7 +107,7 @@ final class MicrophoneCatalogCacheTests: XCTestCase {
                 isAggregate: aggregates.contains(UInt32(bitPattern: $0.transportType))
             )
         }
-        let listed = try XCTUnwrap(CoreAudioInput.inputDevices())
+        let listed = try XCTUnwrap(CoreAudioInput.inputDevices()).devices
         XCTAssertEqual(
             MicrophoneDirectory.offered(listed).sorted { $0.uid < $1.uid },
             MicrophoneDirectory.offered(expected).sorted { $0.uid < $1.uid }
@@ -136,6 +136,34 @@ final class MicrophoneCatalogCacheTests: XCTestCase {
         XCTAssertEqual(cache.snapshot().devices.map(\.uid), ["desk"], "a failed read emptied the list")
         held.signal()
         try await wait(for: "the retried list") { cache.snapshot().devices.map(\.uid) == ["head"] }
+    }
+
+    /// An input with no readable UID keeps the last list for two reads; the third
+    /// is taken as it is, so one broken device cannot freeze the list.
+    @MainActor
+    func testAnIncompleteReadReplacesTheListOnlyAtTheThirdRead() async throws {
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        let held = DispatchSemaphore(value: 0)
+        let cache = CatalogCache(retryDelay: 0.01, discovery: {
+            let count = asked.withLock { $0 += 1; return $0 }
+            if count == 1 {
+                return CatalogCache.Snapshot(devices: [
+                    MicrophoneDevice(uid: "desk", name: "Desk mic"),
+                    MicrophoneDevice(uid: "head", name: "Headset"),
+                ])
+            }
+            if count == 4 { held.wait() }
+            return CatalogCache.Snapshot(
+                devices: [MicrophoneDevice(uid: "desk", name: "Desk mic")],
+                isComplete: false
+            )
+        })
+        await waitUntilLoaded(cache)
+        cache.debugRefresh()
+        try await wait(for: "the third incomplete read") { asked.withLock { $0 } == 4 }
+        XCTAssertEqual(cache.snapshot().devices.map(\.uid), ["desk", "head"])
+        held.signal()
+        try await wait(for: "the accepted list") { cache.snapshot().devices.map(\.uid) == ["desk"] }
     }
 
     /// The first read has no earlier answer to keep, so the list stays loading.
