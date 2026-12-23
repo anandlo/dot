@@ -146,25 +146,96 @@ final class LiveDotLayerTests: XCTestCase {
         XCTAssertLessThanOrEqual(unseen, 5)
     }
 
+    /// A second card whose words are laid out before its first tick: that tick
+    /// starts the fade, and nothing before it could tell that the card is new.
+    func testTheNextCardsFadeInADrawnVisualizer() {
+        let openings: [(HUD) -> Void] = [
+            { $0.showRecording(elapsed: "0:00") },
+            { $0.previewVisualizer(.filament) },
+        ]
+        for (index, open) in openings.enumerated() {
+            let hud = HUD(offscreen: true)
+            hud.material = .black
+            hud.visualizer = .matrix
+            hud.debugSetReduceMotion(false)
+            hud.setLevelProvider { 0.1 }
+            hud.debugPlace(on: HUDEmergenceTests.offscreenNotch)
+            defer { hud.hide() }
+            hud.showRecording(elapsed: "0:00")
+            turn { hud.debugEmergence > 0.99 }
+            hud.hide()
+            turn { !hud.debugPanelVisible }
+
+            open(hud)
+            hud.debugStopRenderLoop()
+            let count = OSAllocatedUnfairLock(initialState: 0)
+            hud.debugFrameModel.visualizerSink.onLayerDraw = { _, _ in count.withLock { $0 += 1 } }
+            for _ in 0 ..< 5 { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004)) }
+            CATransaction.flush()
+            let ticks = hud.debugTickCount
+            let before = count.withLock { $0 }
+            XCTAssertTrue(hud.debugShellMotion.contentWaits, "opening \(index): the fade began before the first tick")
+            hud.debugTick(now: CACurrentMediaTime())
+            CATransaction.flush()
+            XCTAssertEqual(hud.debugTickCount, ticks + 1)
+            XCTAssertFalse(hud.debugShellMotion.contentWaits, "opening \(index): the first tick did not start the fade")
+            XCTAssertGreaterThan(
+                count.withLock { $0 }, before, "opening \(index): the words began to fade in over the last card's frame"
+            )
+        }
+    }
+
     /// A card shown by the watchdog, with no frame of the loop, shows this
     /// take's visualizer and not the last one's.
-    func testTheRenderFallbackDrawsTheVisualizer() {
+    func testTheRenderFallbackDrawsThisTake() throws {
+        let hud = HUD(offscreen: true)
+        hud.material = .black
+        hud.visualizer = .matrix
+        hud.setLevelProvider { 0.3 }
+        hud.debugPlace(on: HUDEmergenceTests.offscreenNotch)
+        defer { hud.hide() }
+        let sink = hud.debugFrameModel.visualizerSink
+        hud.showRecording(elapsed: "0:00")
+        turn { (hud.debugFrameModel.history.max() ?? 0) > 0.3 && hud.debugFrameModel.level > 0.3 }
+        hud.hide()
+        turn { !hud.debugPanelVisible }
+
+        let pushes = sink.debugPushCount
+        let fallbacks = hud.debugFallbackCount
+        let ticks = hud.debugTickCount
+        hud.showRecording(elapsed: "0:00")
+        hud.debugStopRenderLoop()
+        turn { hud.debugFallbackCount > fallbacks }
+        XCTAssertEqual(hud.debugTickCount, ticks)
+        XCTAssertGreaterThan(sink.debugPushCount, pushes)
+        let frame = try XCTUnwrap(sink.latestFrame)
+        XCTAssertEqual(frame.history.max() ?? 0, 0, "the last take's voice")
+        XCTAssertEqual(frame.level, 0)
+        XCTAssertEqual(frame.visualizer, .matrix)
+    }
+
+    /// The preview's voice is there before its first tick, so the watchdog has
+    /// to show it.
+    func testTheRenderFallbackDrawsThePreviewsVoice() throws {
         let hud = HUD(offscreen: true)
         hud.material = .black
         hud.debugPlace(on: HUDEmergenceTests.offscreenNotch)
         defer { hud.hide() }
-        let sink = hud.debugFrameModel.visualizerSink
-        sink.push(hud.debugFrameModel.currentVisualizerFrame(visualizer: .matrix, material: .black, reduceMotion: false))
-        let pushes = sink.debugPushCount
-        hud.showRecording(elapsed: "0:00")
+        hud.previewVisualizer(.matrix)
         hud.debugStopRenderLoop()
+        turn { hud.debugFallbackCount == 1 }
+        XCTAssertEqual(hud.debugTickCount, 0)
+        let frame = try XCTUnwrap(hud.debugFrameModel.visualizerSink.latestFrame)
+        XCTAssertGreaterThan(frame.history.max() ?? 0, 0.3)
+        XCTAssertGreaterThan(frame.level, 0)
+    }
+
+    private func turn(file: StaticString = #filePath, line: UInt = #line, until condition: () -> Bool) {
         let deadline = Date().addingTimeInterval(10)
-        while hud.debugFallbackCount == 0, Date() < deadline {
+        while !condition(), Date() < deadline {
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
         }
-        XCTAssertEqual(hud.debugFallbackCount, 1)
-        XCTAssertEqual(hud.debugTickCount, 0)
-        XCTAssertGreaterThan(sink.debugPushCount, pushes)
+        XCTAssertTrue(condition(), file: file, line: line)
     }
 
     // MARK: - The drawing the layers are held against

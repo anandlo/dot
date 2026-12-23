@@ -620,6 +620,26 @@ final class HUD {
         drawTheTakeNow()
     }
 
+    /// Puts this thread's own meter, as a card opens on it, into the frame
+    /// values, so that a drawing made before the first tick is of this card and
+    /// not of the last one.
+    private func publishOwnMeter() {
+        meter.copyOrderedHistory(into: &historyBuffer)
+        meter.copyOrderedSpeechTops(into: &speechTopBuffer)
+        spectrum.copyOrderedRing(into: &spectrumBuffer)
+        lastPublishedWrittenSamples = meter.writtenSamples
+        frameModel.history = historyBuffer
+        frameModel.speechTops = speechTopBuffer
+        frameModel.spectrumHistory = spectrumBuffer
+        frameModel.writtenSamples = meter.writtenSamples
+        frameModel.windowSpanDB = meter.windowSpanDB
+        frameModel.wave = wave.frame
+        frameModel.level = meter.envelope
+        frameModel.phase = meter.phase
+        frameModel.ceiling = meter.ceiling
+        frameModel.speechTop = meter.speechTop
+    }
+
     /// Draws the take as it is, between two ticks of the frame loop.
     private func drawTheTakeNow() {
         let isRecording = if case .recording = model.mode { true } else { false }
@@ -722,13 +742,8 @@ final class HUD {
             windowBottomDBFS: meter.waveWindowBottomDBFS,
             anchorDBFS: VoiceLevelMap.anchor(for: calibration)
         )
-        frameModel.wave = nil
         spectrum.reset()
-        spectrumBuffer.removeAll(keepingCapacity: true)
-        historyBuffer.removeAll(keepingCapacity: true)
-        speechTopBuffer.removeAll(keepingCapacity: true)
-        lastPublishedWrittenSamples = -1
-        standInIsDrawn = false
+        publishOwnMeter()
         reveal = 0
         frameModel.reveal = 0
         if case .recording(let elapsed) = mode, frameModel.elapsedLabel != elapsed {
@@ -1018,11 +1033,9 @@ final class HUD {
         // A simulated voice has no tap behind it, so the Wave row draws the
         // script's history as marks that have already arrived.
         wave = WaveDynamicsTracker()
-        frameModel.wave = nil
         let now = CACurrentMediaTime()
         recordingStartedAt = now
         spectrum.reset()
-        lastPublishedWrittenSamples = -1
         // The opening five seconds are walked by the same feed the Settings tile
         // draws with, on this card's own meter and this card's own spectrum, so a
         // scrolling visualizer immediately shows a full, moving voice trace instead
@@ -1030,6 +1043,7 @@ final class HUD {
         // take the live frames below go on to draw rather than a second, different
         // voice measured by a second, different path.
         spectrum = VisualizerCardDemonstration.seed(meter, startedAt: now)
+        publishOwnMeter()
         if frameModel.elapsedLabel != "0:02" {
             frameModel.elapsedLabel = "0:02"
         }
@@ -1749,6 +1763,7 @@ final class HUD {
         panel.rejoinDesktops("hud")
         if !panel.isVisible { panel.orderFrontRegardless() }
         shellMotion.lead(shellAppearance(), to: size, in: scene, now: now)
+        standInIsDrawn = false
         ledAt = now
         CATransaction.flush()
     }
