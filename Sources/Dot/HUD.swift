@@ -1296,7 +1296,6 @@ final class HUD {
     /// render loop.
     var debugContent: Double { frameModel.content }
 
-
     /// The opacity the springs give the card's content at this moment.
     var debugWordsOpacity: Double {
         if shellDraws, shellMotion.contentWaits { return 0 }
@@ -2848,9 +2847,8 @@ final class HUD {
         //
         // Until the display has reported one of that thread's frames on
         // screen, this thread draws the take itself, on every frame from the
-        // moment the card's words can be seen. That
-        // thread hides this thread's layer at that report and shows it again
-        // when it stops; after the take was shown, the thread's last frame is
+        // moment the card's words can be seen. That thread hides this thread's
+        // layer at that report and shows it again when it stops; after the take was shown, the thread's last frame is
         // pushed to this thread's layer whenever it is not showing, so the
         // frames pushed here are seen exactly when the other thread's are not.
         var drivesVisualizer = false
