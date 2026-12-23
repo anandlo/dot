@@ -3,6 +3,8 @@ import Foundation
 
 /// What the HUD is showing.
 public enum HUDMode: Equatable, Sendable {
+    /// The microphone is being opened. Nothing on the card may say it records.
+    case opening
     /// The microphone is running.
     case recording(elapsed: String)
     /// The recording is being transcribed.

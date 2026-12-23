@@ -847,6 +847,8 @@ final class CaptureSession: @unchecked Sendable {
     /// What the engine reported when it opened a device other than the one asked
     /// for. The recorder turns this into a failed start and a warning.
     private(set) var deviceMismatch: (requested: String, opened: String)?
+    /// When each step of the last open was done, in milliseconds after it began.
+    private(set) var openingSteps: [(name: String, milliseconds: Int)] = []
     /// Whether an input tap is installed on bus 0.
     private var tapInstalled = false
     /// The open this session is serving. Only touched on the audio queue.
@@ -955,6 +957,11 @@ final class CaptureSession: @unchecked Sendable {
             _ = stopCapture()
         }
         lastStoppedCapture = nil
+        openingSteps = []
+        let openingAt = CACurrentMediaTime()
+        func done(_ step: String) {
+            openingSteps.append((step, Int(((CACurrentMediaTime() - openingAt) * 1000).rounded())))
+        }
         requestedDeviceUID = deviceUID
         deviceMismatch = nil
         acceptedDeviceUID = nil
@@ -972,7 +979,9 @@ final class CaptureSession: @unchecked Sendable {
                 throw RecorderError.noInputDevice
             }
         }
+        done("select")
         let format = engine.inputFormat(forBus: 0)
+        done("format")
         guard format.channelCount > 0, format.sampleRate > 0 else {
             self.engine = nil
             throw RecorderError.noInputDevice
@@ -1039,9 +1048,12 @@ final class CaptureSession: @unchecked Sendable {
             block: Self.tapBlock(for: gate)
         )
         tapInstalled = true
+        done("tap")
         engine.prepare()
+        done("prepare")
         do {
             try start(engine)
+            done("start")
         } catch {
             engine.removeTap(onBus: 0)
             tapInstalled = false
@@ -1607,6 +1619,9 @@ final class Recorder {
         let queueWaitMilliseconds: Int
         /// How long the engine took to open and run, in milliseconds.
         let engineMilliseconds: Int
+        /// When each step of opening the engine was done, in milliseconds after
+        /// the opening began.
+        let steps: [(name: String, milliseconds: Int)]
     }
 
     /// What a start answers.
@@ -2297,6 +2312,7 @@ final class Recorder {
                 ])
             }
             let engineMilliseconds = Int(((CACurrentMediaTime() - queuedAt) * 1000).rounded())
+            let openingSteps = session.openingSteps
             let queueWait = Int(((queuedAt - requestedAt) * 1000).rounded())
 
             // A stop or an Escape that arrived while the engine was opening owns
@@ -2389,7 +2405,8 @@ final class Recorder {
                 self.publishedDeviceUID = acceptedDeviceUID
                 self.lastStartTiming = StartTiming(
                     queueWaitMilliseconds: queueWait,
-                    engineMilliseconds: engineMilliseconds
+                    engineMilliseconds: engineMilliseconds,
+                    steps: openingSteps
                 )
                 self.startTicker()
                 // A route change that arrived while the take was being
