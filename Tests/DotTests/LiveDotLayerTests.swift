@@ -103,13 +103,11 @@ final class LiveDotLayerTests: XCTestCase {
         if let screen { hud.debugPlace(on: screen) }
         defer { hud.hide() }
         hud.showRecording(elapsed: "0:00")
-        hud.debugStopRenderLoop()
+        let start = hud.debugTakeTheClock()
         let count = OSAllocatedUnfairLock(initialState: 0)
         hud.debugFrameModel.visualizerSink.onLayerDraw = { _, _ in count.withLock { $0 += 1 } }
         let draws = { count.withLock { $0 } }
-        let start = CACurrentMediaTime()
-        // Four frames pass before the words' layout is drawn. The card has left
-        // the notch by then, so the watchdog has nothing to show, and it is
+        // Four frames pass before the words' layout is drawn, and the card is
         // still small when the fade starts.
         for frame in 1 ... 4 { hud.debugTick(now: start + Double(frame) / 60) }
         for _ in 0 ..< 5 { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004)) }
@@ -167,7 +165,7 @@ final class LiveDotLayerTests: XCTestCase {
             turn { !hud.debugPanelVisible }
 
             open(hud)
-            hud.debugStopRenderLoop()
+            let start = hud.debugTakeTheClock()
             let count = OSAllocatedUnfairLock(initialState: 0)
             hud.debugFrameModel.visualizerSink.onLayerDraw = { _, _ in count.withLock { $0 += 1 } }
             for _ in 0 ..< 5 { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004)) }
@@ -175,7 +173,7 @@ final class LiveDotLayerTests: XCTestCase {
             let ticks = hud.debugTickCount
             let before = count.withLock { $0 }
             XCTAssertTrue(hud.debugShellMotion.contentWaits, "opening \(index): the fade began before the first tick")
-            hud.debugTick(now: CACurrentMediaTime())
+            hud.debugTick(now: start + 1.0 / 60)
             CATransaction.flush()
             XCTAssertEqual(hud.debugTickCount, ticks + 1)
             XCTAssertFalse(hud.debugShellMotion.contentWaits, "opening \(index): the first tick did not start the fade")
@@ -183,6 +181,35 @@ final class LiveDotLayerTests: XCTestCase {
                 count.withLock { $0 }, before, "opening \(index): the words began to fade in over the last card's frame"
             )
         }
+    }
+
+    /// A take that starts on a preview card whose words have begun to appear
+    /// goes on with that card, and must not keep the preview's picture.
+    func testATakeOnAPreviewCardDrawsItsFirstFrame() {
+        let hud = HUD(offscreen: true)
+        hud.material = .black
+        hud.debugSetReduceMotion(false)
+        hud.setLevelProvider { 0.1 }
+        hud.debugPlace(on: HUDEmergenceTests.offscreenNotch)
+        defer { hud.hide() }
+        hud.previewVisualizer(.matrix)
+        let start = hud.debugTakeTheClock()
+        for _ in 0 ..< 5 { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004)) }
+        CATransaction.flush()
+        hud.debugTick(now: start + 1.0 / 60)
+        XCTAssertFalse(hud.debugShellMotion.contentWaits)
+
+        hud.showRecording(elapsed: "0:00")
+        let next = hud.debugTakeTheClock() + 1.0 / 60
+        XCTAssertFalse(hud.debugShellMotion.contentWaits)
+        let count = OSAllocatedUnfairLock(initialState: 0)
+        hud.debugFrameModel.visualizerSink.onLayerDraw = { _, _ in count.withLock { $0 += 1 } }
+        CATransaction.flush()
+        let before = count.withLock { $0 }
+        hud.debugTick(now: next)
+        CATransaction.flush()
+        XCTAssertLessThan(hud.debugEmergence, 0.5)
+        XCTAssertGreaterThan(count.withLock { $0 }, before, "the take began over the preview's picture")
     }
 
     /// A card shown by the watchdog, with no frame of the loop, shows this

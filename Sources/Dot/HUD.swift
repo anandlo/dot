@@ -622,12 +622,14 @@ final class HUD {
 
     /// Puts this thread's own meter, as a card opens on it, into the frame
     /// values, so that a drawing made before the first tick is of this card and
-    /// not of the last one.
+    /// not of the last one. The first tick publishes again: the window it draws
+    /// on can move before a sample is written.
     private func publishOwnMeter() {
+        standInIsDrawn = false
         meter.copyOrderedHistory(into: &historyBuffer)
         meter.copyOrderedSpeechTops(into: &speechTopBuffer)
         spectrum.copyOrderedRing(into: &spectrumBuffer)
-        lastPublishedWrittenSamples = meter.writtenSamples
+        lastPublishedWrittenSamples = -1
         frameModel.history = historyBuffer
         frameModel.speechTops = speechTopBuffer
         frameModel.spectrumHistory = spectrumBuffer
@@ -1530,6 +1532,19 @@ final class HUD {
     func debugTick(now: CFTimeInterval) {
         tick(now: now)
     }
+
+    /// Hands the frames of the card to a test: no loop and no watchdog acts from
+    /// here on.
+    ///
+    /// - Returns: The moment the card's motion was last timed from.
+    func debugTakeTheClock() -> CFTimeInterval {
+        debugStopRenderLoop()
+        renderFallbackTimer?.invalidate()
+        renderFallbackTimer = nil
+        linkFallbackTimer?.invalidate()
+        linkFallbackTimer = nil
+        return lastTick ?? CACurrentMediaTime()
+    }
 #endif
 
     /// Adds the main-actor slice of one live-transcription attempt to the
@@ -1763,7 +1778,6 @@ final class HUD {
         panel.rejoinDesktops("hud")
         if !panel.isVisible { panel.orderFrontRegardless() }
         shellMotion.lead(shellAppearance(), to: size, in: scene, now: now)
-        standInIsDrawn = false
         ledAt = now
         CATransaction.flush()
     }
