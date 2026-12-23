@@ -1805,7 +1805,7 @@ final class HUD {
         // belonged to another app, and the panel took it. The pointer decides
         // once the first move is seen.
         panel.ignoresMouseEvents = true
-        panel.rejoinDesktops("hud")
+        if ledAt == nil { panel.rejoinDesktops("hud") }
         panel.orderFrontRegardless()
         verifyPanelVisibility()
         model.isVisible = true

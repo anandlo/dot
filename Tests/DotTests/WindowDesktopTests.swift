@@ -45,7 +45,8 @@ final class WindowDesktopTests: XCTestCase {
     }
 
     /// An island left on one desktop is back on all of them, so it follows a
-    /// person who changes desktops during a take.
+    /// person who changes desktops during a take. On a Mac with one desktop
+    /// there is no other to leave it on, and this then checks nothing new.
     func testTheIslandIsBackOnEveryDesktop() throws {
         let hud = HUD(offscreen: true)
         hud.material = .black
