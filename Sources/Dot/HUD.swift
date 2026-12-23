@@ -1296,6 +1296,16 @@ final class HUD {
     /// render loop.
     var debugContent: Double { frameModel.content }
 
+
+    /// The opacity the springs give the card's content at this moment.
+    var debugWordsOpacity: Double {
+        if shellDraws, shellMotion.contentWaits { return 0 }
+        return HUDEmergence.contentOpacity(
+            content: contentSpring.value,
+            progress: HUDEmergence.progress(emergeSpring.value, reduceMotion: false)
+        )
+    }
+
     /// Whether the springs that move the card's appearance are at rest.
     ///
     /// The card arrives by changing its shape and by scaling and offsetting
@@ -1646,6 +1656,16 @@ final class HUD {
         #else
         true
         #endif
+    }
+
+    /// Whether the card's content is on screen, or about to be.
+    ///
+    /// The content fades in from 0.85 of the emergence. It counts as seen a
+    /// little earlier, so the first frame a person sees is a drawn one.
+    private var wordsCanBeSeen: Bool {
+        if reduceMotion { return true }
+        if shellDraws, shellMotion.contentWaits { return false }
+        return HUDEmergence.progress(emergeSpring.value, reduceMotion: false) >= 0.80
     }
 
     /// The springs as the shell plays them, with the order to go home that a
@@ -2827,7 +2847,8 @@ final class HUD {
         // is then the main thread's to draw.
         //
         // Until the display has reported one of that thread's frames on
-        // screen, this thread draws the take itself, on every frame. That
+        // screen, this thread draws the take itself, on every frame from the
+        // moment the card's words can be seen. That
         // thread hides this thread's layer at that report and shows it again
         // when it stops; after the take was shown, the thread's last frame is
         // pushed to this thread's layer whenever it is not showing, so the
@@ -2992,7 +3013,7 @@ final class HUD {
                     material: model.material,
                     reduceMotion: reduceMotion
                 )
-                frameModel.visualizerSink.push(frame)
+                frameModel.visualizerSink.push(frame, redraws: wordsCanBeSeen)
             }
             if isRecording {
                 frameModel.liveDotSink.push(

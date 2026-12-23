@@ -48,12 +48,19 @@ final class VisualizerFrameSink {
         self.layer = nil
     }
 
-    func push(_ frame: VisualizerFrame) {
+    /// Takes the next frame of the visualizer.
+    ///
+    /// - Parameters:
+    ///   - frame: the frame.
+    ///   - redraws: whether the layer draws it. A frame nobody can see is only
+    ///     kept, because a redraw can hold the main thread until the render
+    ///     server is done with the layer's last bitmap.
+    func push(_ frame: VisualizerFrame, redraws: Bool = true) {
         latestFrame = frame
         #if DEBUG
         debugPushCount += 1
         #endif
-        layer?.enqueue(frame)
+        layer?.enqueue(frame, redraws: redraws)
     }
 
     func presentationView(_ view: LiveVisualizerNSView, attached: Bool) {
@@ -138,9 +145,9 @@ final class LiveVisualizerLayer: CALayer {
         onDrawLock.withLock { $0 = box }
     }
 
-    func enqueue(_ frame: VisualizerFrame) {
+    func enqueue(_ frame: VisualizerFrame, redraws: Bool = true) {
         frameLock.withLock { $0 = frame }
-        setNeedsDisplay()
+        if redraws { setNeedsDisplay() }
     }
 
     override func draw(in ctx: CGContext) {
@@ -207,6 +214,9 @@ final class LiveVisualizerNSView: NSView {
         guard drawingLayer.frame != bounds else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        // A layer the visualizer's thread has hidden is not redrawn for each
+        // step of a growing card. The frame that brings it back draws it.
+        drawingLayer.needsDisplayOnBoundsChange = !drawingLayer.isHidden
         drawingLayer.frame = bounds
         CATransaction.commit()
     }
@@ -359,29 +369,30 @@ final class LiveDotSink {
     }
 }
 
-/// Synchronous `CALayer` drawing the recording indicator dot, radial glow, and
-/// pulsing ring on a fixed-size `36x36 pt` canvas.
+/// The recording indicator dot with its radial glow and pulsing ring, centred
+/// in the layer.
+///
+/// Three sublayers the render server draws itself, so a frame of the dot only
+/// sets properties. A bitmap would be redrawn at every frame of a take, and a
+/// redraw can hold the main thread until the render server is done with the
+/// last one.
 final class LiveDotLayer: CALayer {
-    private let frameLock = OSAllocatedUnfairLock<LiveDotFrame?>(initialState: nil)
+    private let glow = CAGradientLayer()
+    private let ring = CALayer()
+    private let core = CALayer()
+    private var frameShown: LiveDotFrame?
     private static let colorSpace: CGColorSpace =
         CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    private static let ringWidth: CGFloat = 1.5
 
     override init() {
         super.init()
         configure()
     }
 
+    /// Core Animation's copies of the layer bring the sublayers' values along.
     override init(layer: Any) {
         super.init(layer: layer)
-        if let source = layer as? LiveDotLayer {
-            let copied = source.copyFrame()
-            frameLock.withLock { $0 = copied }
-        }
-        configure()
-    }
-
-    private func copyFrame() -> LiveDotFrame? {
-        frameLock.withLock { $0 }
     }
 
     required init?(coder: NSCoder) {
@@ -390,96 +401,80 @@ final class LiveDotLayer: CALayer {
     }
 
     private func configure() {
-        isGeometryFlipped = true
-        drawsAsynchronously = false
         isOpaque = false
-        needsDisplayOnBoundsChange = true
-        actions = [
-            "contents": NSNull(),
-            "bounds": NSNull(),
-            "position": NSNull(),
-        ]
+        glow.type = .radial
+        glow.startPoint = CGPoint(x: 0.5, y: 0.5)
+        glow.endPoint = CGPoint(x: 1, y: 1)
+        glow.locations = [0.25, 0.62, 1.0]
+        ring.borderWidth = Self.ringWidth
+        for part in [glow, ring, core] { addSublayer(part) }
+    }
+
+    override func layoutSublayers() {
+        super.layoutSublayers()
+        let centre = CGPoint(x: bounds.midX, y: bounds.midY)
+        withoutActions {
+            for part in [glow, ring, core] { part.position = centre }
+        }
     }
 
     func enqueue(_ frame: LiveDotFrame) {
-        frameLock.withLock { $0 = frame }
-        setNeedsDisplay()
+        guard frame != frameShown else { return }
+        frameShown = frame
+        withoutActions { show(frame) }
     }
 
-    override func draw(in ctx: CGContext) {
-        guard let frame = frameLock.withLock({ $0 }) else { return }
-        let size = bounds.size
-        guard size.width > 0, size.height > 0 else { return }
-
-        let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+    private func show(_ frame: LiveDotFrame) {
         let presence = min(1, max(0, frame.level))
         let baseDiameter = HUDTheme.dotDiameter
 
         // Glow halo matching SwiftUI LiveDot stops (0.25, 0.62, 1.0)
-        let glowDiameter = baseDiameter * (1 + presence * 0.26) + (5.0 + 9.0 * presence)
-        let glowRadius = glowDiameter * 0.5
         let glowAlpha = 0.30 + 0.55 * presence
         let glowTint = frame.material == .glass
             ? (red: 1.0, green: 216.0 / 255.0, blue: 56.0 / 255.0)
             : (red: 1.0, green: 196.0 / 255.0, blue: 20.0 / 255.0)
-
-        let glowColors: [CGColor] = [
-            Self.cgColor(red: glowTint.red, green: glowTint.green, blue: glowTint.blue, alpha: glowAlpha),
-            Self.cgColor(red: glowTint.red, green: glowTint.green, blue: glowTint.blue, alpha: glowAlpha * 0.35),
-            Self.cgColor(red: glowTint.red, green: glowTint.green, blue: glowTint.blue, alpha: 0),
-        ]
-        if let grad = CGGradient(
-            colorsSpace: Self.colorSpace,
-            colors: glowColors as CFArray,
-            locations: [0.25, 0.62, 1.0]
-        ) {
-            ctx.drawRadialGradient(
-                grad,
-                startCenter: center,
-                startRadius: 0,
-                endCenter: center,
-                endRadius: glowRadius,
-                options: [.drawsBeforeStartLocation]
-            )
+        glow.colors = [glowAlpha, glowAlpha * 0.35, 0].map {
+            Self.cgColor(red: glowTint.red, green: glowTint.green, blue: glowTint.blue, alpha: $0)
         }
+        Self.setDiameter(baseDiameter * (1 + presence * 0.26) + (5.0 + 9.0 * presence), of: glow)
 
         // Expanding pulse ring when motion is enabled
-        if !frame.reduceMotion {
-            let scale = 1.0 + frame.pulse * (1.15 + 0.45 * presence)
-            let ringDiameter = baseDiameter * scale
-            let ringAlpha = min(1, max(0, (0.42 + 0.30 * presence) * (1 - frame.pulse)))
-            if ringAlpha > 0.002 {
-                ctx.setStrokeColor(Self.cgColor(
-                    red: glowTint.red,
-                    green: glowTint.green,
-                    blue: glowTint.blue,
-                    alpha: ringAlpha
-                ))
-                ctx.setLineWidth(1.5)
-                ctx.strokeEllipse(in: CGRect(
-                    x: center.x - ringDiameter * 0.5,
-                    y: center.y - ringDiameter * 0.5,
-                    width: ringDiameter,
-                    height: ringDiameter
-                ))
-            }
-        }
+        let ringAlpha = frame.reduceMotion
+            ? 0
+            : min(1, max(0, (0.42 + 0.30 * presence) * (1 - frame.pulse)))
+        ring.isHidden = ringAlpha <= 0.002
+        ring.borderColor = Self.cgColor(
+            red: glowTint.red,
+            green: glowTint.green,
+            blue: glowTint.blue,
+            alpha: ringAlpha
+        )
+        // A border lies inside its layer; the ring's stroke is centred on it.
+        let ringDiameter = baseDiameter * (1.0 + frame.pulse * (1.15 + 0.45 * presence)) + Self.ringWidth
+        Self.setDiameter(ringDiameter, of: ring)
+        ring.cornerRadius = ringDiameter / 2
 
-        // Core dot
         let coreTint = MeterRamp.tint(level: 0.42 + 0.58 * presence, ceiling: 1, material: frame.material)
         let coreDiameter = baseDiameter * (1 + presence * 0.26)
-        ctx.setFillColor(Self.cgColor(
+        core.backgroundColor = Self.cgColor(
             red: coreTint.red,
             green: coreTint.green,
             blue: coreTint.blue,
             alpha: coreTint.opacity
-        ))
-        ctx.fillEllipse(in: CGRect(
-            x: center.x - coreDiameter * 0.5,
-            y: center.y - coreDiameter * 0.5,
-            width: coreDiameter,
-            height: coreDiameter
-        ))
+        )
+        Self.setDiameter(coreDiameter, of: core)
+        core.cornerRadius = coreDiameter / 2
+    }
+
+    private func withoutActions(_ change: () -> Void) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        change()
+        CATransaction.commit()
+    }
+
+    private static func setDiameter(_ diameter: CGFloat, of layer: CALayer) {
+        layer.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
     }
 
     private static func cgColor(red: Double, green: Double, blue: Double, alpha: Double) -> CGColor {
@@ -503,16 +498,20 @@ final class LiveDotNSView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        layerContentsRedrawPolicy = .never
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         wantsLayer = true
-        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        layerContentsRedrawPolicy = .never
     }
 
     override var isFlipped: Bool { true }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {}
 
     override func makeBackingLayer() -> CALayer {
         LiveDotLayer()
@@ -580,10 +579,7 @@ final class LiveDotNSView: NSView {
         let scale = window?.backingScaleFactor
             ?? NSScreen.main?.backingScaleFactor
             ?? 2.0
-        if dotLayer.contentsScale != scale {
-            dotLayer.contentsScale = scale
-            dotLayer.setNeedsDisplay()
-        }
+        if dotLayer.contentsScale != scale { dotLayer.contentsScale = scale }
     }
 }
 
