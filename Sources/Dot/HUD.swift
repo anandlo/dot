@@ -338,6 +338,9 @@ final class HUD {
     private var debugPlacementScreen: HUDEmergence.Screen?
     /// Whether a test set the motion setting, which the system otherwise owns.
     private var debugReduceMotionOverride: Bool?
+    /// Whether the stand-in was drawn since the arriving card's words began to
+    /// fade in.
+    private var standInIsDrawn = false
     /// Whether the card has a notch to pour out of.
     ///
     /// It does when the panel is placed on a display whose geometry was read.
@@ -614,6 +617,11 @@ final class HUD {
         // The visualizer's own thread draws its next frame with the new style;
         // it only has to be told.
         reconcileVisualizerPresenter()
+        drawTheTakeNow()
+    }
+
+    /// Draws the take as it is, between two ticks of the frame loop.
+    private func drawTheTakeNow() {
         let isRecording = if case .recording = model.mode { true } else { false }
         guard model.isVisible, isRecording || frameModel.reveal > 0 else { return }
         // The thread draws only once it has the card for its current clock.
@@ -720,6 +728,7 @@ final class HUD {
         historyBuffer.removeAll(keepingCapacity: true)
         speechTopBuffer.removeAll(keepingCapacity: true)
         lastPublishedWrittenSamples = -1
+        standInIsDrawn = false
         reveal = 0
         frameModel.reveal = 0
         if case .recording(let elapsed) = mode, frameModel.elapsedLabel != elapsed {
@@ -1657,14 +1666,22 @@ final class HUD {
         #endif
     }
 
-    /// Whether the card's content is on screen, or about to be.
+    /// Whether this frame of the visualizer's stand-in is drawn or only kept.
     ///
-    /// The content fades in from 0.85 of the emergence. It counts as seen a
-    /// little earlier, so the first frame a person sees is a drawn one.
-    private var wordsCanBeSeen: Bool {
+    /// The card's content fades in from 0.85 of the emergence, and frames are
+    /// drawn from a little earlier. At the notch the render server plays that
+    /// fade without this thread, so the frame that starts it is drawn too:
+    /// this thread can stop before it draws another.
+    private func standInRedraws() -> Bool {
         if reduceMotion { return true }
-        if shellDraws, shellMotion.contentWaits { return false }
-        return HUDEmergence.progress(emergeSpring.value, reduceMotion: false) >= 0.80
+        if shellDraws, shellMotion.contentWaits {
+            standInIsDrawn = false
+            return false
+        }
+        if HUDEmergence.progress(emergeSpring.value, reduceMotion: false) >= 0.80 { return true }
+        guard shellDraws, !standInIsDrawn else { return false }
+        standInIsDrawn = true
+        return true
     }
 
     /// The springs as the shell plays them, with the order to go home that a
@@ -2769,6 +2786,7 @@ final class HUD {
         model.presence = 1
         model.content = 1
         if shellDraws { shellMotion.showContent(shellAppearance(), now: CACurrentMediaTime()) }
+        drawTheTakeNow()
         debugFallbackCount += 1
         Log.shared.warn("hud.render.fallback", [
             "elapsed_ms": .double(elapsed),
@@ -3012,7 +3030,7 @@ final class HUD {
                     material: model.material,
                     reduceMotion: reduceMotion
                 )
-                frameModel.visualizerSink.push(frame, redraws: wordsCanBeSeen)
+                frameModel.visualizerSink.push(frame, redraws: standInRedraws())
             }
             if isRecording {
                 frameModel.liveDotSink.push(

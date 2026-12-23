@@ -11,6 +11,8 @@ import XCTest
 final class LiveDotLayerTests: XCTestCase {
     private static let side = 36
 
+    /// Both sides are drawn by CoreGraphics here. The window server's own
+    /// antialiasing differs more at single pixels of an edge.
     func testTheDotLooksLikeItsDrawing() throws {
         for material in [HUDMaterial.black, .glass] {
             for level in [0, 0.35, 0.7, 1.0] {
@@ -82,25 +84,51 @@ final class LiveDotLayerTests: XCTestCase {
     /// The visualizer's stand-in is not drawn while the arriving card's words
     /// are invisible, and is drawn from the first frame that shows them.
     func testTheVisualizerIsDrawnFromTheFirstFrameAPersonSees() {
+        checkTheArrival(on: nil)
+    }
+
+    /// The same for the card at the notch, whose words the render server fades
+    /// in without this thread: it may only be handed a drawn frame, because
+    /// this thread can stop before it draws the next one.
+    func testTheCardAtTheNotchFadesInADrawnVisualizer() {
+        checkTheArrival(on: HUDEmergenceTests.offscreenNotch)
+    }
+
+    private func checkTheArrival(on screen: HUDEmergence.Screen?) {
         let hud = HUD(offscreen: true)
         hud.material = .black
         hud.visualizer = .matrix
         hud.debugSetReduceMotion(false)
         hud.setLevelProvider { 0.1 }
+        if let screen { hud.debugPlace(on: screen) }
         defer { hud.hide() }
         hud.showRecording(elapsed: "0:00")
         hud.debugStopRenderLoop()
-        CATransaction.flush()
-
         let count = OSAllocatedUnfairLock(initialState: 0)
         hud.debugFrameModel.visualizerSink.onLayerDraw = { _, _ in count.withLock { $0 += 1 } }
         let draws = { count.withLock { $0 } }
         let start = CACurrentMediaTime()
+        // Four frames pass before the words' layout is drawn. The card has left
+        // the notch by then, so the watchdog has nothing to show, and it is
+        // still small when the fade starts.
+        for frame in 1 ... 4 { hud.debugTick(now: start + Double(frame) / 60) }
+        for _ in 0 ..< 5 { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004)) }
+        CATransaction.flush()
+
         var unseen = 0
         var seen = 0
-        for frame in 1 ... 72 {
+        var starts = 0
+        for frame in 5 ... 72 {
             let before = draws()
+            let waited = hud.debugShellMotion.contentWaits
             hud.debugTick(now: start + Double(frame) / 60)
+            let begins = waited && !hud.debugShellMotion.contentWaits
+            CATransaction.flush()
+            if begins {
+                starts += 1
+                XCTAssertLessThan(hud.debugEmergence, 0.5, "the fade started too late to test an early frame")
+                XCTAssertGreaterThanOrEqual(draws() - before, 1, "the words began to fade in over an old frame")
+            }
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004))
             CATransaction.flush()
             let drawn = draws() - before
@@ -111,8 +139,32 @@ final class LiveDotLayerTests: XCTestCase {
                 unseen += drawn
             }
         }
+        XCTAssertEqual(hud.debugFallbackCount, 0)
+        XCTAssertEqual(starts, screen == nil ? 0 : 1)
         XCTAssertGreaterThan(seen, 30)
-        XCTAssertLessThanOrEqual(unseen, 4)
+        print("ARRIVAL unseen draws \(unseen), seen frames \(seen)")
+        XCTAssertLessThanOrEqual(unseen, 5)
+    }
+
+    /// A card shown by the watchdog, with no frame of the loop, shows this
+    /// take's visualizer and not the last one's.
+    func testTheRenderFallbackDrawsTheVisualizer() {
+        let hud = HUD(offscreen: true)
+        hud.material = .black
+        hud.debugPlace(on: HUDEmergenceTests.offscreenNotch)
+        defer { hud.hide() }
+        let sink = hud.debugFrameModel.visualizerSink
+        sink.push(hud.debugFrameModel.currentVisualizerFrame(visualizer: .matrix, material: .black, reduceMotion: false))
+        let pushes = sink.debugPushCount
+        hud.showRecording(elapsed: "0:00")
+        hud.debugStopRenderLoop()
+        let deadline = Date().addingTimeInterval(10)
+        while hud.debugFallbackCount == 0, Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(hud.debugFallbackCount, 1)
+        XCTAssertEqual(hud.debugTickCount, 0)
+        XCTAssertGreaterThan(sink.debugPushCount, pushes)
     }
 
     // MARK: - The drawing the layers are held against

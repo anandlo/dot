@@ -215,7 +215,8 @@ final class LiveVisualizerNSView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         // A layer the visualizer's thread has hidden is not redrawn for each
-        // step of a growing card. The frame that brings it back draws it.
+        // step of a growing card. The first frame pushed after it is back
+        // draws it at its new size.
         drawingLayer.needsDisplayOnBoundsChange = !drawingLayer.isHidden
         drawingLayer.frame = bounds
         CATransaction.commit()
