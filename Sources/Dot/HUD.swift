@@ -712,6 +712,40 @@ final class HUD {
 
     // MARK: - States
 
+    /// Opens the card of a take whose microphone is still being opened.
+    ///
+    /// The card and its Cancel button are all it shows: ``showRecording(elapsed:)``
+    /// brings the rest once the microphone runs.
+    ///
+    /// - Returns: when the card's shape was handed to the render server, or the
+    ///   end of this call for a card SwiftUI draws.
+    @discardableResult
+    func showOpening() -> CFTimeInterval {
+        let size = HUDState.recordingCard.size
+        leadCard(to: .opening, size: size)
+        let led = ledAt == nil ? nil : CACurrentMediaTime()
+        endVisualizerTake(keepingHandoff: false)
+        isPreviewingVisualizer = false
+        isPreviewingMaterial = false
+        clearActionFeedback()
+        clearLiveText()
+        reveal = 0
+        frameModel.reveal = 0
+        // The clock is laid out already, so it must not have the width of the
+        // last take's time.
+        frameModel.elapsedLabel = "0:00"
+        setMode(.opening, size: size)
+        present()
+        return led ?? CACurrentMediaTime()
+    }
+
+    /// Takes back the card of a take that never became a recording. A card that
+    /// has replaced it since stays.
+    func dismissOpening() {
+        guard model.isVisible, model.mode == .opening else { return }
+        hide()
+    }
+
     /// Shows the recording state.
     ///
     /// - Parameter elapsed: the clock of the recording.
@@ -721,6 +755,7 @@ final class HUD {
 
     /// Opens the recording card.
     private func openRecordingCard(_ mode: HUDMode) {
+        let answersOpening = model.isVisible && model.mode == .opening
         leadCard(to: mode, size: HUDState.recordingCard.size)
         // A take the visualizer's thread is still drawing ends here, before the
         // meter is reset for the new one.
@@ -752,7 +787,7 @@ final class HUD {
             frameModel.elapsedLabel = elapsed
         }
         setMode(mode, size: HUDState.recordingCard.size)
-        present()
+        present(continuing: answersOpening)
         engageVisualizerPresenter()
     }
 
@@ -1842,7 +1877,11 @@ final class HUD {
         }
     }
 
-    private func present() {
+    /// Puts the card on the screen.
+    ///
+    /// - Parameter continuing: whether the card is already up and only fills in,
+    ///   so that its arrival goes on from the last frame.
+    private func present(continuing: Bool = false) {
         if shellDraws, ledAt == nil, !model.isVisible { leadCard(to: model.mode, size: model.cardSize) }
         let ledAt = ledAt
         self.ledAt = nil
@@ -1874,11 +1913,11 @@ final class HUD {
         panel.orderFrontRegardless()
         verifyPanelVisibility()
         model.isVisible = true
-        if ledAt == nil, !shellDraws { lastTick = nil }
+        if ledAt == nil, !shellDraws, !continuing { lastTick = nil }
         lastWakeTimestamp = nil
         presentedAt = now
         hasRenderedSincePresent = false
-        hasReportedFirstTick = false
+        if !continuing { hasReportedFirstTick = false }
         railPositionRestored = false
         railIntendedOrigin = .zero
         railOriginTracks = false
@@ -2606,7 +2645,7 @@ final class HUD {
         let items: [HUDAction]
         let headerH: CGFloat
         switch model.mode {
-        case .recording:
+        case .opening, .recording:
             items = HUDAction.available([.stop, .cancel], in: actions)
             headerH = model.liveText.isEmpty ? card.height : HUDState.headerHeight
         case .working:
@@ -2652,6 +2691,7 @@ final class HUD {
         let step = size + spacing
         let index = Int((relX + 2) / step)
         guard index >= 0, index < items.count else { return nil }
+        if model.mode == .opening, items[index] == .stop { return nil }
         return items[index]
     }
 
@@ -4179,10 +4219,14 @@ final class HUD {
         }
     }
 
-    /// Whether two states are the same kind of card.
-    private static func sameKind(_ first: HUDMode, _ second: HUDMode) -> Bool {
-        switch (first, second) {
+    /// Whether a state goes on with the card another state is showing. The card
+    /// that opened on the press goes on as the recording's; a new take never goes
+    /// on with the card of the last one.
+    private static func sameKind(_ next: HUDMode, _ shown: HUDMode) -> Bool {
+        switch (next, shown) {
         case (.recording, .recording),
+             (.opening, .opening),
+             (.recording, .opening),
              (.working, .working),
              (.transcript, .transcript),
              (.message, .message),

@@ -358,8 +358,10 @@ struct HUDView: View {
     @ViewBuilder
     private var content: some View {
         switch model.mode {
-        case .recording(let elapsed):
-            recording(elapsed: elapsed)
+        case .opening, .recording:
+            // One branch, so the layout built while the microphone opens is the
+            // one the recording goes on with.
+            recording(elapsed: recordingElapsed)
         case .working:
             working
         case .transcript(let text, let delivery, let elapsed, let destination):
@@ -378,12 +380,21 @@ struct HUDView: View {
 
     // MARK: - Recording
 
+    /// Whether what the card shows of a recording is true yet.
+    private var isLive: Bool { model.mode != .opening }
+
+    private var recordingElapsed: String {
+        if case .recording(let elapsed) = model.mode { return elapsed }
+        return "0:00"
+    }
+
     private func recording(elapsed: String) -> some View {
         let showsLiveText = !model.liveText.isEmpty
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 FrameLiveDot(source: frameSource, material: model.material, reduceMotion: reduceMotion)
                     .frame(width: HUDTheme.dotDiameter, height: HUDTheme.dotDiameter)
+                    .shownWhenLive(isLive, motion: motion)
 
                 Color.clear.frame(width: 10)
 
@@ -391,6 +402,7 @@ struct HUDView: View {
                     .font(HUDTheme.labelFont)
                     .tracking(HUDTheme.labelTracking)
                     .hudInk(.primary)
+                    .shownWhenLive(isLive, motion: motion)
 
                 Color.clear.frame(width: 10)
 
@@ -400,6 +412,7 @@ struct HUDView: View {
                     fallback: elapsed,
                     useSystemInk: usesSystemInk
                 )
+                .shownWhenLive(isLive, motion: motion)
 
                 Color.clear.frame(width: 14)
 
@@ -414,6 +427,7 @@ struct HUDView: View {
                 )
                 .frame(maxWidth: .infinity)
                 .frame(height: HUDTheme.waveformHeight)
+                .shownWhenLive(isLive, motion: motion)
 
                 controlsSection([.stop, .cancel])
             }
@@ -817,7 +831,7 @@ struct HUDView: View {
     ) -> some View {
         let available = HUDAction.available(items, in: actions, versioned: versioned)
         if !available.isEmpty {
-            divider
+            divider.shownWhenLive(isLive, motion: motion)
             controls(available, versioned: versioned, deliveryEnabled: deliveryEnabled)
         }
     }
@@ -845,6 +859,8 @@ struct HUDView: View {
                 ) {
                     perform(action, versioned: versioned)
                 }
+                // There is nothing to stop until the microphone runs.
+                .shownWhenLive(isLive || action != .stop, motion: motion)
             }
         }
     }
@@ -852,7 +868,7 @@ struct HUDView: View {
     private func activeControlItems() -> [HUDAction] {
         let versioned = model.rewrite != nil
         switch model.mode {
-        case .recording:
+        case .opening, .recording:
             return HUDAction.available([.stop, .cancel], in: actions)
         case .working:
             return HUDAction.available([.cancel], in: actions)
@@ -2481,5 +2497,16 @@ final class HUDTranscriptNSTextView: NSTextView {
             return
         }
         super.keyDown(with: event)
+    }
+}
+
+private extension View {
+    /// Keeps a part of the recording card out of sight, out of reach and out of
+    /// VoiceOver until the microphone runs. Its place in the layout is kept.
+    func shownWhenLive(_ isLive: Bool, motion: Bool) -> some View {
+        opacity(isLive ? 1 : 0)
+            .animation(motion && isLive ? .easeOut(duration: 0.18) : nil, value: isLive)
+            .allowsHitTesting(isLive)
+            .accessibilityHidden(!isLive)
     }
 }

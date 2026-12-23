@@ -188,7 +188,7 @@ final class HUDModel: ObservableObject {
         switch mode {
         case .recording(let shown):
             if shown != elapsed { mode = .recording(elapsed: elapsed) }
-        case .working, .transcript, .message, .ready:
+        case .opening, .working, .transcript, .message, .ready:
             break
         }
     }

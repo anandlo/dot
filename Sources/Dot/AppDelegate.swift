@@ -155,6 +155,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var microphoneAccess = MicrophoneAccess.system
     private(set) var hud: HUD
     private let recorder: Recorder
+    /// When the running take's card was handed to the display.
+    private var islandShownAt: CFTimeInterval?
     /// The Accessibility reader the rewrite runner writes through.
     private let textFields: any TextFieldAccess
     /// Where the card's Copy and its paste fallback put the words.
@@ -464,8 +466,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The state of the app.
     enum State {
         case idle
-        /// The microphone is opening. Nothing is recorded yet and the card is
-        /// not up, but a stop already means something: it takes the take back.
+        /// The microphone is opening. The card is up but nothing is recorded
+        /// yet, and a stop already means something: it takes the take back.
         case starting
         case recording
         case working
@@ -1194,6 +1196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         recorder.invalidateStopDelivery()
         cancelWatcher.stop()
         stopOwner = nil
+        hud.dismissOpening()
     }
 
     /// Closes the recording entry points, then waits for the archive's writes and
@@ -1769,14 +1772,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Takes back a take whose microphone is still opening.
     ///
-    /// There is no card to close and no audio to drop: the take never became a
-    /// recording, so the only trace it leaves is the line that says why it is
-    /// gone.
+    /// There is no audio to drop: the take never became a recording, so its
+    /// card goes and the only trace it leaves is the line that says why.
     private func cancelStartingTake() {
         cancelWatcher.stop()
         recorder.cancel()
         state = .idle
         stopOwner = nil
+        hud.dismissOpening()
         Log.shared.info("recording.cancelled", [
             "reason": .string("stopped before the microphone started"),
         ])
@@ -2021,10 +2024,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startedFromHotkey = false
         startedFromMouse = false
         endFirstUseWarmUpForTake()
-        // A take that actually starts clears the previous rewrite layer. A
-        // press that ended early leaves the visible transcript and its edit
-        // session alone.
-        rewrite.reset()
         // The paste target is the app that was frontmost at the press. Opening
         // the microphone takes as long as the device takes, and by the time the
         // take ends a card of Dot's own may have been in front: asking now is
@@ -2036,6 +2035,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         frontmostNameAtPress = frontmost?.localizedName
         let pressedAt = CACurrentMediaTime()
+        islandShownAt = nil
         pendingPreviewWorkItem?.cancel()
         pendingPreviewWorkItem = nil
         if let monitor = previewEscapeMonitor {
@@ -2072,10 +2072,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.showMicrophoneDenied()
             case .failure(.cancelled):
                 self.cancelWatcher.stop()
-                // A stop or an Escape took the take back while the engine was
-                // opening; that path has already said so in the log and set
-                // the state. Nothing is left here to undo.
-                break
+                // A stop or an Escape that took the take back has already said so
+                // in the log and set the state. A take still starting here was
+                // refused by the recorder, and nothing else will end it.
+                guard self.state == .starting else { break }
+                self.state = .idle
+                self.hud.dismissOpening()
+                Log.shared.warn("recording.refused")
             case .failure(let error):
                 self.cancelWatcher.stop()
                 self.state = .idle
@@ -2085,13 +2088,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ])
             }
         }
+        // The card answers the press; the microphone can take more than a
+        // second. A start that was refused on the spot has answered already.
+        guard state == .starting else { return }
+        islandShownAt = hud.showOpening()
+        // A take that actually starts clears the previous rewrite layer. A
+        // press that ended early leaves the visible transcript and its edit
+        // session alone. It comes after the card, which would otherwise wait for
+        // the old transcript to be laid out without its chips.
+        rewrite.reset()
     }
 
-    /// Opens the card for a take whose microphone is running.
-    ///
-    /// Everything here used to run on the press, after a synchronous start. It
-    /// runs in the start's completion now, so the press is answered as soon as
-    /// the audio queue has been handed the work.
+    /// Fills in the card of a take whose microphone is running.
     ///
     /// - Parameters:
     ///   - pressedAt: when the record key was answered, for the timing line.
@@ -2099,8 +2107,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ///     device every calibration of this take belongs to.
     private func microphoneOpened(pressedAt: CFTimeInterval, openedDeviceUID: String?) {
         guard state == .starting else { return }
-        // The card only appears once the microphone really runs: a live-looking
-        // meter over a system dialog would be a lie. The device is the one the
+        // The card only says that it records once the microphone really runs: a
+        // live-looking meter before that would be a lie. The device is the one the
         // take opened, not the one the configuration asks for: a take that fell
         // back to the system default input because the device list did not answer
         // must not be calibrated as the configured microphone. It is written
@@ -2121,21 +2129,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Log.shared.info("recording.started", [
             "purpose": .string("dictation"),
         ])
-        // One line with the three numbers that say where a take's first
-        // instant went: the wait for the audio queue, the engine, and the whole
-        // of it up to the card being on screen.
+        // One line that says where a take's first instant went: the card's
+        // answer to the press, the wait for the audio queue, the engine with its
+        // steps, and the whole of it up to the card saying that it records.
         if let timing = recorder.lastStartTiming {
-            Log.shared.info("recording.start.timing", [
+            var fields: [String: LogValue] = [
                 "queue_wait": .int(timing.queueWaitMilliseconds),
                 "engine": .int(timing.engineMilliseconds),
                 "total": .int(Int(((CACurrentMediaTime() - pressedAt) * 1000).rounded())),
-            ])
+            ]
+            if let islandShownAt {
+                fields["island"] = .int(Int(((islandShownAt - pressedAt) * 1000).rounded()))
+            }
+            for step in timing.steps { fields["engine_\(step.name)"] = .int(step.milliseconds) }
+            Log.shared.info("recording.start.timing", fields)
         }
     }
 
     private func stopRecording() {
         // A take whose microphone is still opening has nothing to stop yet: the
-        // press takes it back before the card ever appears.
+        // press takes it back and closes its card.
         if state == .starting {
             cancelStartingTake()
             return
