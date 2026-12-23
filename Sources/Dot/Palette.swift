@@ -452,6 +452,9 @@ final class PaletteController {
     /// Whether the palette is on screen.
     var isVisible: Bool { panel.isVisible }
 
+    /// The panel itself. The test reads it; the app never does.
+    var debugPanel: NSPanel { panel }
+
     /// The query currently typed. The test reads it; the app never does.
     var debugQuery: String { model.query }
 
@@ -488,6 +491,7 @@ final class PaletteController {
         if activates {
             NSApp.activate(ignoringOtherApps: true)
         }
+        panel.rejoinDesktops("palette")
         panel.orderFrontRegardless()
         panel.makeKey()
         panel.invalidateShadow()

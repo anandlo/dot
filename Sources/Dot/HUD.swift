@@ -1710,6 +1710,7 @@ final class HUD {
         aimAppearanceAtRest()
         contentSpring.snap(to: 0)
         contentSpring.to(target: 1, duration: 0.34, bounce: 0.10)
+        panel.rejoinDesktops("hud")
         if !panel.isVisible { panel.orderFrontRegardless() }
         shellMotion.lead(shellAppearance(), to: size, in: scene, now: now)
         ledAt = now
@@ -1804,6 +1805,7 @@ final class HUD {
         // belonged to another app, and the panel took it. The pointer decides
         // once the first move is seen.
         panel.ignoresMouseEvents = true
+        if ledAt == nil { panel.rejoinDesktops("hud") }
         panel.orderFrontRegardless()
         verifyPanelVisibility()
         model.isVisible = true
@@ -4337,6 +4339,16 @@ final class HUD {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.endInlineEditing()
+            }
+        })
+        workspaceNotificationTokens.append(NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.panel.isVisible else { return }
+                self.panel.rejoinDesktops("hud")
             }
         })
         // A display that sleeps presents nothing, so the visualizer's thread
