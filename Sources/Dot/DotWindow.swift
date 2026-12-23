@@ -168,12 +168,14 @@ final class DotWindowHost: NSWindowController, NSWindowDelegate {
         if window.alphaValue != 1 { window.alphaValue = 1 }
         if offscreen {
             window.setFrameOrigin(Self.offscreenOrigin)
-            window.orderFrontRegardless()
+            window.bringToCurrentDesktop { window.orderFrontRegardless() }
             return
         }
         placeForReveal()
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        window.bringToCurrentDesktop {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        }
     }
 
     /// Centres the window the first time it is shown, because it may have been
