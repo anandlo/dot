@@ -392,7 +392,8 @@ final class VisualizerCGRendererTests: XCTestCase {
         dotLayer.contentsScale = 2.0
         dotLayer.enqueue(LiveDotFrame(level: 0.7, pulse: 0.35, material: .black, reduceMotion: false))
         let dotCtx = try makeBitmapContext(size: dotSize, scale: 2.0, background: nil)
-        dotLayer.draw(in: dotCtx)
+        dotLayer.layoutIfNeeded()
+        dotLayer.render(in: dotCtx)
         let dotImage = try XCTUnwrap(dotCtx.makeImage())
         XCTAssertGreaterThan(try countNonEmptyPixels(in: dotImage), 20)
 

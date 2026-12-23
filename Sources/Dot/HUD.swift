@@ -338,6 +338,9 @@ final class HUD {
     private var debugPlacementScreen: HUDEmergence.Screen?
     /// Whether a test set the motion setting, which the system otherwise owns.
     private var debugReduceMotionOverride: Bool?
+    /// Whether the stand-in was drawn since the arriving card's words began to
+    /// fade in.
+    private var standInIsDrawn = false
     /// Whether the card has a notch to pour out of.
     ///
     /// It does when the panel is placed on a display whose geometry was read.
@@ -614,6 +617,33 @@ final class HUD {
         // The visualizer's own thread draws its next frame with the new style;
         // it only has to be told.
         reconcileVisualizerPresenter()
+        drawTheTakeNow()
+    }
+
+    /// Puts this thread's own meter, as a card opens on it, into the frame
+    /// values, so that a drawing made before the first tick is of this card and
+    /// not of the last one. The first tick publishes again: the window it draws
+    /// on can move before a sample is written.
+    private func publishOwnMeter() {
+        standInIsDrawn = false
+        meter.copyOrderedHistory(into: &historyBuffer)
+        meter.copyOrderedSpeechTops(into: &speechTopBuffer)
+        spectrum.copyOrderedRing(into: &spectrumBuffer)
+        lastPublishedWrittenSamples = -1
+        frameModel.history = historyBuffer
+        frameModel.speechTops = speechTopBuffer
+        frameModel.spectrumHistory = spectrumBuffer
+        frameModel.writtenSamples = meter.writtenSamples
+        frameModel.windowSpanDB = meter.windowSpanDB
+        frameModel.wave = wave.frame
+        frameModel.level = meter.envelope
+        frameModel.phase = meter.phase
+        frameModel.ceiling = meter.ceiling
+        frameModel.speechTop = meter.speechTop
+    }
+
+    /// Draws the take as it is, between two ticks of the frame loop.
+    private func drawTheTakeNow() {
         let isRecording = if case .recording = model.mode { true } else { false }
         guard model.isVisible, isRecording || frameModel.reveal > 0 else { return }
         // The thread draws only once it has the card for its current clock.
@@ -714,12 +744,8 @@ final class HUD {
             windowBottomDBFS: meter.waveWindowBottomDBFS,
             anchorDBFS: VoiceLevelMap.anchor(for: calibration)
         )
-        frameModel.wave = nil
         spectrum.reset()
-        spectrumBuffer.removeAll(keepingCapacity: true)
-        historyBuffer.removeAll(keepingCapacity: true)
-        speechTopBuffer.removeAll(keepingCapacity: true)
-        lastPublishedWrittenSamples = -1
+        publishOwnMeter()
         reveal = 0
         frameModel.reveal = 0
         if case .recording(let elapsed) = mode, frameModel.elapsedLabel != elapsed {
@@ -1009,11 +1035,9 @@ final class HUD {
         // A simulated voice has no tap behind it, so the Wave row draws the
         // script's history as marks that have already arrived.
         wave = WaveDynamicsTracker()
-        frameModel.wave = nil
         let now = CACurrentMediaTime()
         recordingStartedAt = now
         spectrum.reset()
-        lastPublishedWrittenSamples = -1
         // The opening five seconds are walked by the same feed the Settings tile
         // draws with, on this card's own meter and this card's own spectrum, so a
         // scrolling visualizer immediately shows a full, moving voice trace instead
@@ -1021,6 +1045,7 @@ final class HUD {
         // take the live frames below go on to draw rather than a second, different
         // voice measured by a second, different path.
         spectrum = VisualizerCardDemonstration.seed(meter, startedAt: now)
+        publishOwnMeter()
         if frameModel.elapsedLabel != "0:02" {
             frameModel.elapsedLabel = "0:02"
         }
@@ -1296,6 +1321,15 @@ final class HUD {
     /// render loop.
     var debugContent: Double { frameModel.content }
 
+    /// The opacity the springs give the card's content at this moment.
+    var debugWordsOpacity: Double {
+        if shellDraws, shellMotion.contentWaits { return 0 }
+        return HUDEmergence.contentOpacity(
+            content: contentSpring.value,
+            progress: HUDEmergence.progress(emergeSpring.value, reduceMotion: false)
+        )
+    }
+
     /// Whether the springs that move the card's appearance are at rest.
     ///
     /// The card arrives by changing its shape and by scaling and offsetting
@@ -1498,6 +1532,19 @@ final class HUD {
     func debugTick(now: CFTimeInterval) {
         tick(now: now)
     }
+
+    /// Hands the frames of the card to a test: no loop and no watchdog acts from
+    /// here on.
+    ///
+    /// - Returns: The moment the card's motion was last timed from.
+    func debugTakeTheClock() -> CFTimeInterval {
+        debugStopRenderLoop()
+        renderFallbackTimer?.invalidate()
+        renderFallbackTimer = nil
+        linkFallbackTimer?.invalidate()
+        linkFallbackTimer = nil
+        return lastTick ?? CACurrentMediaTime()
+    }
 #endif
 
     /// Adds the main-actor slice of one live-transcription attempt to the
@@ -1646,6 +1693,24 @@ final class HUD {
         #else
         true
         #endif
+    }
+
+    /// Whether this frame of the visualizer's stand-in is drawn or only kept.
+    ///
+    /// The card's content fades in from 0.85 of the emergence, and frames are
+    /// drawn from a little earlier. At the notch the render server plays that
+    /// fade without this thread, so the frame that starts it is drawn too:
+    /// this thread can stop before it draws another.
+    private func standInRedraws() -> Bool {
+        if reduceMotion { return true }
+        if shellDraws, shellMotion.contentWaits {
+            standInIsDrawn = false
+            return false
+        }
+        if HUDEmergence.progress(emergeSpring.value, reduceMotion: false) >= 0.80 { return true }
+        guard shellDraws, !standInIsDrawn else { return false }
+        standInIsDrawn = true
+        return true
     }
 
     /// The springs as the shell plays them, with the order to go home that a
@@ -2752,6 +2817,7 @@ final class HUD {
         model.presence = 1
         model.content = 1
         if shellDraws { shellMotion.showContent(shellAppearance(), now: CACurrentMediaTime()) }
+        drawTheTakeNow()
         debugFallbackCount += 1
         Log.shared.warn("hud.render.fallback", [
             "elapsed_ms": .double(elapsed),
@@ -2829,11 +2895,12 @@ final class HUD {
         // is then the main thread's to draw.
         //
         // Until the display has reported one of that thread's frames on
-        // screen, this thread draws the take itself, on every frame. That
-        // thread hides this thread's layer at that report and shows it again
-        // when it stops; after the take was shown, the thread's last frame is
-        // pushed to this thread's layer whenever it is not showing, so the
-        // frames pushed here are seen exactly when the other thread's are not.
+        // screen, this thread draws the take itself, on every frame from the
+        // moment the card's words can be seen. That thread hides this thread's
+        // layer at that report and shows it again when it stops; after the take
+        // was shown, the thread's last frame is pushed to this thread's layer
+        // whenever it is not showing, so the frames pushed here are seen
+        // exactly when the other thread's are not.
         var drivesVisualizer = false
         var presenterValues: VisualizerPresenterValues?
         if presenterDrivesTake, let presenter = visualizerPresenter {
@@ -2994,7 +3061,7 @@ final class HUD {
                     material: model.material,
                     reduceMotion: reduceMotion
                 )
-                frameModel.visualizerSink.push(frame)
+                frameModel.visualizerSink.push(frame, redraws: standInRedraws())
             }
             if isRecording {
                 frameModel.liveDotSink.push(
