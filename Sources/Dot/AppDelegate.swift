@@ -489,6 +489,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The device list is enumerated once, on the catalog's own queue, so the
         // launch card, the menu and the press only ever read the answer.
         MicrophoneCatalog.warm()
+        DirectCaptureRuntime.warm(configuredUID: config.microphoneDeviceUID)
         heartbeat.start()
         busyTracker.start()
         FrameDropMonitor.shared.start()
@@ -525,6 +526,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 loadConfiguration()
             }
         }
+        // The configured microphone is what the press will record from, so the
+        // standby is warmed for it once the configuration is known.
+        DirectCaptureRuntime.warm(configuredUID: config.microphoneDeviceUID)
         applyAppearance()
         // The material the app already has is not a change: only a pick shows a
         // preview, or every unrelated setting would flash the island.
@@ -2044,7 +2048,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         state = .starting
         cancelWatcher.watch(keyCode: Self.escapeKeyCode, reportsUnannouncedPresses: true)
-        recorder.start(deviceUID: config.microphoneDeviceUID) { [weak self] report in
+        recorder.start(deviceUID: config.microphoneDeviceUID, pressedAt: pressedAt) { [weak self] report in
             guard let self else { return }
             // The answer can arrive after the quit began, and a microphone that
             // opened while the answer was in flight is one the quit could not
@@ -2137,7 +2141,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 "queue_wait": .int(timing.queueWaitMilliseconds),
                 "engine": .int(timing.engineMilliseconds),
                 "total": .int(Int(((CACurrentMediaTime() - pressedAt) * 1000).rounded())),
+                "backend": .string(timing.backend.rawValue),
+                "standby": .string(timing.standby.rawValue),
             ]
+            fields["first_callback"] = timing.firstCallbackMilliseconds.map { .int($0) } ?? .null
             if let islandShownAt {
                 fields["island"] = .int(Int(((islandShownAt - pressedAt) * 1000).rounded()))
             }
@@ -3673,6 +3680,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         config.microphoneDeviceUID = id
         saveConfiguration()
+        DirectCaptureRuntime.warm(configuredUID: id)
         refreshMenu()
         let name = MicrophoneDirectory.options(
             devices: MicrophoneCatalog.devices(),
@@ -4130,6 +4138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let status = Self.describe(AVCaptureDevice.authorizationStatus(for: .audio))
         Log.shared.info("microphone.status", ["status": .string(status)])
+        DirectCaptureRuntime.warm(configuredUID: config.microphoneDeviceUID)
         return status
     }
 
@@ -4244,6 +4253,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.applyCalibration(for: MicrophoneCatalog.recordingDeviceUID(
                         configured: self.config.microphoneDeviceUID
                     ))
+                    DirectCaptureRuntime.warm(configuredUID: self.config.microphoneDeviceUID)
                 }
                 // Asking for a material or visualizer is asking to see it; defer by
                 // one runloop turn so the Settings click completes before HUD creation.
