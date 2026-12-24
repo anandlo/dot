@@ -284,7 +284,15 @@ final class HUDWorkingMotionTests: XCTestCase {
             windowSize: panel.frame.size
         )
         camera.start()
-        WindowCapture.spin(0.2)
+        // A picture that never changes proves nothing where the window server
+        // does not play layer animations in a window off every display, as on
+        // some hosted runners. It has to show the marks moving under a free
+        // main thread first.
+        guard spin(within: 3, until: { self.showsMotion(camera.taken) }) else {
+            _ = camera.stop()
+            XCTAssertTrue(try marks(in: hud).allSatisfy { animation(of: $0) != nil }, "the marks carry no animation")
+            throw XCTSkip("the window server shows no layer animation in a window off every display")
+        }
         let blocked = CACurrentMediaTime()
         let nominal = blocked + 0.3
         while CACurrentMediaTime() < nominal {}
@@ -610,6 +618,11 @@ final class HUDWorkingMotionTests: XCTestCase {
         return (Double(sums.max()!) / Double(a.width * a.height), largest)
     }
 
+    private func showsMotion(_ shots: [PictureCamera.Shot]) -> Bool {
+        guard let first = shots.first, let last = shots.last else { return false }
+        return markDifference(first, last).largest > 20
+    }
+
     private func markDifference(_ first: PictureCamera.Shot, _ second: PictureCamera.Shot) -> (mean: Double, largest: Int) {
         guard first.width == second.width, first.height == second.height else { return (Double.nan, 0) }
         var sums = [0, 0, 0, 0]
@@ -740,6 +753,10 @@ private final class PictureCamera: @unchecked Sendable {
 
     func count(after time: CFTimeInterval) -> Int {
         lock.withLock { shots.filter { $0.time >= time }.count }
+    }
+
+    var taken: [Shot] {
+        lock.withLock { shots }
     }
 
     func stop() -> [Shot] {
