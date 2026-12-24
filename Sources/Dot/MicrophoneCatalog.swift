@@ -737,4 +737,115 @@ enum CoreAudioInput {
         ) == noErr, let value else { return nil }
         return value.takeRetainedValue() as String
     }
+
+    // MARK: - Direct capture reads
+
+    private static func halScalar<T>(
+        _ object: AudioObjectID,
+        _ selector: AudioObjectPropertySelector,
+        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal,
+        initial: T
+    ) throws(AudioHALError) -> T {
+        var address = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: scope,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var value = initial
+        var size = UInt32(MemoryLayout<T>.size)
+        let status = withUnsafeMutableBytes(of: &value) { bytes in
+            AudioObjectGetPropertyData(object, &address, 0, nil, &size, bytes.baseAddress!)
+        }
+        guard status == noErr else {
+            throw AudioHALError(operation: "AudioObjectGetPropertyData", status: status)
+        }
+        return value
+    }
+
+    static func halDefaultInputDevice() throws(AudioHALError) -> AudioDeviceID? {
+        let unknown = AudioDeviceID(kAudioObjectUnknown)
+        let device = try halScalar(
+            AudioObjectID(kAudioObjectSystemObject),
+            kAudioHardwarePropertyDefaultInputDevice,
+            initial: unknown
+        )
+        return device == unknown ? nil : device
+    }
+
+    static func halDeviceID(forUID uid: String) throws(AudioHALError) -> AudioDeviceID? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var device = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let cfUID = uid as CFString
+        let status = withUnsafePointer(to: cfUID) { pointer in
+            AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject), &address,
+                UInt32(MemoryLayout<CFString>.size), UnsafeRawPointer(pointer), &size, &device
+            )
+        }
+        guard status == noErr else { throw AudioHALError(operation: "translateUIDToDevice", status: status) }
+        return device == AudioDeviceID(kAudioObjectUnknown) ? nil : device
+    }
+
+    static func halUID(of device: AudioDeviceID) throws(AudioHALError) -> String? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceUID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var value: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        let status = AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value)
+        guard status == noErr else { throw AudioHALError(operation: "deviceUID", status: status) }
+        guard let value else { return nil }
+        return value.takeRetainedValue() as String
+    }
+
+    static func halIsAlive(_ device: AudioDeviceID) throws(AudioHALError) -> Bool {
+        try halScalar(device, kAudioDevicePropertyDeviceIsAlive, initial: UInt32(0)) != 0
+    }
+
+    static func halTransportType(_ device: AudioDeviceID) throws(AudioHALError) -> UInt32 {
+        try halScalar(device, kAudioDevicePropertyTransportType, initial: UInt32(0))
+    }
+
+    static func halInputStreams(_ device: AudioDeviceID) throws(AudioHALError) -> [AudioStreamID] {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreams,
+            mScope: kAudioObjectPropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        let sizeStatus = AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size)
+        guard sizeStatus == noErr else { throw AudioHALError(operation: "inputStreamsSize", status: sizeStatus) }
+        guard size > 0 else { return [] }
+        var streams = [AudioStreamID](repeating: 0, count: Int(size) / MemoryLayout<AudioStreamID>.size)
+        let status = AudioObjectGetPropertyData(device, &address, 0, nil, &size, &streams)
+        guard status == noErr else { throw AudioHALError(operation: "inputStreams", status: status) }
+        return streams
+    }
+
+    static func halStreamVirtualFormat(
+        _ stream: AudioStreamID
+    ) throws(AudioHALError) -> AudioStreamBasicDescription {
+        try halScalar(
+            stream,
+            kAudioStreamPropertyVirtualFormat,
+            initial: AudioStreamBasicDescription()
+        )
+    }
+
+    static func halBufferFrameSizeRange(
+        _ device: AudioDeviceID
+    ) throws(AudioHALError) -> AudioValueRange {
+        try halScalar(
+            device,
+            kAudioDevicePropertyBufferFrameSizeRange,
+            initial: AudioValueRange()
+        )
+    }
 }
