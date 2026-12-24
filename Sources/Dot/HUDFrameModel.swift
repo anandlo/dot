@@ -41,8 +41,6 @@ final class HUDFrameModel {
     @ObservationIgnored var pulse: Double = 0
     /// Elapsed time observed only by `FrameRewriteIdentity` during active rewrites.
     var rewriteTime: Double = 0
-    /// The phase of the transcribing label's shimmer, from `0` to `1`.
-    var shimmer: Double = 0
     /// How far the shape has come out of the notch, from `0` to `1` and past it on overshoot.
     var emergence: Double = 0
     /// How present the card is, clamped to `0...1`.
@@ -215,13 +213,6 @@ enum HUDFrameSource {
         switch self {
         case .frames(let frame): return frame.pulse
         case .snapshot(let snapshot): return snapshot.pulse
-        }
-    }
-
-    var shimmer: Double {
-        switch self {
-        case .frames(let frame): return frame.shimmer
-        case .snapshot(let snapshot): return snapshot.shimmer
         }
     }
 
