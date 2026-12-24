@@ -68,28 +68,47 @@ final class ElevenLabsProviderTests: XCTestCase {
         XCTAssertTrue(bodyString.contains("name=\"diarize\"\r\n\r\ntrue"))
         XCTAssertTrue(bodyString.contains("name=\"num_speakers\"\r\n\r\n4"))
         XCTAssertTrue(bodyString.contains("name=\"detect_speaker_roles\"\r\n\r\ntrue"))
-        XCTAssertTrue(bodyString.contains("name=\"entity_detection\"\r\n\r\npii"))
+        XCTAssertFalse(
+            bodyString.contains("entity_detection"),
+            "the service rejects entity detection together with a transcript edit"
+        )
         XCTAssertTrue(bodyString.contains("name=\"keyterms\"\r\n\r\nacme"))
         XCTAssertTrue(bodyString.contains("name=\"keyterms\"\r\n\r\nconfidential"))
         XCTAssertTrue(bodyString.contains("name=\"transcript_edit\"\r\n\r\nCapitalize brand names"))
         XCTAssertTrue(bodyString.contains("name=\"enable_logging\"\r\n\r\nfalse"), "ZDR must pass enable_logging=false")
     }
 
-    func testParseElevenLabsSuccessResponse() throws {
-        let json = """
-        {
-            "text": "This is a transcribed sentence from ElevenLabs Scribe.",
-            "language_code": "en",
-            "language_probability": 0.99
-        }
-        """.data(using: .utf8)!
+    func testEntityDetectionIsSentWithoutATranscriptEdit() {
+        let request = ElevenLabsProvider(entityDetection: "pii", transcriptEdit: "  ").buildTranscriptionRequest(
+            apiKey: "dot-test-key", wav: Data(), model: nil, language: nil
+        )
+        let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+        XCTAssertTrue(body.contains("name=\"entity_detection\"\r\n\r\npii"))
+        XCTAssertFalse(body.contains("transcript_edit"))
+    }
 
-        struct Response: Decodable {
-            let text: String
-        }
+    func testTheTranscriptIsTheTextOfTheAnswer() throws {
+        let answer = Data(#"{"text": " Meet on the third of May. ", "language_code": "eng"}"#.utf8)
+        XCTAssertEqual(try ElevenLabsProvider.transcript(in: answer), "Meet on the third of May.")
+    }
 
-        let decoded = try JSONDecoder().decode(Response.self, from: json)
-        XCTAssertEqual(decoded.text, "This is a transcribed sentence from ElevenLabs Scribe.")
+    func testAnEditedTranscriptReplacesTheRawText() throws {
+        let answer = Data(#"""
+        {"text": "Meet on the third of May.",
+         "edited_transcript": {"kind": "transcript", "text": "Meet on the third of May.", "edited_text": "Meet on 2026-05-03. "}}
+        """#.utf8)
+        XCTAssertEqual(try ElevenLabsProvider.transcript(in: answer), "Meet on 2026-05-03.")
+    }
+
+    func testAFailedOrEmptyEditKeepsTheSpokenWords() throws {
+        for edit in [
+            #"{"kind": "error", "error_type": "edit_failed", "message": "Edit failed."}"#,
+            #"{"kind": "transcript", "text": "Raw words.", "edited_text": "  "}"#,
+            "null",
+        ] {
+            let answer = Data(#"{"text": "Raw words.", "edited_transcript": \#(edit)}"#.utf8)
+            XCTAssertEqual(try ElevenLabsProvider.transcript(in: answer), "Raw words.", edit)
+        }
     }
 
     func testMissingApiKeyThrowsAppropriateError() async {

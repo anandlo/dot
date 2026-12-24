@@ -185,13 +185,6 @@ public struct ElevenLabsProvider: Provider {
             body.appendMultipartField(name: "timestamps_granularity", value: trimmedGranularity, boundary: boundary)
         }
 
-        if let entityDetection {
-            let trimmedEntity = entityDetection.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedEntity.isEmpty {
-                body.appendMultipartField(name: "entity_detection", value: trimmedEntity, boundary: boundary)
-            }
-        }
-
         if let keyterms, !keyterms.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let terms = keyterms
                 .split(whereSeparator: { $0 == "," || $0 == "\n" })
@@ -202,11 +195,11 @@ public struct ElevenLabsProvider: Provider {
             }
         }
 
-        if let transcriptEdit {
-            let trimmedEdit = transcriptEdit.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedEdit.isEmpty {
-                body.appendMultipartField(name: "transcript_edit", value: trimmedEdit, boundary: boundary)
-            }
+        // The service refuses a request that carries both.
+        if let edit = transcriptEdit?.trimmingCharacters(in: .whitespacesAndNewlines), !edit.isEmpty {
+            body.appendMultipartField(name: "transcript_edit", value: edit, boundary: boundary)
+        } else if let entity = entityDetection?.trimmingCharacters(in: .whitespacesAndNewlines), !entity.isEmpty {
+            body.appendMultipartField(name: "entity_detection", value: entity, boundary: boundary)
         }
 
         body.appendMultipartFile(
@@ -282,6 +275,11 @@ public struct ElevenLabsProvider: Provider {
               let object = payload as? [String: Any]
         else {
             throw ProviderError.invalidResponse("not JSON")
+        }
+        if let edit = object["edited_transcript"] as? [String: Any] {
+            let edited = (edit["edited_text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !edited.isEmpty { return edited }
+            Log.shared.warn("provider.transcript_edit.failed", ["provider": .string(ProviderIdentifier.elevenLabs)])
         }
         if let text = object["text"] as? String {
             return text.trimmingCharacters(in: .whitespacesAndNewlines)
