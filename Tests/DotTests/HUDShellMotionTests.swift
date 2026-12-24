@@ -173,6 +173,7 @@ final class HUDShellMotionTests: XCTestCase {
         hud.showTranscript(text: Self.words, delivery: .pasted, elapsed: "0:04")
         var now = hud.debugTakeTheClock()
         let top = try surface(hud).frame.minY
+        let height = try surface(hud).frame.height
         let card = try XCTUnwrap(try surface(hud).superlayer)
         var fade = try XCTUnwrap(card.animation(forKey: "opacity") as? CAKeyframeAnimation, "the card did not fade")
         var started = now
@@ -196,6 +197,12 @@ final class HUDShellMotionTests: XCTestCase {
             XCTAssertNil(surface.animation(forKey: "position"), "frame \(frame): the card travelled")
         }
         XCTAssertEqual(shown, 1, accuracy: 0.001, "the fade did not end")
+        for _ in 0 ..< 60 where !isAtRest(hud) {
+            now += 1.0 / 60
+            hud.debugTick(now: now)
+        }
+        XCTAssertGreaterThan(abs(hud.debugModel.cardSize.height - height), 10, "the chips changed no height")
+        try assertRests(hud, "chips under reduced motion")
     }
 
     /// The value a fade gives its layer some time after it started.
