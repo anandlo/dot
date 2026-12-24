@@ -330,6 +330,34 @@ enum WindowCapture {
         return CGRect(x: wide.lowerBound, y: tall.lowerBound, width: wide.count, height: tall.count)
     }
 
+    /// One picture of a rectangle of the window, callable from any thread.
+    ///
+    /// `capture(_:)` spins the main run loop for the window's number and its
+    /// scale; a camera on another thread uses this to sample a window while the
+    /// main thread is blocked. Only the rectangle is drawn into the buffer, so
+    /// a small sample stays quick on a busy machine.
+    ///
+    /// - Parameters:
+    ///   - window: the window's number.
+    ///   - crop: the rectangle to keep, in points from the window's top left.
+    ///   - windowSize: the window's size in points.
+    static func picture(of window: CGWindowID, crop: CGRect, windowSize: CGSize) -> Pixels? {
+        guard let image = windowImage(window), image.width > 0, image.height > 0,
+              windowSize.width > 0, windowSize.height > 0 else { return nil }
+        let scaleX = CGFloat(image.width) / windowSize.width
+        let scaleY = CGFloat(image.height) / windowSize.height
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let pixelCrop = CGRect(
+            x: (crop.minX * scaleX).rounded(.down),
+            y: (crop.minY * scaleY).rounded(.down),
+            width: (crop.width * scaleX).rounded(.up),
+            height: (crop.height * scaleY).rounded(.up)
+        ).intersection(bounds)
+        guard pixelCrop.width >= 1, pixelCrop.height >= 1,
+              let part = image.cropping(to: pixelCrop) else { return nil }
+        return pixels(from: part)
+    }
+
     /// The one call that returns the composited window, out of the framework.
     private static func windowImage(_ window: CGWindowID) -> CGImage? {
         typealias CreateImage = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?

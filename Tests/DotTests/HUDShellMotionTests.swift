@@ -20,7 +20,7 @@ final class HUDShellMotionTests: XCTestCase {
         return hud
     }
 
-    private func spin(until done: () -> Bool, within seconds: TimeInterval = 5) {
+    private func spin(until done: () -> Bool, within seconds: TimeInterval = 20) {
         let deadline = Date().addingTimeInterval(seconds)
         while !done(), Date() < deadline {
             RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.005))
@@ -166,19 +166,53 @@ final class HUDShellMotionTests: XCTestCase {
     func testReducedMotionFadesACardWhoseHeightChanges() throws {
         let hud = makeHUD(reduceMotion: true)
         defer { hud.hide() }
+        // The fade lasts 0.15 s, less than a busy machine takes for the first
+        // layout. The layers' clock stands still, so that Core Animation takes
+        // no finished fade away, and the frames are stepped by hand.
+        hud.debugShellMotion.shell.layer?.speed = 0
         hud.showTranscript(text: Self.words, delivery: .pasted, elapsed: "0:04")
-        hud.setRewrite(chips())
+        var now = hud.debugTakeTheClock()
         let top = try surface(hud).frame.minY
-        var faded = false
-        let deadline = Date().addingTimeInterval(0.3)
-        while Date() < deadline {
-            spin(until: { false }, within: 0.004)
-            XCTAssertEqual(try drawnBox(hud).minY, top, accuracy: 0.5, "the card travelled")
-            let card = try XCTUnwrap(try surface(hud).superlayer)
-            if let shown = card.presentation()?.opacity, shown < 0.95 { faded = true }
+        let height = try surface(hud).frame.height
+        let card = try XCTUnwrap(try surface(hud).superlayer)
+        var fade = try XCTUnwrap(card.animation(forKey: "opacity") as? CAKeyframeAnimation, "the card did not fade")
+        var started = now
+        var shown = try opacity(of: fade, after: 0)
+        XCTAssertEqual(shown, 0, accuracy: 0.001, "the card was there at once")
+        for frame in 1 ... 18 {
+            now += 1.0 / 60
+            if frame == 4 { hud.setRewrite(chips()) }
+            hud.debugTick(now: now)
+            let playing = card.animation(forKey: "opacity") as? CAKeyframeAnimation
+            if let playing, playing !== fade {
+                fade = playing
+                started = now
+            }
+            let next = playing == nil ? Double(card.opacity) : try opacity(of: fade, after: now - started)
+            XCTAssertGreaterThanOrEqual(next, shown - 0.001, "frame \(frame): the fade went back")
+            XCTAssertLessThan(next - shown, 0.2, "frame \(frame): the fade jumped")
+            shown = next
+            let surface = try surface(hud)
+            XCTAssertEqual(surface.frame.minY, top, accuracy: 0.5, "frame \(frame): the card travelled")
+            XCTAssertNil(surface.animation(forKey: "position"), "frame \(frame): the card travelled")
         }
-        XCTAssertTrue(faded, "the card did not fade")
+        XCTAssertEqual(shown, 1, accuracy: 0.001, "the fade did not end")
+        for _ in 0 ..< 60 where !isAtRest(hud) {
+            now += 1.0 / 60
+            hud.debugTick(now: now)
+        }
+        XCTAssertGreaterThan(abs(hud.debugModel.cardSize.height - height), 10, "the chips changed no height")
         try assertRests(hud, "chips under reduced motion")
+    }
+
+    /// The value a fade gives its layer some time after it started.
+    private func opacity(of fade: CAKeyframeAnimation, after elapsed: CFTimeInterval) throws -> Double {
+        let values = try XCTUnwrap(fade.values as? [Double])
+        let times = try XCTUnwrap(fade.keyTimes).map(\.doubleValue)
+        let at = elapsed / fade.duration
+        guard let next = times.firstIndex(where: { $0 > at }), next > 0 else { return at >= 1 ? values[values.count - 1] : values[0] }
+        let part = (at - times[next - 1]) / (times[next] - times[next - 1])
+        return values[next - 1] + (values[next] - values[next - 1]) * part
     }
 
     func testASecondNewHeightTurnsTheFirstOneRound() throws {
@@ -406,6 +440,7 @@ final class HUDShellMotionTests: XCTestCase {
         defer { hud.hide() }
         hud.showTranscript(text: Self.words, delivery: .pasted, elapsed: "0:04")
         spin(until: { isAtRest(hud) })
+        XCTAssertTrue(isAtRest(hud), "never came to rest")
         let shell = hud.debugShellMotion.shell.layer!
         walk(shell) {
             XCTAssertNil($0.mask)
