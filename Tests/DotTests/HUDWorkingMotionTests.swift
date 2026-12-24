@@ -278,38 +278,76 @@ final class HUDWorkingMotionTests: XCTestCase {
             width: card.width,
             height: card.height
         )
+        // Some hosted runners return the same picture of a window off every
+        // display whatever its layers do. A plain spinning layer, photographed
+        // the same way, tells that apart from marks that stand still.
+        let control = plainSpinner()
+        defer { control.orderOut(nil) }
+        let plain = try XCTUnwrap(motionWhileBlocked(
+            of: control, crop: CGRect(origin: .zero, size: control.frame.size), "plain layer"
+        ))
+        try XCTSkipIf(plain.largest <= 60, "the window server plays no layer animation in a window off every display")
+
+        let moved = try XCTUnwrap(motionWhileBlocked(of: panel, crop: crop, "marks"))
+        XCTAssertGreaterThan(moved.largest, 60, "the marks stood still while the main thread was blocked")
+    }
+
+    /// A window off every display with one layer that Core Animation turns.
+    private func plainSpinner() -> NSPanel {
+        let panel = OffscreenHUDPanel(size: CGSize(width: 60, height: 60))
+        panel.backgroundColor = .black
+        let view = NSView(frame: CGRect(x: 0, y: 0, width: 60, height: 60))
+        view.wantsLayer = true
+        let bar = CALayer()
+        bar.frame = CGRect(x: 10, y: 25, width: 40, height: 10)
+        bar.backgroundColor = NSColor.white.cgColor
+        view.layer?.addSublayer(bar)
+        panel.contentView = view
+        panel.orderFrontRegardless()
+        let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+        turn.byValue = Double.pi * 2
+        // A half turn looks like the start again, so it takes longer than a block.
+        turn.duration = 4
+        turn.repeatCount = .infinity
+        bar.add(turn, forKey: "turn")
+        WindowCapture.spin(0.25)
+        return panel
+    }
+
+    /// Photographs a window while the main thread is blocked and compares the
+    /// first picture with the last.
+    private func motionWhileBlocked(
+        of panel: NSPanel, crop: CGRect, _ label: String
+    ) -> (mean: Double, largest: Int)? {
         let camera = PictureCamera(
             window: CGWindowID(panel.windowNumber),
             crop: crop,
             windowSize: panel.frame.size
         )
         camera.start()
-        // A picture that never changes proves nothing where the window server
-        // does not play layer animations in a window off every display, as on
-        // some hosted runners. It has to show the marks moving under a free
-        // main thread first.
-        guard spin(within: 3, until: { self.showsMotion(camera.taken) }) else {
-            _ = camera.stop()
-            XCTAssertTrue(try marks(in: hud).allSatisfy { animation(of: $0) != nil }, "the marks carry no animation")
-            throw XCTSkip("the window server shows no layer animation in a window off every display")
-        }
+        WindowCapture.spin(0.2)
+        // The window server still plays frames this thread committed before the
+        // block, up to 257 ms after it began in ten runs on a busy Mac. Only
+        // pictures from well past that backlog say who draws the motion.
         let blocked = CACurrentMediaTime()
-        let nominal = blocked + 0.3
-        while CACurrentMediaTime() < nominal {}
+        let settled = blocked + 0.6
+        while CACurrentMediaTime() < blocked + 1 {}
         // Keep the thread blocked a little longer only when the window server
         // camera has not produced two samples yet on a busy machine.
-        while camera.count(after: blocked + 0.04) < 2, CACurrentMediaTime() < blocked + 0.8 {}
+        while camera.count(after: settled) < 2, CACurrentMediaTime() < blocked + 1.5 {}
         let released = CACurrentMediaTime()
         WindowCapture.spin(0.1)
-        let shots = camera.stop().filter { $0.time >= blocked + 0.04 && $0.time <= released }
-        XCTAssertGreaterThanOrEqual(shots.count, 2, "the window server returned \(shots.count) pictures inside the block")
-        guard let first = shots.first, let last = shots.last else { return }
+        let shots = camera.stop().filter { $0.time >= settled && $0.time <= released }
+        XCTAssertGreaterThanOrEqual(
+            shots.count, 2, "\(label): the window server returned \(shots.count) pictures inside the block"
+        )
+        guard shots.count >= 2, let first = shots.first, let last = shots.last else { return nil }
         let moved = markDifference(first, last)
         print(String(
-            format: "working-motion blocked main thread: shots %d, span %.3f s, picture mean %.4f largest %d",
-            shots.count, last.time - first.time, moved.mean, moved.largest
+            format: "working-motion blocked main thread, %@: shots %d, span %.3f s, picture mean %.4f largest %d",
+            label, shots.count, last.time - first.time, moved.mean, moved.largest
         ))
-        XCTAssertGreaterThan(moved.largest, 20, "the marks stood still while the main thread was blocked")
+        return moved
     }
 
     func testAnUpdateOfTheCardDoesNotRestartTheMotion() throws {
@@ -618,11 +656,6 @@ final class HUDWorkingMotionTests: XCTestCase {
         return (Double(sums.max()!) / Double(a.width * a.height), largest)
     }
 
-    private func showsMotion(_ shots: [PictureCamera.Shot]) -> Bool {
-        guard let first = shots.first, let last = shots.last else { return false }
-        return markDifference(first, last).largest > 20
-    }
-
     private func markDifference(_ first: PictureCamera.Shot, _ second: PictureCamera.Shot) -> (mean: Double, largest: Int) {
         guard first.width == second.width, first.height == second.height else { return (Double.nan, 0) }
         var sums = [0, 0, 0, 0]
@@ -753,10 +786,6 @@ private final class PictureCamera: @unchecked Sendable {
 
     func count(after time: CFTimeInterval) -> Int {
         lock.withLock { shots.filter { $0.time >= time }.count }
-    }
-
-    var taken: [Shot] {
-        lock.withLock { shots }
     }
 
     func stop() -> [Shot] {
