@@ -301,56 +301,42 @@ final class OpeningCardTests: XCTestCase {
         /// Cancel, and in Cancel's own.
         func spread() throws -> (claims: Double, cancel: Double) {
             spin(until: { hud.debugAppearanceAtRest && hud.debugShellMotion.isSettled })
-            spin(until: { false }, within: 0.3)
-            // The server of a hosted runner can go on handing out an old picture
-            // of a window off every display. A mark added now shows whether this
-            // one is new.
-            let mark = CALayer()
-            mark.frame = CGRect(x: 0, y: 0, width: 10, height: 10)
-            mark.backgroundColor = CGColor(red: 1, green: 0, blue: 0, alpha: 1)
-            hud.debugPanel.contentView?.layer?.addSublayer(mark)
-            CATransaction.flush()
-            defer {
-                mark.removeFromSuperlayer()
-                CATransaction.flush()
-            }
-            let picture = try XCTUnwrap(WindowCapture.capture(hud.debugPanel))
-            try WindowCapture.requireUsableCapture(picture, expectedScale: Int(picture.scale.rounded()))
-            let corner = Int(5 * picture.scale)
-            let shown = [corner, picture.height - 1 - corner].map { picture.pixel(corner, $0) }
-            try XCTSkipUnless(
-                shown.contains { $0.0 > 150 && $0.1 < 100 },
-                "the window server returned an old picture of the window"
-            )
+            // The view tree draws itself here: the window server of a hosted
+            // runner can show a window off every display without its content.
+            let content = try XCTUnwrap(hud.debugPanel.contentView)
+            let picture = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+            content.cacheDisplay(in: content.bounds, to: picture)
+            let scale = CGFloat(picture.pixelsWide) / content.bounds.width
             let card = hud.debugCardFrame
             let window = hud.debugPanel.frame
             let cancelX = card.maxX - HUDTheme.padding - HUDTheme.actionSize
             func range(_ from: CGFloat, _ to: CGFloat) -> Double {
-                let box = WindowCapture.Rect.points(
-                    CGRect(x: from - window.minX, y: window.maxY - card.midY - 11, width: to - from, height: 22),
-                    scale: picture.scale
-                )
-                var low = 255.0, high = 0.0
-                for y in box.y ..< box.y + box.height {
-                    for x in box.x ..< box.x + box.width {
-                        let (red, green, blue) = picture.pixel(x, y)
-                        low = min(low, red, green, blue)
-                        high = max(high, red, green, blue)
+                var low = 1.0, high = 0.0
+                for y in Int((window.maxY - card.midY - 11) * scale) ..< Int((window.maxY - card.midY + 11) * scale) {
+                    for x in Int((from - window.minX) * scale) ..< Int((to - window.minX) * scale) {
+                        let level = Double(picture.colorAt(x: x, y: y)?.brightnessComponent ?? 0)
+                        low = min(low, level)
+                        high = max(high, level)
                     }
                 }
-                return high - low
+                return (high - low) * 255
             }
             return (range(card.minX + HUDTheme.padding, cancelX - 2), range(cancelX, cancelX + HUDTheme.actionSize))
         }
 
         hud.showOpening()
+        spin(until: { false }, within: 0.6)
         let opening = try spread()
         XCTAssertLessThan(opening.claims, 12, "the opening card draws something besides Cancel")
         XCTAssertGreaterThan(opening.cancel, 60, "the opening card has no Cancel")
 
         hud.showRecording(elapsed: "0:00")
-        let recording = try spread()
-        XCTAssertGreaterThan(recording.claims, 100, "the check cannot see what a recording draws")
+        var claims = 0.0
+        spin(until: {
+            claims = (try? spread().claims) ?? 0
+            return claims > 100
+        })
+        XCTAssertGreaterThan(claims, 100, "the check cannot see what a recording draws")
     }
 
     func testTheOpeningCardOffersOnlyCancel() {
