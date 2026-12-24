@@ -62,7 +62,8 @@ DotTests.HUDStopPathMeasurementTests/testTranscriptLayoutsDuringTheSizeSpring
 # the live marks are compared with the SwiftUI snapshot at eight phases.
 DotTests.HUDWorkingMotionTests/testLayersDrawWhatSwiftUIDrew
 # Needs the window server's picture of the card; skips when the capture is not
-# usable (blank without the screen recording right, or no window image).
+# usable (blank without the screen recording right, or no window image) or when
+# the window server plays no layer animation in a window off every display.
 DotTests.HUDWorkingMotionTests/testTheMarksKeepMovingWhileTheMainThreadIsBlocked
 DotTests.HaloMotionTests/testHaloEvidenceRenders
 DotTests.HaloMotionTests/testHaloGlassEvidence
