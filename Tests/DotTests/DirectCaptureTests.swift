@@ -1223,6 +1223,10 @@ final class DirectCaptureTests: XCTestCase {
         // The audio service restarts: the HAL forgets every listener and the
         // standby has to register its system listeners again.
         hardware.trigger(.serviceRestarted)
+        await assertEventually(
+            { hardware.startCount == 2 && harness.recorder.isRecording },
+            "the take was not started again after the service restart"
+        )
         harness.standby.flush()
         hardware.setDefaultDevice(2)
         hardware.trigger(.defaultInputDevice)
