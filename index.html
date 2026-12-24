@@ -155,10 +155,8 @@ a{color:inherit;text-decoration:none}
   font-size:11.615px;font-weight:500;color:rgba(255,244,230,.70);background:rgba(255,255,255,.055);overflow:hidden}
 .chip span{position:relative}
 .chip.on{background:rgba(255,244,230,.95);color:rgba(0,0,0,.86)}
-.view{position:relative;flex:0 0 auto;height:24px;overflow:hidden}
+.view{position:relative;flex:0 0 auto;height:24px;overflow:hidden;margin-right:-6px}
 .view .lane{display:flex;gap:6px;height:24px}
-.more{width:20px;height:24px;display:grid;place-items:center;flex:0 0 auto;color:rgba(255,244,230,.38)}
-.more svg{width:20.4px;height:20.4px;max-width:none;margin:0 -.2px;overflow:visible}
 .arc{position:absolute;inset:0;border-radius:12px;padding:1.5px;
   -webkit-mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
 .atrack{position:absolute;inset:0;border-radius:12px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)} /* taste-skill-ignore shadow: the arc ring's track */
@@ -370,7 +368,6 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
           <symbol id="g-gear" viewBox="0 0 24 24"><path d="M11.32 7.13A4.92 4.92 0 0 1 12.68 7.13L12.96 8.41A3.72 3.72 0 0 1 13.86 8.78L14.96 8.07A4.92 4.92 0 0 1 15.93 9.04L15.22 10.14A3.72 3.72 0 0 1 15.59 11.04L16.87 11.32A4.92 4.92 0 0 1 16.87 12.68L15.59 12.96A3.72 3.72 0 0 1 15.22 13.86L15.93 14.96A4.92 4.92 0 0 1 14.96 15.93L13.86 15.22A3.72 3.72 0 0 1 12.96 15.59L12.68 16.87A4.92 4.92 0 0 1 11.32 16.87L11.04 15.59A3.72 3.72 0 0 1 10.14 15.22L9.04 15.93A4.92 4.92 0 0 1 8.07 14.96L8.78 13.86A3.72 3.72 0 0 1 8.41 12.96L7.13 12.68A4.92 4.92 0 0 1 7.13 11.32L8.41 11.04A3.72 3.72 0 0 1 8.78 10.14L8.07 9.04A4.92 4.92 0 0 1 9.04 8.07L10.14 8.78A3.72 3.72 0 0 1 11.04 8.41Z" fill="none" stroke="currentColor" stroke-width=".95" stroke-linejoin="round"/><circle cx="12" cy="12" r="1.43" fill="none" stroke="currentColor" stroke-width=".95"/></symbol>
           <symbol id="g-left" viewBox="0 0 24 24"><path d="M13.3 8.15L9.4 12L13.3 15.85" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></symbol>
           <symbol id="g-right" viewBox="0 0 24 24"><path d="M10.7 8.15L14.6 12L10.7 15.85" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-          <symbol id="g-arrow" viewBox="0 0 24 24"><path d="M7.9 12H16.1M12.9 8.7L16.1 12L12.9 15.3" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></symbol>
           <symbol id="g-rerun" viewBox="0 0 24 24"><path d="M15.85 12.95A3.85 3.85 0 1 1 12 9.1H13.6M11.85 7.2L13.75 9.1L11.85 11.05" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></symbol>
           <symbol id="g-check" viewBox="0 0 24 24"><path d="M8.3 12.3L11 15.5L15.7 8.45" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></symbol>
         </svg>
@@ -434,7 +431,6 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
                 <span class="arw" id="prev"><svg><use href="#g-left"/></svg></span>
                 <span class="chip on" id="chip-orig"><span>Original</span></span>
                 <span class="view" id="view"><span class="lane" id="lane"></span></span>
-                <span class="more" id="more"><svg><use href="#g-arrow"/></svg></span>
                 <span class="arw" id="next"><svg><use href="#g-right"/></svg></span>
                 <span class="arw" id="rerun"><svg><use href="#g-rerun"/></svg></span>
               </div>
@@ -1136,7 +1132,7 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
 
   /* DotCore/HUDRewriteLayout.swift and HUDState: the card's height. */
   var HUDRewriteLayout = {
-    chipGap: 6, chipOverflowWidth: 26, chipOverflowSlotWidth: 20, versionArrowWidth: 24, chipHPadding: 10,
+    chipGap: 6, chipEdgeFadeWidth: 36, versionArrowWidth: 24, chipHPadding: 10,
     extraHeight: function (showsChips, showsActions, noteLines) {
       var height = 0;
       if (noteLines > 0) height += 6 + noteLines * 15;
@@ -1228,7 +1224,7 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
   ['shade', 'pour', 'pour-black', 'pour-surf', 'pour-edge', 'surf', 'edge', 'card', 'm-rec', 'm-work', 'm-done', 'rec-row',
    'glow', 'pring', 'core', 'rec-lbl', 'rclock', 'slot', 'matrix', 'live', 'live-text', 'wdot', 'spin-arc', 'badge', 'hring',
    'hring-arc', 'title', 'b-stopr', 'b-copy', 'b-paste', 'paste-pulse', 'paste-ico', 'paste-ok', 'b-close',
-   'body-a', 'body-b', 'prev', 'chip-orig', 'view', 'lane', 'more', 'next', 'rerun', 'tip', 'tip-ico', 'tip-text',
+   'body-a', 'body-b', 'prev', 'chip-orig', 'view', 'lane', 'next', 'rerun', 'tip', 'tip-ico', 'tip-text',
    'ptr', 'ptr-arrow', 'ptr-beam', 'typed', 'caret'].forEach(function (id) { el[id] = $(id); });
   var surfStops = el.surf.querySelectorAll('stop'), mctx = el.matrix.getContext('2d');
   el.lane.innerHTML = STYLES.map(function (s) {
@@ -1380,14 +1376,25 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
     measureMail();
   }
 
-  /* The chip row's slots, as RewriteChipRow.slots lays them out. */
+  /* The chip row's rail, as RewriteChipRow lays it out: it ends where the next
+     button begins, and what lies past that dissolves as RewriteRailMask does. */
   function chipRow(rerun) {
     var rowWidth = 560 - 2 * 16, gap = HUDRewriteLayout.chipGap, arrow = HUDRewriteLayout.versionArrowWidth;
-    var leading = arrow + gap * 2 + M.orig, trailing = gap + arrow + (rerun ? gap + arrow : 0);
-    var styles = M.chips.reduce(function (a, b) { return a + b; }, 0) + gap * (M.chips.length - 1);
-    var overflows = styles > rowWidth - leading - trailing + 0.5;
-    var slot = overflows ? gap + HUDRewriteLayout.chipOverflowSlotWidth : 0;
-    return { origin: leading, width: Math.max(0, rowWidth - leading - trailing - slot), overflows: overflows };
+    var leading = arrow + gap * 2 + M.orig, trailing = arrow + (rerun ? gap + arrow : 0);
+    var content = M.chips.reduce(function (a, b) { return a + b; }, 0) + gap * M.chips.length;
+    var width = Math.max(0, rowWidth - leading - trailing);
+    return { origin: leading, width: width, hidden: Math.max(0, content - width) };
+  }
+  function railFade(hidden) {
+    if (hidden <= 0) return 'none';
+    function eased(v) { v = Math.min(Math.max(v, 0), 1); return v * v * (3 - 2 * v); }
+    var wide = HUDRewriteLayout.chipEdgeFadeWidth, narrow = HUDRewriteLayout.chipGap * 2, stops = [];
+    var width = narrow + (wide - narrow) * eased(hidden / wide), strength = eased(hidden / HUDRewriteLayout.chipGap);
+    for (var i = 0; i <= 12; i++) {
+      var d = wide * i / 12;
+      stops.push('rgba(0,0,0,' + (1 - strength * (1 - eased(d / width))).toFixed(3) + ') ' + d + 'px');
+    }
+    return 'linear-gradient(270deg,' + stops.join(',') + ')';
   }
   function chipCentre() {
     var x = CX - 280 + 16 + chipRow(false).origin;
@@ -1658,9 +1665,8 @@ h2.sec{font-family:var(--display);font-weight:400;font-size:clamp(28px,3.4vw,46p
     /* Chip row. */
     var rerun = versioned, row = chipRow(rerun);
     set(el.view, 'width', px(row.width));
-    set(el.more, 'display', row.overflows ? '' : 'none');
     set(el.rerun, 'display', rerun ? '' : 'none');
-    var fadeMask = row.overflows ? 'linear-gradient(90deg,#000 calc(100% - 26px),rgba(0,0,0,.25) calc(100% - 19.5px),transparent calc(100% - 13px))' : 'none';
+    var fadeMask = railFade(row.hidden);
     set(el.view, 'webkitMaskImage', fadeMask); set(el.view, 'maskImage', fadeMask);
     set(el.prev, 'color', versioned ? 'rgba(255,244,230,.70)' : 'rgba(255,244,230,.38)');
     /* A disabled arrow dims its icon only; the capsule keeps the control fill. */

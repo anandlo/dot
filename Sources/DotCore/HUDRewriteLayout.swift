@@ -15,20 +15,11 @@ public enum HUDRewriteLayout {
     /// than wrapping, so a new built-in or a long custom label costs width, not
     /// height.
     public static let chipHeight: CGFloat = 24
-    /// The width of the fade that says the chip row continues, in points.
+    /// The width over which a style dissolves at either end of the row, in points.
     ///
-    /// It is also the trailing room the row keeps, so the last chip can scroll
-    /// clear of the fade instead of ending under it.
-    public static let chipOverflowWidth: CGFloat = 26
-    /// The width of the slot the overflow chevron is drawn in, in points.
-    ///
-    /// The chevron is not a layer over the chips: the style viewport is clipped
-    /// where this slot begins, so the slot comes out of the styles' width and
-    /// the chevron is drawn on the card's own surface, never on a label. The
-    /// slot is sized for the mark and the clearance it promises rather than for
-    /// a control: a ten point mark centred in it keeps eleven points on each
-    /// side, and it stays narrower than the version arrows it sits between.
-    public static let chipOverflowSlotWidth: CGFloat = 20
+    /// It is the widest the fade gets. It grows with what is hidden past the
+    /// edge, so a row at rest at an end is not faded there.
+    public static let chipEdgeFadeWidth: CGFloat = 36
     /// The padding inside a chip, on the left and the right, in points.
     public static let chipHPadding: CGFloat = 10
     /// The gap between two chips, in points.
@@ -45,9 +36,8 @@ public enum HUDRewriteLayout {
     /// Eleven and a half, the size the row was drawn at before the typeface
     /// changed. It was dropped to ten and a quarter only to fit a wider face,
     /// and the face at 11.5 draws the five shipped styles' chips and the gaps
-    /// between them at 382.0 points (408.0 with the row's trailing room)
-    /// against the card's 528. The type needs no longer give way, so the point
-    /// and a quarter stayed.
+    /// between them at 372.0 points against the card's 528. The type needs no
+    /// longer give way, so the point and a quarter stayed.
     public static let chipFontSize: CGFloat = 11.5
     /// The distance between the body and the first row under it, in points.
     public static let rowTopGap: CGFloat = 12
