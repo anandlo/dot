@@ -451,7 +451,7 @@ struct HUDView: View {
 
     private var working: some View {
         HStack(spacing: 10) {
-            FrameWorkingPulse(source: frameSource)
+            FrameWorkingPulse(source: frameSource, reduceMotion: reduceMotion)
 
             Text("TRANSCRIBING")
                 .font(HUDTheme.labelFont)
@@ -470,7 +470,7 @@ struct HUDView: View {
 
             Spacer(minLength: 0)
 
-            FrameSpinner(source: frameSource)
+            FrameSpinner(source: frameSource, reduceMotion: reduceMotion)
 
             controlsSection([.cancel])
         }
@@ -1689,28 +1689,50 @@ private struct FrameRecordingClock: View {
     }
 }
 
+/// The transcribing card's dot. Uses layer animations for live `.frames` and
+/// SwiftUI drawing for static `.snapshot` captures.
 @MainActor
 private struct FrameWorkingPulse: View {
     let source: HUDFrameSource
+    let reduceMotion: Bool
 
     var body: some View {
-        Circle()
-            .fill(HUDTheme.amber)
-            .frame(width: 7, height: 7)
-            .scaleEffect(0.85 + 0.3 * abs(sin(source.shimmer * .pi)))
-            .shadow(color: HUDTheme.amber.opacity(0.5), radius: 4)
+#if DEBUG
+        let _ = FrameLeafProbe.captures ? { FrameLeafProbe.pulseBodies += 1 }() : ()
+#endif
+        switch source {
+        case .frames:
+            HUDWorkingMotionView(element: .pulse, reduceMotion: reduceMotion)
+                .frame(width: HUDWorkingElement.pulse.side, height: HUDWorkingElement.pulse.side)
+                .accessibilityHidden(true)
+        case .snapshot(let snapshot):
+            Circle()
+                .fill(HUDTheme.amber)
+                .frame(width: 7, height: 7)
+                .scaleEffect(HUDWorkingMotionNSView.pulseScale(at: snapshot.shimmer))
+                .shadow(color: HUDTheme.amber.opacity(0.5), radius: 4)
+        }
     }
 }
 
+/// The transcribing card's spinner, live or static like ``FrameWorkingPulse``.
 @MainActor
 private struct FrameSpinner: View {
     let source: HUDFrameSource
+    let reduceMotion: Bool
 
     var body: some View {
 #if DEBUG
         let _ = FrameLeafProbe.captures ? { FrameLeafProbe.spinnerBodies += 1 }() : ()
 #endif
-        HUDSpinner(phase: source.shimmer)
+        switch source {
+        case .frames:
+            HUDWorkingMotionView(element: .spinner, reduceMotion: reduceMotion)
+                .frame(width: HUDWorkingElement.spinner.side, height: HUDWorkingElement.spinner.side)
+                .accessibilityHidden(true)
+        case .snapshot(let snapshot):
+            HUDSpinner(phase: snapshot.shimmer)
+        }
     }
 }
 
@@ -1804,10 +1826,10 @@ private struct FrameRewriteIdentity: View {
     }
 }
 
-/// The indeterminate ring of the transcribing state.
+/// The indeterminate ring of the transcribing state, for snapshot captures.
 ///
 /// It is drawn rather than handed to `ProgressView` so the same geometry
-/// renders in an `ImageRenderer` and on screen.
+/// renders in an `ImageRenderer`; the live card draws the ring in layers.
 struct HUDSpinner: View {
     /// The phase of the rotation, from `0` to `1`.
     let phase: Double

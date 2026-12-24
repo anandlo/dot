@@ -188,6 +188,9 @@ final class HUD {
     private var scrollMonitor: Any?
     nonisolated(unsafe) private var defaultNotificationTokens: [NSObjectProtocol] = []
     nonisolated(unsafe) private var workspaceNotificationTokens: [NSObjectProtocol] = []
+    /// The center that reports workspace-wide changes. AppKit posts them on
+    /// the workspace center; a test hands in its own.
+    private let workspaceCenter: NotificationCenter
     nonisolated(unsafe) private var renderActivity: NSObjectProtocol?
     private var hasSyncedRestAppearance = false
     /// How many times the pointer monitors have been installed. The headless
@@ -408,21 +411,49 @@ final class HUD {
     var reducesMotionPreference: Bool = false {
         didSet {
             guard oldValue != reducesMotionPreference else { return }
-            hostingView?.rootView = makeRootView()
-            reconcileVisualizerPresenter()
+            rebuildForReduceMotion()
         }
     }
 
+    /// The motion setting the panel's tree was last built with.
+    ///
+    /// `makeRootView` bakes the setting into the trimmed view tree, so a change
+    /// that comes from outside the preference has to be noticed against this
+    /// and answered with a new tree, not only a new frame value.
+    private var builtReduceMotion = false
+
     private var reduceMotion: Bool {
-        debugReduceMotionOverride ?? (reducesMotionPreference || DotMotion.systemReducesMotion)
+        debugReduceMotionOverride ?? (reducesMotionPreference || DotMotion.reducesMotion)
+    }
+
+    /// Rebuilds the tree after the effective motion setting changed, and tells
+    /// the visualizer's thread.
+    private func rebuildForReduceMotion() {
+        hostingView?.rootView = makeRootView()
+        reconcileVisualizerPresenter()
+    }
+
+    /// The system's Reduce Motion setting changed; follow it when the effective
+    /// value actually moved.
+    ///
+    /// `DotMotion` already observes this notification on the workspace center
+    /// and caches the new value; the read is deferred to the next main-actor
+    /// turn so that cache is current whichever observer runs first.
+    private func accessibilityDisplayOptionsChanged() {
+        guard reduceMotion != builtReduceMotion else { return }
+        rebuildForReduceMotion()
     }
 
     /// Creates the HUD.
     ///
-    /// - Parameter offscreen: keeps the panel off every screen. The headless
-    ///   test uses it; the app never does.
-    init(offscreen: Bool = false) {
+    /// - Parameters:
+    ///   - offscreen: keeps the panel off every screen. The headless test uses
+    ///     it; the app never does.
+    ///   - workspaceCenter: where workspace notifications are observed. The app
+    ///     uses the shared workspace center; a test hands in its own.
+    init(offscreen: Bool = false, workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter) {
         self.offscreen = offscreen
+        self.workspaceCenter = workspaceCenter
         panel = HUDPanel(
             contentRect: NSRect(origin: .zero, size: Self.panelSize),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -506,12 +537,14 @@ final class HUD {
         actions.revealStarted = { [weak self] in
             self?.followTheRailForAReveal(now: CACurrentMediaTime())
         }
+        let motion = reduceMotion
+        builtReduceMotion = motion
         return Self.rootView(
             model: model,
             frame: frameModel,
             actions: actions,
-            animated: !reduceMotion,
-            reduceMotionOverride: reduceMotion ? true : nil,
+            animated: !motion,
+            reduceMotionOverride: motion ? true : nil,
             placement: placement,
             size: placement?.panelFrame.size ?? Self.panelSize,
             onCanvasDraw: onCanvasDraw,
@@ -3060,7 +3093,6 @@ final class HUD {
             model.rewriteEnding = nil
         }
 
-        let isWorking = if case .working = model.mode { true } else { false }
         let isTranscriptAnimating: Bool = {
             guard case .transcript = model.mode else { return false }
             return model.rewrite?.activeStyleTitle != nil
@@ -3114,12 +3146,6 @@ final class HUD {
             }
 #endif
         }
-        if isWorking {
-            let nextShimmer = reduceMotion ? 0 : now.truncatingRemainder(dividingBy: 1.4) / 1.4
-            if frameModel.shimmer != nextShimmer { frameModel.shimmer = nextShimmer }
-        } else if frameModel.shimmer != 0 {
-            frameModel.shimmer = 0
-        }
         if presenterDrivesTake {
             // Every input of the visualizer's frame is published when it
             // changes; this catches a geometry the view did not report.
@@ -3144,7 +3170,6 @@ final class HUD {
         if dismissal == nil,
            debugAppearanceAtRest,
            !isRecording,
-           !isWorking,
            !isTranscriptAnimating,
            frameModel.reveal <= 0,
            !shellDraws || shellMotion.isSettled,
@@ -4411,7 +4436,7 @@ final class HUD {
             NotificationCenter.default.removeObserver(token)
         }
         for token in workspaceNotificationTokens {
-            NSWorkspace.shared.notificationCenter.removeObserver(token)
+            workspaceCenter.removeObserver(token)
         }
     }
 
@@ -4443,7 +4468,16 @@ final class HUD {
                 self?.endInlineEditing()
             }
         })
-        workspaceNotificationTokens.append(NSWorkspace.shared.notificationCenter.addObserver(
+        workspaceNotificationTokens.append(workspaceCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.accessibilityDisplayOptionsChanged()
+            }
+        })
+        workspaceNotificationTokens.append(workspaceCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil,
             queue: .main
@@ -4452,7 +4486,7 @@ final class HUD {
                 self?.endInlineEditing()
             }
         })
-        workspaceNotificationTokens.append(NSWorkspace.shared.notificationCenter.addObserver(
+        workspaceNotificationTokens.append(workspaceCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification,
             object: nil,
             queue: .main
@@ -4464,7 +4498,7 @@ final class HUD {
         })
         // A display that sleeps presents nothing, so the visualizer's thread
         // stops drawing for it and starts again from a fresh clock on wake.
-        workspaceNotificationTokens.append(NSWorkspace.shared.notificationCenter.addObserver(
+        workspaceNotificationTokens.append(workspaceCenter.addObserver(
             forName: NSWorkspace.screensDidSleepNotification,
             object: nil,
             queue: .main
@@ -4473,7 +4507,7 @@ final class HUD {
                 self?.displaysDidSleep()
             }
         })
-        workspaceNotificationTokens.append(NSWorkspace.shared.notificationCenter.addObserver(
+        workspaceNotificationTokens.append(workspaceCenter.addObserver(
             forName: NSWorkspace.screensDidWakeNotification,
             object: nil,
             queue: .main

@@ -58,6 +58,12 @@ DotTests.HUDShellMotionTests/testTheShellKeepsTheTimingOfSwiftUI
 DotTests.HUDStopPathMeasurementTests/testStreamFrameCost
 DotTests.HUDStopPathMeasurementTests/testStreamingCardFramesAtFixedMoments
 DotTests.HUDStopPathMeasurementTests/testTranscriptLayoutsDuringTheSizeSpring
+# Retina-only, measured at 2 px per point (WindowCapture.requireRetinaBacking);
+# the live marks are compared with the SwiftUI snapshot at eight phases.
+DotTests.HUDWorkingMotionTests/testLayersDrawWhatSwiftUIDrew
+# Needs the window server's picture of the card; skips when the capture is not
+# usable (blank without the screen recording right, or no window image).
+DotTests.HUDWorkingMotionTests/testTheMarksKeepMovingWhileTheMainThreadIsBlocked
 DotTests.HaloMotionTests/testHaloEvidenceRenders
 DotTests.HaloMotionTests/testHaloGlassEvidence
 DotTests.HaloMotionTests/testHaloSpringLadder

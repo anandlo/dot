@@ -90,6 +90,7 @@ enum FrameLeafProbe {
     static var captures = false
     static var waveformBodies = 0
     static var liveDotBodies = 0
+    static var pulseBodies = 0
     static var spinnerBodies = 0
     static var rewriteBodies = 0
 
@@ -97,6 +98,7 @@ enum FrameLeafProbe {
         captures = false
         waveformBodies = 0
         liveDotBodies = 0
+        pulseBodies = 0
         spinnerBodies = 0
         rewriteBodies = 0
     }
