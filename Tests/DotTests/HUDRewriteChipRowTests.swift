@@ -9,8 +9,8 @@ import XCTest
 ///
 /// The row is hosted offscreen: no window and no display. The questions are
 /// mechanical: does the row keep the 24 point height the card budgets, is it
-/// built on a scroll view, is every style in its content, and does the fade at
-/// its edge appear only when there is more to reach.
+/// built on a scroll view, is every style in its content, and does each end
+/// dissolve what is hidden there and nothing else.
 @MainActor
 final class HUDRewriteChipRowTests: XCTestCase {
     /// The app's typeface, registered before the first view is built.
@@ -18,6 +18,14 @@ final class HUDRewriteChipRowTests: XCTestCase {
         super.setUp()
         FontFixture.register()
     }
+
+    override func tearDown() async throws {
+        panels.forEach { $0.orderOut(nil) }
+        panels = []
+        try await super.tearDown()
+    }
+
+    private var panels: [OffscreenHUDPanel] = []
 
     /// The card's content width: 560 minus the 16 point padding on each side.
     private let available: CGFloat = HUDState.transcriptWidth - HUDTheme.padding * 2
@@ -56,19 +64,21 @@ final class HUDRewriteChipRowTests: XCTestCase {
         selectedVersionID: Int = 0,
         onRerun: (() -> Void)? = nil,
         rowWidth: CGFloat? = nil,
-        drawsOverflowFade: Bool = true
+        drawsEdgeFades: Bool = true,
+        reduceMotion: Bool = true,
+        onSelect: @escaping (RewriteStyle) -> Void = { _ in }
     ) -> NSHostingView<AnyView> {
         let width = rowWidth ?? available
         let row = RewriteChipRow(
             choices: styles,
             activeStyleID: activeStyleID,
             isStreaming: isStreaming,
-            reduceMotion: true,
+            reduceMotion: reduceMotion,
             time: time,
             versions: versions,
             selectedVersionID: selectedVersionID,
-            drawsOverflowFade: drawsOverflowFade,
-            onSelect: { _ in },
+            drawsEdgeFades: drawsEdgeFades,
+            onSelect: onSelect,
             onRerun: onRerun
         )
         .frame(width: width)
@@ -78,12 +88,12 @@ final class HUDRewriteChipRowTests: XCTestCase {
         return host
     }
 
-    /// A hosted row once its own measurement has come back.
+    /// A hosted row once its rail has reported its geometry.
     ///
-    /// The row measures the style viewport with a preference key and only then
-    /// decides whether the chevron needs its slot, so the first layout pass
-    /// draws it without one. The run loop is pumped here and no window is
-    /// ordered anywhere: the second pass is the layout the card gets.
+    /// The fades follow the scroll view's own bounds, which it has after the
+    /// first layout. The run loop is pumped here and no window is ordered
+    /// anywhere: AppKit then leaves the rail's document unsized and the fades go
+    /// by the measured widths, as they do in the still renderer.
     private func settledHost(
         _ styles: [RewriteStyle],
         activeStyleID: String? = nil,
@@ -93,7 +103,8 @@ final class HUDRewriteChipRowTests: XCTestCase {
         selectedVersionID: Int = 0,
         onRerun: (() -> Void)? = nil,
         rowWidth: CGFloat? = nil,
-        drawsOverflowFade: Bool = true
+        drawsEdgeFades: Bool = true,
+        reduceMotion: Bool = true
     ) -> NSHostingView<AnyView> {
         let host = host(
             styles,
@@ -104,13 +115,74 @@ final class HUDRewriteChipRowTests: XCTestCase {
             selectedVersionID: selectedVersionID,
             onRerun: onRerun,
             rowWidth: rowWidth,
-            drawsOverflowFade: drawsOverflowFade
+            drawsEdgeFades: drawsEdgeFades,
+            reduceMotion: reduceMotion
         )
         for _ in 0 ..< 3 {
             host.layoutSubtreeIfNeeded()
             RunLoop.current.run(until: Date().addingTimeInterval(0.02))
         }
         host.layoutSubtreeIfNeeded()
+        return host
+    }
+
+    /// A row in a panel off every display, scrolled to a distance from its
+    /// start or from the end its laid-out document really has.
+    private func railRow(
+        _ styles: [RewriteStyle],
+        scrolledTo start: CGFloat? = nil,
+        fromEnd end: CGFloat? = nil,
+        done: Bool = false,
+        fades: Bool = true,
+        reduceMotion: Bool = true
+    ) throws -> NSBitmapImageRep {
+        let host = try railHost(
+            styles, scrolledTo: start, fromEnd: end, done: done, fades: fades, reduceMotion: reduceMotion
+        )
+        return try XCTUnwrap(bitmap(of: host), "the row could not be drawn")
+    }
+
+    /// The row ``railRow(_:scrolledTo:fromEnd:done:fades:reduceMotion:)`` draws,
+    /// still in its panel.
+    private func railHost(
+        _ styles: [RewriteStyle],
+        scrolledTo start: CGFloat? = nil,
+        fromEnd end: CGFloat? = nil,
+        done: Bool = false,
+        fades: Bool = true,
+        reduceMotion: Bool = true,
+        onSelect: @escaping (RewriteStyle) -> Void = { _ in }
+    ) throws -> NSHostingView<AnyView> {
+        let host = host(
+            styles,
+            versions: done ? doneVersions() : [],
+            selectedVersionID: done ? 1 : 0,
+            onRerun: done ? {} : nil,
+            drawsEdgeFades: fades,
+            reduceMotion: reduceMotion,
+            onSelect: onSelect
+        )
+        let panel = OffscreenHUDPanel(size: host.frame.size)
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.contentView = host
+        panel.orderFrontRegardless()
+        panels.append(panel)
+        for _ in 0 ..< 3 {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+        let scroll = try XCTUnwrap(scrollView(in: host))
+        let last = (scroll.documentView?.frame.width ?? 0) - scroll.contentView.bounds.width
+        if let x = start ?? end.map({ last - $0 }) {
+            try scrollRow(host, toContentX: x)
+            XCTAssertEqual(
+                scroll.contentView.bounds.minX, x, accuracy: 0.6,
+                "the rail did not scroll to \(x)"
+            )
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            host.layoutSubtreeIfNeeded()
+        }
         return host
     }
 
@@ -164,20 +236,6 @@ final class HUDRewriteChipRowTests: XCTestCase {
         rep.size = view.bounds.size
         view.cacheDisplay(in: view.bounds, to: rep)
         return rep
-    }
-
-    /// Non-transparent samples in the trailing strip the fade occupies.
-    private func trailingInk(_ rep: NSBitmapImageRep) -> Int {
-        let strip = Int((HUDRewriteLayout.chipOverflowWidth * 2).rounded())
-        var inked = 0
-        for x in max(0, rep.pixelsWide - strip) ..< rep.pixelsWide {
-            for y in 0 ..< rep.pixelsHigh {
-                if let colour = rep.colorAt(x: x, y: y), colour.alphaComponent > 0.05 {
-                    inked += 1
-                }
-            }
-        }
-        return inked
     }
 
     // MARK: - Fixtures and frames
@@ -379,65 +437,27 @@ final class HUDRewriteChipRowTests: XCTestCase {
         return strongest
     }
 
-    /// The weakest column in a column range of the row's whole height.
-    ///
-    /// It answers whether a whole strip sits on drawn content rather than the
-    /// card's surface: every sampled column has to carry some alpha, and the
-    /// least of those columns is the strip's weakest point.
-    private func minimumInk(
-        _ bitmap: NSBitmapImageRep,
-        from start: CGFloat,
-        to end: CGFloat,
-        scale: CGFloat
-    ) -> CGFloat {
-        var weakest: CGFloat = 1
-        var points = start
-        while points <= end {
-            let x = min(max(Int((points * scale).rounded()), 0), bitmap.pixelsWide - 1)
-            var strongest: CGFloat = 0
-            for y in 0 ..< bitmap.pixelsHigh {
-                strongest = max(strongest, bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0)
-            }
-            weakest = min(weakest, strongest)
-            points += 0.5
-        }
-        return weakest
-    }
-
     // MARK: - The row's width
 
-    func testTheShippedChipsFitAndTheLongestRowDoesNot() {
+    func testTheShippedChipsFitTheRailAndSevenStylesDoNot() {
         let shipped = RewriteStyle.builtIns
         XCTAssertEqual(
             shipped.map(\.title),
             ["Agent prompt", "Concise", "Professional", "Casual", "Gen Z"]
         )
-        let builtIns = RewriteChipRow.contentWidth(for: shipped)
-        XCTAssertFalse(
-            RewriteChipRow.overflows(contentWidth: builtIns, viewportWidth: available),
-            "the five shipped chips fit without a fade"
+        let rail = RewriteChipRow.railViewport(rowWidth: available, showsRerun: false)
+        XCTAssertLessThanOrEqual(
+            RewriteChipRow.contentWidth(for: shipped),
+            rail.maxX - rail.minX,
+            "the five shipped chips need scrolling in a row without a version"
         )
-
-        let longest = RewriteChipRow.contentWidth(for: twelveStyles())
-        XCTAssertTrue(
-            RewriteChipRow.overflows(contentWidth: longest, viewportWidth: available),
-            "eleven chips fit in one row only if they were clipped"
-        )
-        XCTAssertFalse(RewriteChipRow.overflows(contentWidth: 0, viewportWidth: 0))
-    }
-
-    /// Seven short styles fit the card but not the room the pinned controls
-    /// leave the styles, which is why the decision is measured against the
-    /// viewport.
-    func testSevenShortStylesFitTheCardAndOverflowTheStyleViewport() {
         let short = shortStyles()
         XCTAssertEqual(short.count, 7)
-        let content = RewriteChipRow.contentWidth(for: short)
-        XCTAssertLessThanOrEqual(content, available, "seven short styles fit the whole row")
-        let viewport = available - RewriteChipRow.pinnedWidth(showsRerun: false)
-        XCTAssertTrue(
-            RewriteChipRow.overflows(contentWidth: content, viewportWidth: viewport),
-            "seven styles fit the card only if the Original chip and the arrows took no room"
+        XCTAssertLessThanOrEqual(RewriteChipRow.contentWidth(for: short), available)
+        XCTAssertGreaterThan(
+            RewriteChipRow.contentWidth(for: short),
+            rail.maxX - rail.minX,
+            "seven styles fit only if the original and the arrows took no room"
         )
     }
 
@@ -454,14 +474,12 @@ final class HUDRewriteChipRowTests: XCTestCase {
         )
     }
 
-    func testTheRowContentIncludesEveryStyleAndTheTrailingRoom() {
+    func testTheRailsContentIsEveryStyleAndOneGapAtEachEnd() {
         let styles = twelveStyles()
-        let chips = RewriteChipMetrics.rowWidth(styles.map(\.title))
         XCTAssertEqual(
             RewriteChipRow.contentWidth(for: styles),
-            chips + HUDRewriteLayout.chipOverflowWidth,
-            accuracy: 0.5,
-            "the row's content is not every chip plus the room the last one needs"
+            RewriteChipMetrics.rowWidth(styles.map(\.title)) + 2 * HUDRewriteLayout.chipGap,
+            accuracy: 0.5
         )
     }
 
@@ -531,15 +549,9 @@ final class HUDRewriteChipRowTests: XCTestCase {
         // gap after the first. The row is hosted on its own, so its leading
         // edge is the host's zero: the card's horizontal padding is applied
         // outside this view and is not part of this frame. The pinned controls
-        // come from the row's own slot arithmetic rather than from a copy of
-        // it, and the chevron's slot comes out of the viewport's width, not
-        // out of its origin.
-        let slots = RewriteChipRow.slots(
-            rowWidth: available,
-            showsRerun: false,
-            overflows: false
-        )
-        let leading = slots.viewportOrigin
+        // come from the row's own arithmetic rather than from a copy of it.
+        let leading = RewriteChipRow.railViewport(rowWidth: available, showsRerun: false).minX
+            + HUDRewriteLayout.chipGap
             + RewriteChipMetrics.chipWidth(RewriteStyle.builtIns[0].title)
             + HUDRewriteLayout.chipGap
         let chipLeft = Int((leading * 2).rounded())
@@ -630,430 +642,299 @@ final class HUDRewriteChipRowTests: XCTestCase {
         )
     }
 
-    /// The row keeps its one line, and the pinned original and arrows still
-    /// leave a style viewport wide enough to be usable.
-    func testThePinnedControlsLeaveAResolvableStyleViewport() {
-        let pinned = RewriteChipRow.pinnedWidth(showsRerun: false)
-        let viewport = available - pinned
-        XCTAssertGreaterThan(viewport, 240, "the pinned controls left \(viewport) pt for styles")
-        XCTAssertEqual(
-            RewriteChipRow.pinnedWidth(showsRerun: true) - pinned,
-            HUDRewriteLayout.versionArrowWidth + HUDRewriteLayout.chipGap,
-            accuracy: 0.5,
-            "the rerun control changed the row by more than its own width"
+    // MARK: - The ends of the rail
+
+    /// The opacity the mask leaves at each half point of a strip, read as what
+    /// the row draws there against the same row without its fades.
+    private func maskOpacity(
+        _ row: NSBitmapImageRep,
+        control: NSBitmapImageRep,
+        from start: CGFloat,
+        to end: CGFloat
+    ) -> [Double] {
+        func ink(_ bitmap: NSBitmapImageRep, _ x: Int) -> Double {
+            (0 ..< bitmap.pixelsHigh).reduce(0) {
+                $0 + Double(bitmap.colorAt(x: x, y: $1)?.alphaComponent ?? 0)
+            }
+        }
+        return (Int((start * 2).rounded()) ..< Int((end * 2).rounded())).compactMap { x in
+            let whole = ink(control, x)
+            return whole > 0.5 ? ink(row, x) / whole : nil
+        }
+    }
+
+    /// An offset at which both ends of the rail cut through a chip, with the
+    /// whole of each fade over that chip.
+    private func offsetCuttingBothEnds(_ styles: [RewriteStyle], viewport: CGFloat) throws -> CGFloat {
+        var x = HUDRewriteLayout.chipGap
+        var chips: [ClosedRange<CGFloat>] = []
+        for style in styles {
+            let width = RewriteChipMetrics.chipWidth(style.title)
+            chips.append(x ... (x + width))
+            x += width + HUDRewriteLayout.chipGap
+        }
+        let fade = HUDRewriteLayout.chipEdgeFadeWidth
+        let last = RewriteChipRow.contentWidth(for: styles) - viewport
+        func covered(_ from: CGFloat, _ to: CGFloat) -> Bool {
+            chips.contains { $0.lowerBound <= from - 14 && $0.upperBound >= to + 14 }
+        }
+        return try XCTUnwrap(
+            stride(from: fade, to: last - fade, by: 1).first {
+                covered($0, $0 + fade) && covered($0 + viewport - fade, $0 + viewport)
+            },
+            "no offset cuts a chip at both ends"
         )
     }
 
-    /// A six-style row and the longest row both make the same decision from the
-    /// measured viewport, not from a guess about what SwiftUI clipped.
-    func testTheOverflowDecisionIsMadeAgainstTheStyleViewport() {
-        let viewport = available - RewriteChipRow.pinnedWidth(showsRerun: false)
-        XCTAssertTrue(
-            RewriteChipRow.overflows(
-                contentWidth: RewriteChipRow.contentWidth(for: shortStyles()),
-                viewportWidth: viewport
-            ),
-            "the pinned controls did not take any room from the scrolling styles"
-        )
-        XCTAssertTrue(
-            RewriteChipRow.overflows(
-                contentWidth: RewriteChipRow.contentWidth(for: twelveStyles()),
-                viewportWidth: viewport
+    /// The laid-out rail is clipped where the original ends and where the
+    /// next-version button begins, so nothing is reserved between them.
+    func testTheRailReachesBothPinnedControls() throws {
+        for rerun in [false, true] {
+            let host = settledHost(
+                twelveStyles(),
+                versions: rerun ? doneVersions() : [],
+                selectedVersionID: rerun ? 1 : 0,
+                onRerun: rerun ? {} : nil
             )
-        )
-        XCTAssertFalse(
-            RewriteChipRow.overflows(
-                contentWidth: RewriteChipRow.contentWidth(for: RewriteStyle.builtIns),
-                viewportWidth: viewport
-            ),
-            "the five shipped chips claimed they had more to show"
-        )
-        XCTAssertFalse(
-            RewriteChipRow.overflows(contentWidth: 0, viewportWidth: viewport),
-            "an empty row claimed it had more to show"
-        )
-    }
-
-    // MARK: - The overflow slot
-
-    /// The chevron is drawn in its own slot: the styles are clipped before it,
-    /// so the label of the last visible chip cannot run under the mark.
-    func testTheOverflowSlotStartsWhereTheChipsClipEnds() {
-        let slots = RewriteChipRow.slots(rowWidth: available, showsRerun: false, overflows: true)
-        XCTAssertEqual(
-            slots.overflowWidth,
-            HUDRewriteLayout.chipOverflowSlotWidth,
-            "an overflowing row drew no slot for the chevron"
-        )
-        XCTAssertGreaterThan(slots.viewportWidth, 240, "the slot ate the styles' room")
-        XCTAssertLessThanOrEqual(
-            slots.viewportMaxX,
-            slots.overflowOrigin,
-            "the chevron's slot starts at \(slots.overflowOrigin) pt, inside the clip that ends at \(slots.viewportMaxX) pt"
-        )
-        XCTAssertEqual(
-            slots.overflowOrigin - slots.viewportMaxX,
-            HUDRewriteLayout.chipGap,
-            accuracy: 0.001,
-            "the slot does not start one row gap after the clip"
-        )
-        XCTAssertEqual(
-            slots.overflowMaxX,
-            available - HUDRewriteLayout.chipGap - HUDRewriteLayout.versionArrowWidth,
-            accuracy: 0.5,
-            "the slot did not end one row gap before the next-version arrow"
-        )
-    }
-
-    /// The slot comes out of the styles, not out of the pinned controls: the
-    /// arrows and the rerun keep their width and their place at the trailing
-    /// edge whether or not the chevron is drawn.
-    func testTheOverflowSlotIsTakenFromTheStylesOnly() {
-        let fitting = RewriteChipRow.slots(rowWidth: available, showsRerun: true, overflows: false)
-        let wide = RewriteChipRow.slots(rowWidth: available, showsRerun: true, overflows: true)
-        XCTAssertEqual(fitting.overflowWidth, 0, "a row that fits reserved a slot for nothing")
-        XCTAssertEqual(
-            fitting.viewportOrigin,
-            wide.viewportOrigin,
-            accuracy: 0.001,
-            "the slot moved the original or the previous-version arrow"
-        )
-        XCTAssertEqual(
-            fitting.viewportWidth,
-            available - RewriteChipRow.pinnedWidth(showsRerun: true),
-            accuracy: 0.5,
-            "the row without the chevron does not start the styles where the pinned controls end"
-        )
-        XCTAssertEqual(
-            fitting.viewportWidth - wide.viewportWidth,
-            HUDRewriteLayout.chipGap + HUDRewriteLayout.chipOverflowSlotWidth,
-            accuracy: 0.001,
-            "the slot did not come out of the style viewport"
-        )
-        XCTAssertLessThanOrEqual(
-            wide.overflowMaxX,
-            available - HUDRewriteLayout.chipGap - HUDRewriteLayout.versionArrowWidth,
-            "the slot reaches under the next-version arrow"
-        )
-    }
-
-    /// The real row, laid out offscreen: the styles are clipped one row gap
-    /// before the chevron's slot, which is where it is drawn.
-    func testTheLaidOutRowClipsTheStylesBeforeTheChevronSlot() throws {
-        let host = settledHost(twelveStyles())
-        let scroll = try XCTUnwrap(
-            scrollView(in: host),
-            "the chip row has no scroll view, so nothing clips the styles"
-        )
-        let clip = scroll.convert(scroll.bounds, to: host)
-        let slots = RewriteChipRow.slots(rowWidth: available, showsRerun: false, overflows: true)
-        XCTAssertEqual(
-            clip.minX,
-            slots.viewportOrigin,
-            accuracy: 1,
-            "the styles do not start where the original ends"
-        )
-        XCTAssertEqual(
-            clip.width,
-            slots.viewportWidth,
-            accuracy: 1,
-            "the styles are not clipped to the width the slot leaves them"
-        )
-        XCTAssertLessThanOrEqual(
-            clip.maxX,
-            slots.overflowOrigin + 0.5,
-            "the styles are still laid out under the chevron's slot"
-        )
-        XCTAssertEqual(
-            clip.maxX,
-            slots.viewportMaxX,
-            accuracy: 1,
-            "the clip ends somewhere other than the slot's leading edge"
-        )
-    }
-
-    /// The overflow mark keeps its distance from both sides.
-    ///
-    /// The mark is centred in its slot, so the clearance is the row's gap plus
-    /// the room the slot leaves around the mark's frame. It has to stay clear of
-    /// the clip it points past and of the next-version button after it.
-    func testTheOverflowMarkKeepsItsDistanceFromTheClipAndTheArrow() {
-        let slots = RewriteChipRow.slots(rowWidth: available, showsRerun: false, overflows: true)
-        let markOrigin = slots.overflowOrigin
-            + (slots.overflowWidth - RewriteChipRow.overflowMarkWidth) / 2
-        let markEnd = markOrigin + RewriteChipRow.overflowMarkWidth
-        let arrowOrigin = slots.overflowMaxX + HUDRewriteLayout.chipGap
-
-        XCTAssertLessThanOrEqual(
-            RewriteChipRow.overflowMarkWidth,
-            slots.overflowWidth,
-            "the mark is wider than the slot it is drawn in"
-        )
-        XCTAssertEqual(
-            RewriteChipRow.overflowClearance,
-            markOrigin - slots.viewportMaxX,
-            accuracy: 0.001,
-            "the clearance the row promises is not the clearance it draws"
-        )
-        XCTAssertGreaterThanOrEqual(
-            markOrigin - slots.viewportMaxX,
-            RewriteChipRow.minimumOverflowClearance,
-            "the overflow mark starts \(markOrigin - slots.viewportMaxX) pt from the clip"
-        )
-        XCTAssertGreaterThanOrEqual(
-            arrowOrigin - markEnd,
-            RewriteChipRow.minimumOverflowClearance,
-            "the overflow mark ends \(arrowOrigin - markEnd) pt before the next-version arrow"
-        )
-    }
-
-    /// The clip does not cut a label.
-    ///
-    /// The styles are masked to clear over their last points, so a column at
-    /// the edge of the viewport carries less of the row than the same column
-    /// 24 points inside it, and less again than one at the start of the fade.
-    /// A row that hard-clipped its content would report the same column at all
-    /// three places.
-    ///
-    /// The reading is the mean alpha of the column over the row's whole height,
-    /// which is the capsule's fill plus whatever of the label crosses it: it
-    /// does not depend on which way the bitmap is stored, and taking the
-    /// strongest column in a short window keeps a glyph edge or the gap between
-    /// two chips from being mistaken for the fade.
-    func testTheMaskDissolvesTheStylesBeforeTheClip() throws {
-        let host = settledHost(twelveStyles())
-        let bitmap = try XCTUnwrap(bitmap(of: host), "the row could not be drawn offscreen")
-        let slots = RewriteChipRow.slots(rowWidth: available, showsRerun: false, overflows: true)
-        let scale = CGFloat(bitmap.pixelsWide) / available
-
-        /// The mean alpha of one column, over the row's whole height.
-        func columnInk(at points: CGFloat) -> CGFloat {
-            let x = min(max(Int((points * scale).rounded()), 0), bitmap.pixelsWide - 1)
-            var total: CGFloat = 0
-            for y in 0 ..< bitmap.pixelsHigh {
-                total += bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0
-            }
-            return total / CGFloat(bitmap.pixelsHigh)
+            let scroll = try XCTUnwrap(scrollView(in: host))
+            let clip = scroll.convert(scroll.bounds, to: host)
+            let rail = RewriteChipRow.railViewport(rowWidth: available, showsRerun: rerun)
+            XCTAssertEqual(clip.minX, rail.minX, accuracy: 1)
+            XCTAssertEqual(clip.maxX, rail.maxX, accuracy: 1)
+            let trailing = HUDRewriteLayout.versionArrowWidth * (rerun ? 2 : 1)
+                + (rerun ? HUDRewriteLayout.chipGap : 0)
+            XCTAssertEqual(rail.maxX, available - trailing, accuracy: 0.5)
         }
-
-        /// The most inked column of a window that ends `from` points before
-        /// the clip.
-        func strongestColumn(from: CGFloat, width: CGFloat = 4) -> CGFloat {
-            var strongest: CGFloat = 0
-            var offset: CGFloat = 0
-            while offset < width {
-                strongest = max(strongest, columnInk(at: slots.viewportMaxX - from + offset))
-                offset += 1
-            }
-            return strongest
-        }
-
-        let atTheClip = strongestColumn(from: 6)
-        let midFade = strongestColumn(from: 16)
-        let atTheFadeStart = strongestColumn(from: HUDRewriteLayout.chipOverflowWidth)
-
-        XCTAssertGreaterThan(atTheFadeStart, 0.02, "the chips are not drawn at all")
-        XCTAssertLessThan(
-            atTheClip,
-            midFade,
-            "the last six points before the clip are as inked as the middle of the fade"
-        )
-        XCTAssertLessThan(
-            midFade,
-            atTheFadeStart,
-            "the fade does not fall towards the clip"
-        )
-        XCTAssertLessThan(
-            atTheClip,
-            atTheFadeStart * 0.4,
-            "the clip still ends the styles at full opacity: \(atTheClip) at the edge against \(atTheFadeStart) at the fade's start"
-        )
     }
 
-    /// Nothing of the cut label survives beside the overflow mark.
-    ///
-    /// The row is the widest the card draws: twelve labels, a version on one of
-    /// them and the rerun control in the row. The mask is clear from its halfway
-    /// point, so the last 13 points of the viewport carry no ink at all, and the
-    /// gap between the clip and the mark's slot carries none either. The reading
-    /// is the strongest alpha of a column over the row's whole height, so one
-    /// surviving pixel of a glyph fails it.
-    ///
-    /// A cleared strip proves nothing unless something was in it, and the row's
-    /// advances decide which chip the clip lands on. The test therefore draws
-    /// the same row twice at the same offset, once with the fade off and wide
-    /// enough to show the label past the clip: the control shows a glyph cut by
-    /// the clip, and the masked row must lose exactly that ink. The offset is
-    /// chosen from the measured chip widths so the clip falls inside one of the
-    /// 24-character labels rather than in a gap, whatever the typeface's
-    /// advances are.
-    func testTheFadeLeavesNoFragmentOfTheCutLabel() throws {
+    /// Scrolled to its end, the row ends on its last chip: whole, one gap from
+    /// the next-version button, with nothing drawn or reserved in between.
+    func testTheLastChipRestsBesideTheNextButton() throws {
+        let styles = shortStyles()
+        let rail = RewriteChipRow.railViewport(rowWidth: available, showsRerun: true)
+        XCTAssertGreaterThan(
+            RewriteChipRow.contentWidth(for: styles),
+            rail.maxX - rail.minX + HUDRewriteLayout.chipEdgeFadeWidth,
+            "the fixture does not scroll"
+        )
+        let drawn = try railRow(styles, fromEnd: 0, done: true)
+        try write(drawn, named: "rail-at-its-end")
+        let gap = HUDRewriteLayout.chipGap
+        XCTAssertLessThan(
+            strongestInk(drawn, from: rail.maxX - gap + 0.5, to: rail.maxX - 0.5, scale: 2), 0.01,
+            "something is drawn between the last chip and the next-version button"
+        )
+        XCTAssertGreaterThan(
+            strongestInk(drawn, from: rail.maxX - gap - 1.5, to: rail.maxX - gap - 1, scale: 2), 0.03,
+            "the last chip does not reach the gap before the next-version button"
+        )
+        let whole = maskOpacity(
+            drawn, control: try railRow(styles, fromEnd: 0, done: true, fades: false),
+            from: rail.maxX - HUDRewriteLayout.chipEdgeFadeWidth, to: rail.maxX - gap
+        )
+        XCTAssertGreaterThan(whole.count, 40)
+        XCTAssertGreaterThan(whole.min() ?? 0, 0.97, "the last chip is faded although nothing follows it")
+    }
+
+    /// In the middle of a long row both ends dissolve the chip they cut, the
+    /// same way, without an edge anywhere.
+    func testBothEndsDissolveTheChipTheyCut() throws {
         let styles = twelveStyles()
-        let slots = RewriteChipRow.slots(rowWidth: available, showsRerun: false, overflows: true)
-        let fadeStart = slots.viewportMaxX - HUDRewriteLayout.chipOverflowWidth
-        let halfFade = slots.viewportMaxX - HUDRewriteLayout.chipOverflowWidth / 2
-        let clip = slots.viewportMaxX
-
-        // The first 24-character label is wider than the fade, so with its
-        // middle on the clip the whole strip is over the chip; its repeated
-        // glyphs leave no word space for the clip to fall into.
-        let wideIndex = 5
-        let wideWidth = RewriteChipMetrics.chipWidth(styles[wideIndex].title)
-        let wideStart = RewriteChipMetrics.rowWidth(styles.prefix(wideIndex).map(\.title))
-            + CGFloat(wideIndex) * HUDRewriteLayout.chipGap
-        XCTAssertGreaterThan(
-            wideWidth,
-            2 * HUDRewriteLayout.chipOverflowWidth,
-            "the chip chosen for the cut is not wider than the fade"
+        let rail = RewriteChipRow.railViewport(rowWidth: available, showsRerun: false)
+        let offset = try offsetCuttingBothEnds(styles, viewport: rail.maxX - rail.minX)
+        let drawn = try railRow(styles, scrolledTo: offset)
+        let control = try railRow(styles, scrolledTo: offset, fades: false)
+        try write(drawn, named: "rail-both-ends")
+        try write(control, named: "rail-both-ends-control")
+        let width = HUDRewriteLayout.chipEdgeFadeWidth
+        let leading = maskOpacity(drawn, control: control, from: rail.minX, to: rail.minX + width)
+        let trailing = Array(
+            maskOpacity(drawn, control: control, from: rail.maxX - width, to: rail.maxX).reversed()
         )
-        let offset = (wideStart + wideWidth / 2 - (clip - slots.viewportOrigin)).rounded()
-        XCTAssertGreaterThanOrEqual(offset, 0, "the wide chip cannot reach the clip")
-        XCTAssertLessThanOrEqual(
-            offset,
-            RewriteChipRow.contentWidth(for: styles) - slots.viewportWidth,
-            "the wide chip cannot be scrolled to the clip"
-        )
-
-        // The control is the same row at the same offset, with only the fade
-        // off, drawn wide enough that the label's continuation past the clip is
-        // visible: the cut is a measurement, not an assumption.
-        let controlWidth = available + 3 * HUDRewriteLayout.chipOverflowWidth
-        let controlHost = settledHost(styles, rowWidth: controlWidth, drawsOverflowFade: false)
-        let host = settledHost(styles)
-        try scrollRow(controlHost, toContentX: offset)
-        try scrollRow(host, toContentX: offset)
-        let control = try XCTUnwrap(
-            bitmap(of: controlHost),
-            "the control row could not be drawn offscreen"
-        )
-        try write(control, named: "chip-row-fade-control")
-        let row = try XCTUnwrap(bitmap(of: host), "the row could not be drawn offscreen")
-        try write(row, named: "chip-row-twelve-styles")
-        let scale = CGFloat(row.pixelsWide) / available
-        let controlScale = CGFloat(control.pixelsWide) / controlWidth
-        XCTAssertEqual(scale, controlScale, "the two frames were drawn at different scales")
-        XCTAssertEqual(control.pixelsHigh, row.pixelsHigh, "the two frames are different heights")
-
-        let controlStrip = minimumInk(control, from: fadeStart, to: clip - 0.5, scale: controlScale)
-        let glyphBefore = strongestInk(control, from: clip - 3, to: clip - 0.5, scale: controlScale)
-        let glyphAfter = strongestInk(control, from: clip + 0.5, to: clip + 3, scale: controlScale)
-        print(
-            "chip row fade control: offset \(offset) pt, strip alpha \(controlStrip), "
-                + "glyph ink \(glyphBefore) before the clip and \(glyphAfter) past it"
-        )
-        XCTAssertGreaterThan(
-            controlStrip,
-            0.02,
-            "the control draws the card's surface under the faded strip, so the mask had nothing to dissolve"
-        )
-        // An idle chip draws its label at `HUDTheme.ink2` (alpha 0.70) over a
-        // fill of alpha 0.055, so a column through a glyph reads about 0.69 and
-        // a column through the fill reads 0.055. Four tenths is glyph ink.
-        XCTAssertGreaterThan(
-            glyphBefore,
-            0.4,
-            "no glyph reaches the clip in the control, so no label is cut there"
-        )
-        XCTAssertGreaterThan(
-            glyphAfter,
-            0.4,
-            "the control's label ends before the clip, so the clip cuts no glyph"
-        )
-
-        // Same chips, same offset: the two frames agree everywhere the mask is
-        // still opaque. A control drawn at another offset would fail this, so
-        // the strip measured below is the strip the control inked.
-        let compared = min(Int(((fadeStart - 2) * scale).rounded()), row.pixelsWide)
-        var moved = 0
-        for y in 0 ..< min(control.pixelsHigh, row.pixelsHigh) {
-            for x in 0 ..< compared where x < control.pixelsWide {
-                guard let one = control.colorAt(x: x, y: y),
-                      let two = row.colorAt(x: x, y: y)
-                else { continue }
-                let delta = abs(one.redComponent - two.redComponent)
-                    + abs(one.greenComponent - two.greenComponent)
-                    + abs(one.blueComponent - two.blueComponent)
-                if delta > 0.01 { moved += 1 }
-            }
+        for (name, ramp) in [("leading", leading), ("trailing", trailing)] {
+            XCTAssertEqual(ramp.count, Int(width * 2), "the control has no ink under the \(name) fade")
+            guard ramp.count == Int(width * 2) else { continue }
+            XCTAssertLessThan(ramp[0], 0.05, "the \(name) end cuts its chip")
+            XCTAssertGreaterThan(ramp[ramp.count - 2], 0.95, "the \(name) fade ends in a step")
+            let steps = zip(ramp.dropFirst(), ramp).map { $0 - $1 }
+            XCTAssertLessThan(steps.max() ?? 1, 0.15, "the \(name) fade has an edge in it")
+            XCTAssertGreaterThan(steps.min() ?? -1, -0.10, "the \(name) fade is not one way")
         }
+        for (one, two) in zip(leading, trailing) {
+            XCTAssertEqual(one, two, accuracy: 0.10, "the two ends do not fade alike")
+        }
+        let between = maskOpacity(drawn, control: control, from: rail.minX + width, to: rail.maxX - width)
+        XCTAssertGreaterThan(between.min() ?? 0, 0.97, "the fades reach past their width")
+    }
+
+    /// A row at rest at its start draws its first chip whole.
+    func testTheStartOfTheRowIsNotFaded() throws {
+        let rail = RewriteChipRow.railViewport(rowWidth: available, showsRerun: false)
+        let drawn = try railRow(twelveStyles())
+        let control = try railRow(twelveStyles(), fades: false)
+        let start = maskOpacity(
+            drawn, control: control,
+            from: rail.minX, to: rail.minX + HUDRewriteLayout.chipEdgeFadeWidth
+        )
+        XCTAssertGreaterThan(start.count, 40)
+        XCTAssertGreaterThan(start.min() ?? 0, 0.97)
+    }
+
+    /// A row whose styles all fit is drawn as if it had no fades.
+    func testARowThatFitsHasNoFade() throws {
+        let drawn = try railRow(RewriteStyle.builtIns)
+        let control = try railRow(RewriteStyle.builtIns, fades: false)
+        XCTAssertGreaterThan(inkedPixels(control), 200)
+        XCTAssertEqual(differingPixels(drawn, control), 0)
+    }
+
+    /// However little of a chip is hidden, no line cuts it: the row is scrolled
+    /// point by point off its start, and off its end, and the ink at the clip
+    /// stays below what an eye can follow.
+    func testNoChipIsEverCutByALine() throws {
+        let styles = shortStyles()
+        let rail = RewriteChipRow.railViewport(rowWidth: available, showsRerun: true)
+        for hidden: CGFloat in [1, 3, 6, 7, 9, 12, 18, 26] {
+            let left = try railRow(styles, scrolledTo: hidden, done: true)
+            XCTAssertLessThan(
+                strongestInk(left, from: rail.minX, to: rail.minX + 0.5, scale: 2), 0.03,
+                "\(hidden) pt past the start, a chip is cut beside the original"
+            )
+            let right = try railRow(styles, fromEnd: hidden, done: true)
+            XCTAssertLessThan(
+                strongestInk(right, from: rail.maxX - 1, to: rail.maxX - 0.5, scale: 2), 0.03,
+                "\(hidden) pt before the end, a chip is cut beside the next-version button"
+            )
+        }
+    }
+
+    /// A point of a chip fades steadily as it moves to the clip.
+    func testAPointOfAChipFadesSteadilyOnItsWayOut() {
+        let gap = HUDRewriteLayout.chipGap
+        XCTAssertEqual(RewriteRailMask.opacity(distance: 0, hidden: 0), 1)
+        XCTAssertEqual(RewriteRailMask.opacity(distance: 0, hidden: gap), 0, accuracy: 0.001)
         XCTAssertEqual(
-            moved,
-            0,
-            "the control and the masked row are not the same chips at the same offset"
+            RewriteRailMask.opacity(distance: HUDRewriteLayout.chipEdgeFadeWidth, hidden: 500), 1,
+            accuracy: 0.001
         )
+        for point in stride(from: gap, through: 120, by: 1) {
+            var last = 1.0
+            for hidden in stride(from: CGFloat(0), through: point, by: 1) {
+                let now = RewriteRailMask.opacity(distance: point - hidden, hidden: hidden)
+                XCTAssertLessThanOrEqual(now, last + 0.001, "the point at \(point) pt brightens on its way out")
+                XCTAssertLessThan(last - now, 0.30, "the point at \(point) pt drops at \(hidden) pt")
+                last = now
+            }
+            XCTAssertEqual(last, 0, accuracy: 0.001)
+        }
+    }
 
+    /// A scroll redraws the mask and evaluates neither the row nor a chip.
+    func testAScrollEvaluatesNoBodyOfTheRow() throws {
+        let host = try railHost(twelveStyles(), reduceMotion: false)
+        let scroll = try XCTUnwrap(scrollView(in: host))
+        let end = (scroll.documentView?.frame.width ?? 0) - scroll.contentView.bounds.width
+        XCTAssertGreaterThan(end, HUDRewriteLayout.chipEdgeFadeWidth * 2)
+        FrameLeafProbe.reset()
+        FrameLeafProbe.captures = true
+        defer { FrameLeafProbe.reset() }
+        for step in 1 ... 20 {
+            try scrollRow(host, toContentX: end * CGFloat(step) / 20)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(FrameLeafProbe.railBodies, 0, "a scroll evaluated the row or its chips")
+        host.rootView = self.host(shortStyles()).rootView
+        host.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(FrameLeafProbe.railBodies, 0, "the probe counts nothing")
+    }
+
+    /// A click that just misses a pinned control does not start the style that
+    /// has faded out beside it.
+    func testAFadedChipBesideAPinnedControlTakesNoClick() throws {
+        let styles = twelveStyles()
+        let rail = RewriteChipRow.railViewport(rowWidth: available, showsRerun: false)
+        let offset = try offsetCuttingBothEnds(styles, viewport: rail.maxX - rail.minX)
+        var chosen: [String] = []
+        let host = try railHost(styles, scrolledTo: offset) { chosen.append($0.id) }
+        let panel = try XCTUnwrap(panels.last)
+        func click(_ x: CGFloat) throws {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                panel.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type,
+                    location: host.convert(NSPoint(x: x, y: HUDRewriteLayout.chipHeight / 2), to: nil),
+                    modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: panel.windowNumber,
+                    context: nil,
+                    eventNumber: 1,
+                    clickCount: 1,
+                    pressure: type == .leftMouseDown ? 1 : 0
+                )))
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        for x in [rail.minX + 1, rail.minX + 3, rail.minX + 5, rail.maxX - 5, rail.maxX - 3, rail.maxX - 1] {
+            try click(x)
+            XCTAssertEqual(chosen, [], "a click at \(x) pt chose a style nobody can see")
+            chosen = []
+        }
+        for x in [rail.minX + 9, rail.maxX - 9] {
+            try click(x)
+            XCTAssertEqual(chosen.count, 1, "a chip at \(x) pt does not take a click")
+            chosen = []
+        }
+    }
+
+    /// The mask hears about nothing while neither end is near.
+    func testAScrollInTheMiddleOfALongRowWritesNothing() {
+        let edges = RewriteRailEdges()
+        edges.update(hiddenLeading: 100, hiddenTrailing: 300)
+        let written = expectation(description: "the edges changed")
+        written.isInverted = true
+        withObservationTracking {
+            _ = (edges.leading, edges.trailing)
+        } onChange: {
+            written.fulfill()
+        }
+        edges.update(hiddenLeading: 180, hiddenTrailing: 220)
+        wait(for: [written], timeout: 0.05)
+        XCTAssertEqual(edges.leading, HUDRewriteLayout.chipEdgeFadeWidth)
+    }
+
+    /// A chip shrinks towards the side that is still in sight, by how much of
+    /// it has gone, and stands still while it is whole.
+    func testAChipRecedesByHowMuchOfItIsHidden() {
+        func place(_ minX: CGFloat, _ maxX: CGFloat) -> (scale: CGFloat, anchor: UnitPoint) {
+            RewriteChipRecession.place(width: 100, viewport: CGRect(x: minX, y: 0, width: maxX - minX, height: 24))
+        }
+        XCTAssertEqual(place(-40, 300).scale, 1)
+        XCTAssertEqual(place(50, 400).scale, 0.95, accuracy: 0.0001)
+        XCTAssertEqual(place(50, 400).anchor, .trailing)
+        XCTAssertEqual(place(-300, 50).scale, 0.95, accuracy: 0.0001)
+        XCTAssertEqual(place(-300, 50).anchor, .leading)
+        XCTAssertEqual(place(400, 700).scale, RewriteChipRecession.smallestScale, accuracy: 0.0001)
+        XCTAssertEqual(RewriteChipRecession.place(width: 100, viewport: nil).scale, 1)
+    }
+
+    /// The drawn chips recede when AppKit moves the rail, which is how the
+    /// island scrolls it, and not under Reduce Motion.
+    func testTheDrawnChipsRecedeOnlyWithMotion() throws {
+        let styles = twelveStyles()
+        let rail = RewriteChipRow.railViewport(rowWidth: available, showsRerun: false)
+        let offset = try offsetCuttingBothEnds(styles, viewport: rail.maxX - rail.minX)
         XCTAssertGreaterThan(
-            strongestInk(row, from: fadeStart, to: fadeStart + 2, scale: scale),
-            0.02,
-            "the styles are not drawn at the start of the fade, so the readings below prove nothing"
-        )
-        let lastThirteen = strongestInk(
-            row,
-            from: halfFade,
-            to: clip - 0.5,
-            scale: scale
-        )
-        let gapBesideMark = strongestInk(
-            row,
-            from: clip + 0.5,
-            to: slots.overflowOrigin - 0.5,
-            scale: scale
-        )
-        print(
-            "chip row fade: \(HUDRewriteLayout.chipOverflowWidth) pt wide, "
-                + "last \(HUDRewriteLayout.chipOverflowWidth / 2) pt alpha \(lastThirteen), "
-                + "gap beside the mark alpha \(gapBesideMark)"
-        )
-        XCTAssertLessThan(
-            lastThirteen,
-            0.01,
-            "the last \(HUDRewriteLayout.chipOverflowWidth / 2) pt before the clip still draw ink: the cut label is not dissolved"
-        )
-        XCTAssertLessThan(
-            gapBesideMark,
-            0.01,
-            "a fragment of the clipped label is drawn in the gap before the overflow mark"
-        )
-        XCTAssertGreaterThan(
-            strongestInk(row, from: slots.overflowOrigin, to: slots.overflowMaxX, scale: scale),
-            0.02,
-            "the overflow mark is not drawn in its slot"
-        )
-
-        // The done row keeps the same promise with its rerun control in place,
-        // and the card's own surface is what the gap beside the mark sits on.
-        let done = settledHost(
-            styles,
-            versions: doneVersions(),
-            selectedVersionID: 1,
-            onRerun: {}
-        )
-        let doneRow = try XCTUnwrap(bitmap(of: done), "the done row could not be drawn")
-        try write(doneRow, named: "chip-row-twelve-styles-done")
-        let doneSlots = RewriteChipRow.slots(rowWidth: available, showsRerun: true, overflows: true)
-        let doneScale = CGFloat(doneRow.pixelsWide) / available
-        XCTAssertLessThan(
-            strongestInk(
-                doneRow,
-                from: doneSlots.viewportMaxX - HUDRewriteLayout.chipOverflowWidth / 2,
-                to: doneSlots.viewportMaxX - 0.5,
-                scale: doneScale
+            differingPixels(
+                try railRow(styles, scrolledTo: offset, fades: false, reduceMotion: false),
+                try railRow(styles, scrolledTo: offset, fades: false, reduceMotion: true)
             ),
-            0.01,
-            "the done row leaves ink in the last half of its fade"
+            200,
+            "the chips the ends cut stand still"
         )
-        XCTAssertLessThan(
-            strongestInk(
-                doneRow,
-                from: doneSlots.viewportMaxX + 0.5,
-                to: doneSlots.overflowOrigin - 0.5,
-                scale: doneScale
-            ),
-            0.01,
-            "the done row leaves a fragment beside the overflow mark"
-        )
+    }
 
-        var card = RewriteCard(original: HUDPreview.longTranscript, choices: styles)
+    /// The card at nine places of one scroll, for a person to look at.
+    func testTheScrollIsDrawnForReview() throws {
+        var card = RewriteCard(original: HUDPreview.longTranscript, choices: shortStyles())
         card.versions = doneVersions()
         card.selectedVersionID = 1
         let fixture = cardFixture(card)
@@ -1062,23 +943,24 @@ final class HUDRewriteChipRowTests: XCTestCase {
             fixture.host.layoutSubtreeIfNeeded()
             RunLoop.current.run(until: Date().addingTimeInterval(0.02))
         }
-        let drawn = try XCTUnwrap(bitmap(of: fixture.host, scale: 2), "the card could not be drawn")
-        try write(drawn, named: "card-twelve-styles-done")
+        let scroll = try XCTUnwrap(HUD.chipRowScrollView(in: fixture.host))
+        let end = (scroll.documentView?.frame.width ?? 0) - scroll.contentView.bounds.width
+        XCTAssertGreaterThan(end, HUDRewriteLayout.chipEdgeFadeWidth)
+        for step in 0 ... 8 {
+            scroll.contentView.scroll(to: NSPoint(x: end * CGFloat(step) / 8, y: 0))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            fixture.host.layoutSubtreeIfNeeded()
+            try write(XCTUnwrap(bitmap(of: fixture.host, scale: 2)), named: "scroll-\(step)")
+        }
     }
 
     // MARK: - The row's targets
 
-    /// Every control in the row is a 24 point target, and the mark's slot keeps
-    /// the width of the arrows it sits between.
+    /// Every control in the row is a 24 point target.
     func testEveryRowControlIsATwentyFourPointTarget() {
         XCTAssertEqual(HUDRewriteLayout.versionArrowWidth, 24, "a version arrow is not 24 points wide")
         XCTAssertEqual(HUDRewriteLayout.chipHeight, 24, "the row is not 24 points tall")
-        XCTAssertGreaterThanOrEqual(
-            HUDRewriteLayout.chipOverflowSlotWidth,
-            RewriteChipRow.overflowMarkWidth
-                + 2 * (RewriteChipRow.minimumOverflowClearance - HUDRewriteLayout.chipGap),
-            "the mark's slot is narrower than the mark and its clearance"
-        )
         XCTAssertEqual(
             HUDTheme.actionSize,
             HUDRewriteLayout.versionArrowWidth,
@@ -1129,12 +1011,10 @@ final class HUDRewriteChipRowTests: XCTestCase {
             200,
             "the row with the long and non-Latin labels is blank"
         )
-        let slots = RewriteChipRow.slots(rowWidth: available, showsRerun: false, overflows: true)
-        XCTAssertTrue(
-            RewriteChipRow.overflows(
-                contentWidth: RewriteChipRow.contentWidth(for: styles),
-                viewportWidth: slots.viewportWidth
-            ),
+        let rail = RewriteChipRow.railViewport(rowWidth: available, showsRerun: false)
+        XCTAssertGreaterThan(
+            RewriteChipRow.contentWidth(for: styles),
+            rail.maxX - rail.minX,
             "the longest labels fit the row, so the fixture shows nothing"
         )
         try write(offeredRow, named: "chip-row-long-nonlatin")
@@ -1166,6 +1046,10 @@ final class HUDRewriteChipRowTests: XCTestCase {
             "the selected version is not drawn as a selection"
         )
         try write(chosen, named: "chip-row-long-nonlatin-selected")
+        XCTAssertLessThan(
+            strongestInk(offeredRow, from: rail.maxX - 1, to: rail.maxX - 0.5, scale: 2), 0.03,
+            "a still drawn without a window ends at a wall"
+        )
     }
 
     // MARK: - The keyboard
@@ -1511,3 +1395,15 @@ final class HUDRewriteChipRowTests: XCTestCase {
     }
 }
 
+private extension RewriteChipRow {
+    /// Where the rail is clipped, from the row's leading edge: it starts where
+    /// the original ends and stops where the next-version button begins.
+    static func railViewport(rowWidth: CGFloat, showsRerun: Bool) -> (minX: CGFloat, maxX: CGFloat) {
+        let leading = HUDRewriteLayout.versionArrowWidth
+            + HUDRewriteLayout.chipGap
+            + RewriteChipMetrics.chipWidth("Original")
+        let trailing = HUDRewriteLayout.versionArrowWidth
+            + (showsRerun ? HUDRewriteLayout.chipGap + HUDRewriteLayout.versionArrowWidth : 0)
+        return (leading, max(leading, rowWidth - trailing))
+    }
+}

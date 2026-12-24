@@ -519,6 +519,8 @@ struct DotPageScrollContainer<Content: View>: NSViewRepresentable {
 /// its live scrolls (used by History, Palette and the island).
 struct DotScrollViewConfigurator: NSViewRepresentable {
     let surface: String
+    /// Called when the visible part or the content's size may have changed.
+    var onGeometry: (@MainActor (NSScrollView) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(surface: surface)
@@ -532,6 +534,7 @@ struct DotScrollViewConfigurator: NSViewRepresentable {
 
     func updateNSView(_ nsView: ProbeView, context: Context) {
         nsView.coordinator = context.coordinator
+        context.coordinator.onGeometry = onGeometry
         context.coordinator.attachIfNeeded(from: nsView)
         context.coordinator.syncElasticity()
     }
@@ -566,6 +569,7 @@ struct DotScrollViewConfigurator: NSViewRepresentable {
         private let liveScrollLock = OSAllocatedUnfairLock<Bool>(initialState: false)
         private let surface: String
         private var trace: ScrollGestureTrace?
+        var onGeometry: (@MainActor (NSScrollView) -> Void)?
 
         init(surface: String) {
             self.surface = surface
@@ -609,9 +613,11 @@ struct DotScrollViewConfigurator: NSViewRepresentable {
 
         /// Holds the scroll view at a hard stop on both axes. SwiftUI may reset
         /// elasticity when it rebuilds the hosting scroll view, so this runs on
-        /// every layout and bounds change rather than once.
+        /// every layout and bounds change rather than once, which is also when the
+        /// surface hears about its geometry.
         func syncElasticity() {
             guard let scrollView else { return }
+            onGeometry?(scrollView)
             if scrollView.verticalScrollElasticity != .none {
                 scrollView.verticalScrollElasticity = .none
             }

@@ -94,6 +94,9 @@ DotTests.MatrixStabilityTests/testTheArticulationOnRealSpeech
 DotTests.MatrixStabilityTests/testTheFlickerFacts
 DotTests.MatrixStabilityTests/testTileAndIslandDrawTheSameFrames
 DotTests.MenuRefreshCostTests/testTheGlyphWriteAgainstTheFullRebuild
+# Reads the window server's picture of the card and skips on the hosted runners
+# that hand a process without the screen recording right a blank one.
+DotTests.OpeningCardTests/testTheOpeningCardDrawsNothingThatSaysItRecords
 DotTests.SettingsPageReplayProbeTests/testOpenVisitRevisitCloseReopenReplay
 # Timing-only Settings measurements skip unless DOT_SETTINGS_COST=1; they
 # print revisit and click cost and assert nothing about the value.
