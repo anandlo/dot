@@ -302,8 +302,26 @@ final class OpeningCardTests: XCTestCase {
         func spread() throws -> (claims: Double, cancel: Double) {
             spin(until: { hud.debugAppearanceAtRest && hud.debugShellMotion.isSettled })
             spin(until: { false }, within: 0.3)
+            // The server of a hosted runner can go on handing out an old picture
+            // of a window off every display. A mark added now shows whether this
+            // one is new.
+            let mark = CALayer()
+            mark.frame = CGRect(x: 0, y: 0, width: 10, height: 10)
+            mark.backgroundColor = CGColor(red: 1, green: 0, blue: 0, alpha: 1)
+            hud.debugPanel.contentView?.layer?.addSublayer(mark)
+            CATransaction.flush()
+            defer {
+                mark.removeFromSuperlayer()
+                CATransaction.flush()
+            }
             let picture = try XCTUnwrap(WindowCapture.capture(hud.debugPanel))
             try WindowCapture.requireUsableCapture(picture, expectedScale: Int(picture.scale.rounded()))
+            let corner = Int(5 * picture.scale)
+            let shown = [corner, picture.height - 1 - corner].map { picture.pixel(corner, $0) }
+            try XCTSkipUnless(
+                shown.contains { $0.0 > 150 && $0.1 < 100 },
+                "the window server returned an old picture of the window"
+            )
             let card = hud.debugCardFrame
             let window = hud.debugPanel.frame
             let cancelX = card.maxX - HUDTheme.padding - HUDTheme.actionSize
