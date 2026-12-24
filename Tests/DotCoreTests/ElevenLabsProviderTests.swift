@@ -100,6 +100,11 @@ final class ElevenLabsProviderTests: XCTestCase {
         XCTAssertEqual(try ElevenLabsProvider.transcript(in: answer), "Meet on 2026-05-03.")
     }
 
+    func testAnEditOfASilentClipIsNotDelivered() throws {
+        let answer = Data(#"{"text": " ", "edited_transcript": {"kind": "transcript", "text": "", "edited_text": "No speech."}}"#.utf8)
+        XCTAssertEqual(try ElevenLabsProvider.transcript(in: answer), "")
+    }
+
     func testAFailedOrEmptyEditKeepsTheSpokenWords() throws {
         for edit in [
             #"{"kind": "error", "error_type": "edit_failed", "message": "Edit failed."}"#,

@@ -6,7 +6,8 @@ import Foundation
 /// authenticates via the `xi-api-key` header, supports rich transcription options
 /// (diarization, max speaker count, audio event tagging, verbatim/filler filtering,
 /// timestamps granularity, entity detection, keyterms, and custom transcript edit
-/// instructions), and returns the transcript in the top-level `text` field.
+/// instructions), and returns the spoken words in `text` and, when an edit was
+/// asked for, the edited ones in `edited_transcript`.
 public struct ElevenLabsProvider: Provider {
     public let id: String = ProviderIdentifier.elevenLabs
     public let displayName: String = "ElevenLabs"
@@ -273,13 +274,12 @@ public struct ElevenLabsProvider: Provider {
         else {
             throw ProviderError.invalidResponse("not JSON")
         }
-        if let edit = object["edited_transcript"] as? [String: Any] {
+        if let text = (object["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            guard !text.isEmpty, let edit = object["edited_transcript"] as? [String: Any] else { return text }
             let edited = (edit["edited_text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !edited.isEmpty { return edited }
             Log.shared.warn("provider.transcript_edit.failed", ["provider": .string(ProviderIdentifier.elevenLabs)])
-        }
-        if let text = object["text"] as? String {
-            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text
         }
         if let transcript = object["transcript"] as? String {
             return transcript.trimmingCharacters(in: .whitespacesAndNewlines)
