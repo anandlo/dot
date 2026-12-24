@@ -146,7 +146,6 @@ final class ProviderRegistryTests: XCTestCase {
             detectSpeakerRoles: true,
             useSpeakerLibrary: true,
             timestampsGranularity: "character",
-            entityDetection: "pii",
             keyterms: "Scribe, Dot",
             transcriptEdit: "Format dates in ISO 8601."
         )
@@ -176,7 +175,6 @@ final class ProviderRegistryTests: XCTestCase {
         XCTAssertTrue(bodyString.contains("name=\"use_speaker_library\"\r\n\r\ntrue"))
         XCTAssertTrue(bodyString.contains("name=\"timestamps_granularity\"\r\n\r\ncharacter"))
         XCTAssertTrue(bodyString.contains("name=\"enable_logging\"\r\n\r\nfalse"))
-        XCTAssertTrue(bodyString.contains("name=\"entity_detection\"\r\n\r\npii"))
         XCTAssertTrue(bodyString.contains("name=\"keyterms\"\r\n\r\nScribe"))
         XCTAssertTrue(bodyString.contains("name=\"keyterms\"\r\n\r\nDot"))
         XCTAssertTrue(bodyString.contains("name=\"transcript_edit\"\r\n\r\nFormat dates in ISO 8601."))

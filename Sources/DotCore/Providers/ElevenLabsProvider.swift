@@ -6,7 +6,8 @@ import Foundation
 /// authenticates via the `xi-api-key` header, supports rich transcription options
 /// (diarization, max speaker count, audio event tagging, verbatim/filler filtering,
 /// timestamps granularity, entity detection, keyterms, and custom transcript edit
-/// instructions), and returns the transcript in the top-level `text` field.
+/// instructions), and returns the spoken words in `text` and, when an edit was
+/// asked for, the edited ones in `edited_transcript`.
 public struct ElevenLabsProvider: Provider {
     public let id: String = ProviderIdentifier.elevenLabs
     public let displayName: String = "ElevenLabs"
@@ -185,13 +186,6 @@ public struct ElevenLabsProvider: Provider {
             body.appendMultipartField(name: "timestamps_granularity", value: trimmedGranularity, boundary: boundary)
         }
 
-        if let entityDetection {
-            let trimmedEntity = entityDetection.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedEntity.isEmpty {
-                body.appendMultipartField(name: "entity_detection", value: trimmedEntity, boundary: boundary)
-            }
-        }
-
         if let keyterms, !keyterms.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let terms = keyterms
                 .split(whereSeparator: { $0 == "," || $0 == "\n" })
@@ -202,11 +196,11 @@ public struct ElevenLabsProvider: Provider {
             }
         }
 
-        if let transcriptEdit {
-            let trimmedEdit = transcriptEdit.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedEdit.isEmpty {
-                body.appendMultipartField(name: "transcript_edit", value: trimmedEdit, boundary: boundary)
-            }
+        // The service refuses a request that carries both.
+        if let edit = transcriptEdit?.trimmingCharacters(in: .whitespacesAndNewlines), !edit.isEmpty {
+            body.appendMultipartField(name: "transcript_edit", value: edit, boundary: boundary)
+        } else if let entity = entityDetection?.trimmingCharacters(in: .whitespacesAndNewlines), !entity.isEmpty {
+            body.appendMultipartField(name: "entity_detection", value: entity, boundary: boundary)
         }
 
         body.appendMultipartFile(
@@ -283,8 +277,12 @@ public struct ElevenLabsProvider: Provider {
         else {
             throw ProviderError.invalidResponse("not JSON")
         }
-        if let text = object["text"] as? String {
-            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let text = (object["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            guard !text.isEmpty, let edit = object["edited_transcript"] as? [String: Any] else { return text }
+            let edited = (edit["edited_text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !edited.isEmpty { return edited }
+            Log.shared.warn("provider.transcript_edit.failed", ["provider": .string(ProviderIdentifier.elevenLabs)])
+            return text
         }
         if let transcript = object["transcript"] as? String {
             return transcript.trimmingCharacters(in: .whitespacesAndNewlines)
