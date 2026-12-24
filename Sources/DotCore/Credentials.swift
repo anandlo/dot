@@ -60,7 +60,6 @@ public final class CredentialQueryRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [CredentialQuery] = []
 
-    /// Creates an empty recorder.
     public init() {}
 
     /// Records one query.
@@ -1066,11 +1065,6 @@ public enum CredentialStore {
         return [endpoint]
     }
 
-    /// The stored origin the key of `providerID` is bound to, when it is bound.
-    public static func endpointOrigin(for providerID: String) throws -> String? {
-        try bundle.endpointOrigin(for: providerID)
-    }
-
     /// Removes a key from the bundle, off the main actor.
     public static func delete(providerID: String) async throws {
         try await bundle.deleteAsync(providerID: providerID)
@@ -1090,84 +1084,6 @@ public enum CredentialStore {
     public static func storedProviderIDs() -> Set<String> {
         bundle.storedProviderIDs()
     }
-
-    /// Reads a legacy item's data. Used only by the legacy migration.
-    public static func readSecret(
-        service: String,
-        account: String,
-        context: CredentialKeychainContext = .default
-    ) throws -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        let (status, item) = context.copy(query)
-        switch status {
-        case errSecSuccess:
-            guard let data = item as? Data else { return nil }
-            return String(data: data, encoding: .utf8)
-        case errSecItemNotFound:
-            return nil
-        default:
-            throw credentialStatus(status)
-        }
-    }
-
-    /// Writes a legacy item. Used by tests of the legacy migration.
-    public static func writeSecret(
-        _ secret: String,
-        service: String,
-        account: String,
-        context: CredentialKeychainContext = .default
-    ) throws {
-        let data = Data(secret.utf8)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        let attributes: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlocked,
-        ]
-        let updateStatus = context.update(query, attributes: attributes)
-        if updateStatus == errSecItemNotFound {
-            var insert = query
-            insert.merge(attributes) { _, new in new }
-            let status = context.add(insert)
-            guard status == errSecSuccess else { throw credentialStatus(status) }
-            return
-        }
-        guard updateStatus == errSecSuccess else { throw credentialStatus(updateStatus) }
-    }
-
-    /// Probes a legacy item's attributes. Never decrypts.
-    public static func hasSecret(
-        service: String,
-        account: String,
-        context: CredentialKeychainContext = .default
-    ) -> Bool {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnAttributes as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        let (status, item) = context.copy(query)
-        return status == errSecSuccess && item != nil
-    }
-
-    private static func credentialStatus(_ status: OSStatus) -> CredentialError {
-        switch status {
-        case errSecUserCanceled, errSecAuthFailed: .denied(status)
-        case errSecInteractionNotAllowed: .unavailable(status)
-        default: .unexpectedStatus(status)
-        }
-    }
 }
 
 /// The two Keychain questions, kept apart on purpose.
@@ -1181,7 +1097,6 @@ public struct CredentialProbe {
     /// The key itself, decrypting the bundle on first use.
     public let readKey: (String) -> String?
 
-    /// Creates a probe.
     public init(
         hasKey: @escaping (String) -> Bool = { CredentialStore.hasKey(for: $0) },
         readKey: @escaping (String) -> String? = { try? CredentialStore.read(providerID: $0) }
@@ -1191,58 +1106,13 @@ public struct CredentialProbe {
     }
 }
 
-/// Copies a key that older tools stored under their own service name.
+/// The name an older tool stored a key under.
 ///
-/// The copy happens once: when Dot already holds a key, the legacy item is not
-/// read. Existence is answered from attributes, so a missing Dot key does not
-/// decrypt anything. The legacy Xiaomi item is deliberately left in place, so
-/// the other tool keeps working. No key is ever logged or printed.
+/// ``CredentialBundleStore`` copies that item on first use and leaves it in
+/// place, so the other tool keeps working.
 public enum LegacyCredentialMigration {
     /// The service the Xiaomi tool used before Dot kept its own keys.
     public static let xiaomiService = "XIAOMI_API_KEY"
-
-    /// What the migration found and did.
-    public struct Result: Equatable, Sendable {
-        /// Whether the legacy key was copied into Dot's item.
-        public let migrated: Bool
-        /// Whether Dot has a Xiaomi key after the attempt.
-        public let keyAvailable: Bool
-
-        public init(migrated: Bool, keyAvailable: Bool) {
-            self.migrated = migrated
-            self.keyAvailable = keyAvailable
-        }
-    }
-
-    /// Copies the legacy Xiaomi key when it is absent.
-    ///
-    /// The injected closures keep this helper testable without a Keychain.
-    public static func migrateXiaomiKeyIfNeeded(
-        legacyAccount: String = NSUserName(),
-        hasSecret: (String, String) -> Bool = { service, account in
-            CredentialStore.hasSecret(service: service, account: account)
-        },
-        read: (String, String) -> String? = { service, account in
-            try? CredentialStore.readSecret(service: service, account: account)
-        },
-        write: (String, String, String) -> Bool = { secret, service, account in
-            (try? CredentialStore.writeSecret(secret, service: service, account: account)) != nil
-        }
-    ) -> Result {
-        let destinationService = CredentialStore.serviceName(for: ProviderIdentifier.xiaomi)
-        let destinationAccount = CredentialStore.account(for: ProviderIdentifier.xiaomi)
-
-        if hasSecret(destinationService, destinationAccount) {
-            return Result(migrated: false, keyAvailable: true)
-        }
-        guard let legacy = read(xiaomiService, legacyAccount),
-              !legacy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else {
-            return Result(migrated: false, keyAvailable: false)
-        }
-        let written = write(legacy, destinationService, destinationAccount)
-        return Result(migrated: written, keyAvailable: written)
-    }
 }
 
 /// The shared in-flight reads of one bundle store.

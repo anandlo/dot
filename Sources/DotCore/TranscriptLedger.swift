@@ -27,7 +27,6 @@ public struct TranscriptLedger: Equatable, Sendable {
         /// The text the provider returned.
         public let text: String
 
-        /// Creates a partial.
         public init(startSample: Int, endSample: Int, text: String) {
             self.startSample = startSample
             self.endSample = endSample

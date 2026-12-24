@@ -17,7 +17,6 @@ public struct AppleSpeechProvider: Provider {
     /// Where readiness reads the machine's state.
     private let readiness: AppleSpeechReadinessEnvironment
 
-    /// Creates the provider.
     public init(localeIdentifier: String = "en_US") {
         self.localeIdentifier = localeIdentifier
         self.readiness = .live

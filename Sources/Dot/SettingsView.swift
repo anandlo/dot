@@ -2434,10 +2434,8 @@ struct SettingsView: View {
     /// One key the Shortcuts page offers.
     ///
     /// The list is the page's whole content, so a row cannot appear on the page
-    /// without being here. The assistant's key is not one of them: nothing in
-    /// this product starts a spoken assistant. Its recorded shortcut stays in
-    /// the configuration and in the app's hotkey table, so the runtime can
-    /// decide what to do with it and nothing has to be re-recorded later.
+    /// without being here. There is no row for the assistant: nothing in this
+    /// product starts a spoken assistant.
     enum ShortcutRow: String, CaseIterable, Identifiable {
         case record = "Start and stop recording"
         case paste = "Paste last transcript"
@@ -2843,9 +2841,8 @@ struct SettingsView: View {
         case shortcuts = 2
         case appearance = 3
         case assistant = 5
-        // Retired from the sidebar. The cases and their tab numbers stay: the
-        // stored configuration of both pages is still in the file, and a caller
-        // that names tab 6 or 7 has to land somewhere that exists.
+        // Retired from the sidebar. The cases stay so that a caller naming
+        // tab 6 or 7 lands on a page that exists.
         case voices = 6
         case connectors = 7
         case about = 4
@@ -3263,13 +3260,9 @@ enum VisualizerTile {
         time == stillTime ? cachedStillHistory : DictationScript.history(endingAt: time)
     }
 
-    /// The five bands of the tile's synthetic voice at a moment.
-    ///
-    /// The script carries the bands of each syllable, so the tile draws the
-    /// spectrum a dictation of this sentence really has: the top row lifts on the
-    /// words with an `s` and the bottom row carries the vowels. It used to
-    /// rebuild a spectrum from the envelope alone, which made every moment the
-    /// same picture at a different height.
+    /// The five bands of the tile's synthetic voice at a moment. The script
+    /// carries the bands of each syllable, so the top row lifts on the words
+    /// with an `s` and the bottom row carries the vowels.
     ///
     /// - Parameter time: where in the demonstration, in seconds.
     /// - Returns: one frame per tick, oldest first, on the card's own window.

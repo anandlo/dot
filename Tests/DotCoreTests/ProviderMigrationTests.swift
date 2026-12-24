@@ -30,10 +30,6 @@ final class ProviderMigrationTests: XCTestCase {
     /// The probe of a Mac whose only key belongs to the hosted model.
     private var xiaomiKey: CredentialProbe { probe(keys: [ProviderIdentifier.xiaomi]) }
 
-    /// The probe of a Mac whose only key belongs to the OpenAI-compatible
-    /// provider.
-    private var openAIKey: CredentialProbe { probe(keys: [ProviderIdentifier.openAI]) }
-
     /// The exact shape a configuration that still selects the retired provider
     /// has on disk: the selection, and settings left behind for it.
     private static let tombstoneJSON = #"""
@@ -65,125 +61,6 @@ final class ProviderMigrationTests: XCTestCase {
     private func loadTombstone() throws -> DotConfig {
         DotConfig.load(from: try writeTombstone())
     }
-
-    // MARK: - The legacy key
-
-    func testTheLegacyKeyIsCopiedOnceIntoDotsItem() {
-        var writes: [(secret: String, service: String, account: String)] = []
-        var reads: [(service: String, account: String)] = []
-        let result = LegacyCredentialMigration.migrateXiaomiKeyIfNeeded(
-            legacyAccount: "anandlo-test",
-            hasSecret: { _, _ in false },
-            read: { service, account in
-                reads.append((service, account))
-                if service == LegacyCredentialMigration.xiaomiService { return "legacy-key" }
-                return nil
-            },
-            write: { secret, service, account in
-                writes.append((secret, service, account))
-                return true
-            }
-        )
-
-        XCTAssertEqual(result, .init(migrated: true, keyAvailable: true))
-        // Only the legacy item is read: the destination is answered by its
-        // attributes, so an existing key is never decrypted.
-        XCTAssertEqual(reads.map(\.service), [LegacyCredentialMigration.xiaomiService])
-        XCTAssertEqual(reads.map(\.account), ["anandlo-test"])
-        XCTAssertEqual(writes.count, 1)
-        XCTAssertEqual(writes[0].secret, "legacy-key")
-        XCTAssertEqual(writes[0].service, "DOT_API_KEY_XIAOMI")
-        XCTAssertEqual(writes[0].account, "xiaomi")
-    }
-
-    func testAnExistingDotKeyIsNeverOverwritten() {
-        var writes = 0
-        let result = LegacyCredentialMigration.migrateXiaomiKeyIfNeeded(
-            legacyAccount: "anandlo-test",
-            hasSecret: { service, _ in service == "DOT_API_KEY_XIAOMI" },
-            read: { _, _ in
-                XCTFail("an existing key must not be read")
-                return "legacy-key"
-            },
-            write: { _, _, _ in
-                writes += 1
-                return true
-            }
-        )
-
-        XCTAssertEqual(result, .init(migrated: false, keyAvailable: true))
-        XCTAssertEqual(writes, 0)
-    }
-
-    func testNoLegacyKeyMeansNothingToMigrate() {
-        var writes = 0
-        let result = LegacyCredentialMigration.migrateXiaomiKeyIfNeeded(
-            legacyAccount: "anandlo-test",
-            hasSecret: { _, _ in false },
-            read: { _, _ in nil },
-            write: { _, _, _ in
-                writes += 1
-                return true
-            }
-        )
-
-        XCTAssertEqual(result, .init(migrated: false, keyAvailable: false))
-        XCTAssertEqual(writes, 0)
-    }
-
-    func testAWhitespaceOnlyLegacyItemIsNotCopied() {
-        var writes = 0
-        let result = LegacyCredentialMigration.migrateXiaomiKeyIfNeeded(
-            legacyAccount: "anandlo-test",
-            hasSecret: { _, _ in false },
-            read: { service, _ in
-                service == LegacyCredentialMigration.xiaomiService ? "  \n " : nil
-            },
-            write: { _, _, _ in
-                writes += 1
-                return true
-            }
-        )
-
-        XCTAssertEqual(result, .init(migrated: false, keyAvailable: false))
-        XCTAssertEqual(writes, 0)
-    }
-
-    func testAFailedWriteKeepsTheLegacyItemAndReportsNoKey() {
-        let result = LegacyCredentialMigration.migrateXiaomiKeyIfNeeded(
-            legacyAccount: "anandlo-test",
-            hasSecret: { _, _ in false },
-            read: { service, _ in
-                service == LegacyCredentialMigration.xiaomiService ? "legacy-key" : nil
-            },
-            write: { _, _, _ in false }
-        )
-
-        XCTAssertEqual(result, .init(migrated: false, keyAvailable: false))
-    }
-
-    func testAnExistingKeyIsFoundWithoutReadingItsData() {
-        // "Does Dot already have a key?" is answered from the item's
-        // attributes. Reading the data would decrypt the item, and decrypting
-        // an item after a rebuild raises a system prompt that can hang a launch.
-        var reads = 0
-        let result = LegacyCredentialMigration.migrateXiaomiKeyIfNeeded(
-            legacyAccount: "anandlo-test",
-            hasSecret: { service, _ in service == "DOT_API_KEY_XIAOMI" },
-            read: { _, _ in
-                reads += 1
-                return "should-never-be-read"
-            },
-            write: { _, _, _ in
-                XCTFail("a key that already exists must not be written again")
-                return false
-            }
-        )
-
-        XCTAssertEqual(result, .init(migrated: false, keyAvailable: true))
-        XCTAssertEqual(reads, 0, "the data of an existing key must never be read")
-    }
-
 
     // MARK: - The launch retirement
 
@@ -223,31 +100,6 @@ final class ProviderMigrationTests: XCTestCase {
             XiaomiASRProvider.defaultModel
         )
         XCTAssertNotNil(try? ProviderRegistry.selectedProvider(config: config, credentials: .empty))
-    }
-
-    func testTheRetirementStillRunsWhenTheCredentialMigrationTimesOut() async throws {
-        var config = try loadTombstone()
-
-        // The Keychain does not answer in time: the copy is skipped entirely,
-        // exactly as on a rebuild whose signature changed.
-        let report = await DotMigration.migrateCredentialsAtLaunch(within: .milliseconds(30)) {
-            Thread.sleep(forTimeInterval: 1)
-            return DotMigration.CredentialReport(
-                copiedProviderIDs: [],
-                copiedFromLegacyTool: false,
-                xiaomiKeyAvailable: false
-            )
-        }
-        XCTAssertNil(report, "the launch gives up on the prompt instead of hanging")
-
-        // The retirement does not share that fate: it runs on its own, with no
-        // key material involved.
-        let correction = try XCTUnwrap(
-            ProviderMigration.retireDeadProviders(in: &config, probe: noKeys)
-        )
-        XCTAssertEqual(correction.selectedID, ProviderIdentifier.apple)
-        let provider = try ProviderRegistry.selectedProvider(config: config, credentials: .empty)
-        XCTAssertEqual(provider.id, ProviderIdentifier.apple, "the app is usable on the fallback")
     }
 
     func testTheRetirementNeverReadsKeyData() throws {
@@ -312,75 +164,6 @@ final class ProviderMigrationTests: XCTestCase {
 
         XCTAssertNil(ProviderMigration.retireDeadProviders(in: &config, probe: noKeys))
         XCTAssertEqual(config, after, "the second run has nothing left to do")
-    }
-
-    // MARK: - The late upgrade
-
-    func testTheFallbackBecomesTheServiceWhoseKeyArrivesLaterInTheLaunch() throws {
-        var config = try loadTombstone()
-        let correction = try XCTUnwrap(
-            ProviderMigration.retireDeadProviders(in: &config, probe: noKeys)
-        )
-        XCTAssertEqual(config.provider, ProviderIdentifier.apple)
-
-        // The background copy of an older build's key finishes after the
-        // retirement had to answer.
-        let upgraded = ProviderMigration.upgrade(&config, after: correction, probe: xiaomiKey)
-
-        XCTAssertTrue(upgraded)
-        XCTAssertEqual(config.provider, ProviderIdentifier.xiaomi)
-        XCTAssertEqual(
-            config.settings(for: ProviderIdentifier.xiaomi).baseURL,
-            XiaomiASRProvider.defaultBaseURL.absoluteString
-        )
-    }
-
-    func testAKeyThatNeverArrivesLeavesTheFallbackInPlace() throws {
-        var config = try loadTombstone()
-        let correction = try XCTUnwrap(
-            ProviderMigration.retireDeadProviders(in: &config, probe: noKeys)
-        )
-
-        XCTAssertFalse(ProviderMigration.upgrade(&config, after: correction, probe: noKeys))
-        XCTAssertEqual(config.provider, ProviderIdentifier.apple)
-    }
-
-    func testAProviderTheUserChoseIsNeverUpgraded() {
-        // No correction: the user picked the OpenAI-compatible provider and
-        // there is nothing to undo.
-        var config = DotConfig.default
-        config.provider = ProviderIdentifier.openAI
-        XCTAssertFalse(
-            ProviderMigration.upgrade(&config, after: nil, probe: probe(keys: [ProviderIdentifier.xiaomi]))
-        )
-        XCTAssertEqual(config.provider, ProviderIdentifier.openAI)
-
-        // A correction that already selected a service with a key has no
-        // upgrade left.
-        let settled = ProviderMigration.Correction(
-            retiredIDs: [ProviderIdentifier.bridge],
-            selectedID: ProviderIdentifier.xiaomi,
-            awaitingKey: false
-        )
-        XCTAssertFalse(
-            ProviderMigration.upgrade(&config, after: settled, probe: probe(keys: [ProviderIdentifier.xiaomi]))
-        )
-        XCTAssertEqual(config.provider, ProviderIdentifier.openAI)
-    }
-
-    func testAChoiceMadeAfterTheRetirementWins() throws {
-        var config = try loadTombstone()
-        let correction = try XCTUnwrap(
-            ProviderMigration.retireDeadProviders(in: &config, probe: noKeys)
-        )
-        XCTAssertEqual(config.provider, ProviderIdentifier.apple)
-        // The user picks another provider while the copy is still running.
-        config.provider = ProviderIdentifier.openAI
-
-        XCTAssertFalse(
-            ProviderMigration.upgrade(&config, after: correction, probe: xiaomiKey)
-        )
-        XCTAssertEqual(config.provider, ProviderIdentifier.openAI)
     }
 
     // MARK: - The invariant

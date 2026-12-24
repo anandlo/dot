@@ -52,7 +52,6 @@ public struct GroqProvider: Provider {
     public let verificationTimeout: TimeInterval
     private let session: URLSession
 
-    public var requiresCredential: Bool { true }
     public var maxSegmentSeconds: Int { 120 }
 
     public init(
@@ -220,14 +219,9 @@ public struct GroqProvider: Provider {
     }
 
     public static func errorMessage(in data: Data) -> String {
-        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            if let errorObj = json["error"] as? [String: Any],
-               let message = errorObj["message"] as? String, !message.isEmpty {
-                return ProviderErrorText.sanitized(message) ?? message
-            }
-            if let message = json["message"] as? String, !message.isEmpty {
-                return ProviderErrorText.sanitized(message) ?? message
-            }
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let message = ProviderErrorText.openAIMessage(in: json) {
+            return ProviderErrorText.sanitized(message) ?? message
         }
         return ProviderErrorText.sanitized(String(data: data, encoding: .utf8)) ?? "Unknown Groq error"
     }

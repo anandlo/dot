@@ -3,34 +3,19 @@ import Foundation
 
 /// A dictation, written the way a person says it.
 ///
-/// The visualiser previews used to draw nine syllables of 180 to 210
-/// milliseconds each, with 100 to 120 milliseconds between them and a band
-/// modulation of `voice * (0.45 + 0.55 * abs(sin(now * 9.3)))` on top. That is a
-/// metronome with a tremolo, and it is why the island's demonstration read as an
-/// animation rather than as a recording: nothing in it was slower than anything
-/// else, so the eye had no phrase to follow.
+/// A stressed syllable is two to three times the length of the function word
+/// beside it, loudness falls by about a fifth across a phrase, an unstressed
+/// syllable leans on the stressed one so the level never returns to nothing
+/// inside a word, and a breath after a clause or a sentence is several times
+/// the gap between two words. A metronome with a tremolo reads as an animation,
+/// not as a recording.
 ///
-/// Speech is not like that, in four ways this script is written from. A stressed
-/// syllable is two to three times the length of the function word beside it. The
-/// loudness falls from the first stressed syllable of a phrase to its last, by
-/// about a fifth. An unstressed syllable leans on the stressed one until the two
-/// are one sound, so the level never returns to nothing inside a word. And a
-/// breath after a clause is several times the breath between two words, and a
-/// sentence's is longer again, which is what gives a sentence its shape at a
-/// glance.
-///
-/// So this is a script rather than a tempo: thirty three syllables over twenty
-/// six words in five phrases, every length, gap, pause and peak drawn once from
-/// ``SpeechShape``'s field, which is a hash and not a generator with state. The
-/// same numbers come out on every run, on every machine, which is what lets the
-/// preview, the Settings tiles and the renders be one demonstration. It runs at
-/// a little under a hundred and forty words a minute over thirteen and a half
-/// seconds: a second of room, eleven seconds of speech and a second and a half of
-/// room after it.
-///
-/// Everything that shows a simulated voice draws it from here. The Welcome tour
-/// keeps its own schedule (``SpeechSchedule``), because it types its sentence a
-/// word at a time and reads the syllable list to do it.
+/// Thirty three syllables over twenty six words in five phrases run at a little
+/// under 140 words a minute over 13.5 seconds. Every length, gap, pause and
+/// peak is drawn from ``SpeechShape``'s field, a hash without state, so the
+/// preview, the Settings tiles and the renders show one demonstration on every
+/// run. The Welcome tour keeps its own schedule (``SpeechSchedule``), because
+/// it types its sentence a word at a time.
 enum DictationScript {
     // MARK: - The script
 

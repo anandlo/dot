@@ -60,10 +60,6 @@ final class VisualizerSwatchDriver: ObservableObject {
         renderLoop.activeClockCount
     }
 
-    var debugActiveBackend: HUDRenderLoop.Backend {
-        renderLoop.activeBackend
-    }
-
     var debugPresenter: VisualizerPresenter? { presenter }
     var debugThreadShows: Bool { threadShows }
 

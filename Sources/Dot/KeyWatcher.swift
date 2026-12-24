@@ -29,8 +29,6 @@ final class KeyWatcher {
     static let activePollInterval: TimeInterval = 1.0 / 60.0
     /// How often the keyboard state is checked while idle.
     static let idlePollInterval: TimeInterval = 0.10
-    /// Kept for callers expecting the active rate name.
-    static var pollInterval: TimeInterval { activePollInterval }
     /// How long the key has to be down before Dot gives up on the hot key.
     static let blockedAfter: TimeInterval = 0.45
 
@@ -102,11 +100,6 @@ final class KeyWatcher {
     /// A press that has ended is over, whether the keyboard state said so or
     /// the keyboard state could not be read at all.
     var isPressActive: Bool { pressStartedAt != nil }
-
-    /// Whether the key is physically down right now.
-    func isKeyDownNow() -> Bool {
-        Self.keyIsDown(keyCode)
-    }
 
     private var desiredPollInterval: TimeInterval {
         (isPressActive || wasDown || reportsUnannouncedPresses)

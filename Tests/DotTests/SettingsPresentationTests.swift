@@ -909,10 +909,6 @@ final class SettingsPresentationTests: XCTestCase {
             "Dot learns this microphone's background noise to set the level meter's floor and the threshold for trimming silence at the ends of a take. Reset clears what it learned; microphone gain is never changed."
         )
         XCTAssertEqual(
-            SettingsExplanation.dwellSubtitle,
-            "How long results stay on the island."
-        )
-        XCTAssertEqual(
             SettingsExplanation.dwellHelp,
             "Pasted results close after at most 3.5 seconds. Hovering, scrolling or editing the card pauses the countdown, and a rewrite card stays at least 60 seconds."
         )
@@ -931,10 +927,6 @@ final class SettingsPresentationTests: XCTestCase {
         XCTAssertEqual(
             SettingsExplanation.wordsHelp,
             "Separate the phrases Dot hears with commas. The corrected text is what Dot pastes, keeps in History and rewrites."
-        )
-        XCTAssertEqual(
-            SettingsExplanation.segmentSubtitle,
-            "Longer recordings are sent in parts of this length."
         )
         XCTAssertEqual(
             SettingsExplanation.segmentHelp,

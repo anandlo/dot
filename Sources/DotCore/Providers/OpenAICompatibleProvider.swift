@@ -36,9 +36,6 @@ public struct OpenAICompatibleProvider: Provider {
     /// How long the one request that proves the key may take.
     public let verificationTimeout: TimeInterval
 
-    /// The provider can use an API key.
-    public var requiresCredential: Bool { true }
-
     private let session: URLSession
     private let timeout: TimeInterval
 
@@ -226,15 +223,7 @@ public struct OpenAICompatibleProvider: Provider {
         guard let payload = try? JSONSerialization.jsonObject(with: data, options: []),
               let object = payload as? [String: Any]
         else { return nil }
-        if let error = object["error"] as? [String: Any],
-           let message = error["message"] as? String,
-           !message.isEmpty {
-            return ProviderErrorText.sanitized(message)
-        }
-        if let message = object["message"] as? String, !message.isEmpty {
-            return ProviderErrorText.sanitized(message)
-        }
-        return nil
+        return ProviderErrorText.sanitized(ProviderErrorText.openAIMessage(in: object))
     }
 }
 

@@ -2,20 +2,16 @@ import Foundation
 
 /// How long the transcript card stays on screen, and when its countdown stops.
 ///
-/// The card used to stay for four seconds after the transcript landed, which is
-/// shorter than it takes to read a transcript of a long recording. It stays for
-/// ten by default now, and the countdown stops while the pointer is over the
-/// card or the text is being scrolled: a card that can be read must not vanish
-/// in the middle of a sentence.
+/// It stays for ten seconds by default, long enough to read the transcript of a
+/// long recording, and the countdown stops while the pointer is over the card
+/// or the text is being scrolled.
 ///
 /// The numbers live here with the rest of the card's decisions, so the settings
 /// slider, the migration and the countdown cannot disagree about them.
 public enum HUDDwell {
-    /// The default the builds before this one wrote into every configuration.
-    ///
-    /// The slider used to write a value even when nobody moved it, so a stored
-    /// four seconds does not mean "the user chose four seconds": it is what an
-    /// untouched configuration holds.
+    /// The default of earlier builds, which wrote it into every configuration
+    /// whether or not the slider was moved. A stored four seconds therefore
+    /// does not mean the user chose it.
     public static let legacyDefaultSeconds: Double = 4
     /// How long the transcript card stays on screen, in seconds.
     public static let defaultSeconds: Double = 10

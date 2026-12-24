@@ -82,7 +82,7 @@ final class ProviderRegistryTests: XCTestCase {
 
     func testTheXiaomiProviderNeedsAKey() async {
         let provider: any Provider = XiaomiASRProvider()
-        XCTAssertTrue(provider.requiresCredential)
+        XCTAssertTrue(ProviderPreset.requiresKey(for: provider.id))
         // Sixty seconds, the length the MiMo model handles in one clip.
         XCTAssertEqual(provider.maxSegmentSeconds, 60)
     }
@@ -99,7 +99,7 @@ final class ProviderRegistryTests: XCTestCase {
             diarize: true,
             keyterms: "Dot, Deepgram"
         )
-        XCTAssertTrue(provider.requiresCredential)
+        XCTAssertTrue(ProviderPreset.requiresKey(for: provider.id))
         let url = provider.listenURL(model: "nova-3", language: "en_US")
         let urlString = url.absoluteString
         XCTAssertTrue(urlString.contains("/v1/listen?"))
@@ -149,7 +149,7 @@ final class ProviderRegistryTests: XCTestCase {
             keyterms: "Scribe, Dot",
             transcriptEdit: "Format dates in ISO 8601."
         )
-        XCTAssertTrue(provider.requiresCredential)
+        XCTAssertTrue(ProviderPreset.requiresKey(for: provider.id))
         let request = provider.buildTranscriptionRequest(
             apiKey: "el-secret-key",
             wav: Data([0x52, 0x49, 0x46, 0x46]),
@@ -194,12 +194,12 @@ final class ProviderRegistryTests: XCTestCase {
         let provider: any Provider = OpenAICompatibleProvider(
             baseURL: URL(string: "https://api.openai.com/v1")!
         )
-        XCTAssertTrue(provider.requiresCredential)
+        XCTAssertTrue(ProviderPreset.requiresKey(for: provider.id))
     }
 
     func testTheAppleProviderNeedsNoKey() {
         let provider: any Provider = AppleSpeechProvider()
-        XCTAssertFalse(provider.requiresCredential)
+        XCTAssertFalse(ProviderPreset.requiresKey(for: provider.id))
     }
 
     func testTheRegistryUsesTheAuthHeaderTheConfigurationNames() throws {
@@ -244,7 +244,6 @@ final class ProviderRegistryTests: XCTestCase {
 
     func testAProviderThatOverridesTheCapabilitiesKeepsThem() {
         let provider: any Provider = OverridingCapabilityProvider()
-        XCTAssertTrue(provider.requiresCredential)
         XCTAssertEqual(provider.maxSegmentSeconds, 12)
     }
 }
@@ -259,11 +258,10 @@ private struct DefaultCapabilityProvider: Provider {
     func transcribe(wav: Data, model: String?, language: String?) async throws -> String { "" }
 }
 
-/// A provider that overrides both capabilities.
+/// A provider that overrides the capability.
 private struct OverridingCapabilityProvider: Provider {
     let id = "override"
     let displayName = "Override"
-    let requiresCredential = true
     let maxSegmentSeconds = 12
 
     func isAvailable() async -> Bool { true }

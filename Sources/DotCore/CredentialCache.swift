@@ -116,11 +116,9 @@ public final class CredentialCache: @unchecked Sendable {
     /// decrypts the user's key. Every call makes its own empty cache, so one
     /// caller cannot leave state behind for another.
     ///
-    /// It is silent. It answers "missing" to every question, and a description
-    /// is built whenever the menu or the twenty-second probe is filled, so
-    /// logging its answers wrote `credential.read found:false` into the log
-    /// three times a minute. Those lines looked exactly like a real read and
-    /// said the opposite of the truth: the key was there the whole time.
+    /// It is silent. A description is built whenever the menu or the
+    /// twenty-second probe is filled, and a logged `credential.read
+    /// found:false` would look like a real read of a key that is there.
     public static var empty: CredentialCache {
         CredentialCache(reader: { _ in .missing }, logsReads: false)
     }
@@ -794,7 +792,6 @@ private final class FlightBook: @unchecked Sendable {
 public final class CredentialRebuildGate {
     private var handled: [String: UInt64] = [:]
 
-    /// Creates a gate.
     public init() {}
 
     /// Runs `rebuild` when this is the current, ready answer for this provider.

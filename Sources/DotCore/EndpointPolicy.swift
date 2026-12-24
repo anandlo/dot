@@ -120,13 +120,6 @@ public enum EndpointPolicy {
         }
     }
 
-    /// Whether an address is accepted.
-    ///
-    /// - Parameter url: the address to check.
-    public static func isAccepted(_ url: URL) -> Bool {
-        validate(url) == nil
-    }
-
     /// Whether a redirect may be followed.
     ///
     /// `URLSession` follows a 3xx to whatever address the answer names and

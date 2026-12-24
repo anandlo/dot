@@ -6,8 +6,8 @@ import XCTest
 @testable import Dot
 import DotCore
 
-/// Every General row, Reduce motion and the long-recordings row keep one
-/// complete line at the window's minimum width.
+/// Every subtitle of a General row and of Reduce motion keeps one complete
+/// line at the window's minimum width.
 ///
 /// The settings window is fixed at 820 points. Its 198 point sidebar and one
 /// point divider leave 621 points; the page takes 28 points on each side and
@@ -22,8 +22,6 @@ final class SettingsCopyFitTests: XCTestCase {
         /// A `DotSelect` showing its widest title, at the page's width (nil sizes to fit).
         case select(String, width: CGFloat?)
         case button(String)
-        /// A control drawn at a fixed width: the dwell slider and its readout.
-        case fixed(CGFloat)
     }
 
     private struct RowFixture {
@@ -56,8 +54,8 @@ final class SettingsCopyFitTests: XCTestCase {
         MouseTriggerButton.allCases.map(\.title).max { $0.count < $1.count } ?? ""
     }
 
-    /// Every General row, Reduce motion and the long-recordings row, with the
-    /// strings the pages draw and the widest value each control can show.
+    /// Every General row with a subtitle, and Reduce motion, with the strings
+    /// the pages draw and the widest value each control can show.
     private static var fixtures: [RowFixture] {
         [
             RowFixture(
@@ -94,19 +92,9 @@ final class SettingsCopyFitTests: XCTestCase {
             ),
             RowFixture(title: "Open at login", subtitle: SettingsExplanation.launchSubtitle, control: .toggle),
             RowFixture(
-                title: "Keep result on screen",
-                subtitle: SettingsExplanation.dwellSubtitle,
-                control: .fixed(155 + 12 + 44)
-            ),
-            RowFixture(
                 title: "Include transcripts in the log",
                 subtitle: SettingsExplanation.logTranscriptsSubtitle,
                 control: .toggle
-            ),
-            RowFixture(
-                title: "Transcripts to keep",
-                subtitle: SettingsExplanation.historySubtitle,
-                control: .select(String(SettingsView.historyLimitOptions.max() ?? 0), width: nil)
             ),
             RowFixture(
                 title: "Microphone",
@@ -123,11 +111,6 @@ final class SettingsCopyFitTests: XCTestCase {
                 title: "Fix words Dot mishears",
                 subtitle: SettingsExplanation.wordsSubtitle,
                 control: nil
-            ),
-            RowFixture(
-                title: "Send long recordings in parts of",
-                subtitle: SettingsExplanation.segmentSubtitle,
-                control: .select("Service default", width: 220)
             ),
         ]
     }
@@ -157,8 +140,6 @@ final class SettingsCopyFitTests: XCTestCase {
             )
         case let .button(label):
             AnyView(Button(label) {}.buttonStyle(DotSecondaryButtonStyle()))
-        case let .fixed(width):
-            AnyView(Color.clear.frame(width: width, height: 20))
         }
     }
 

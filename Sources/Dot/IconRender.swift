@@ -25,7 +25,7 @@ import UniformTypeIdentifiers
 /// - the site's marks, both masked and full bleed, since a favicon is drawn on
 ///   nothing and an iOS touch icon is masked by iOS.
 @MainActor
-enum IconRender {
+enum IconRender: DirectoryRender {
     /// The argument that renders the installable assets and exits.
     static let argument = "--render-icon"
     /// The environment variable that does the same, named without the product
@@ -90,20 +90,6 @@ enum IconRender {
         SiteAsset(name: "icon-512.png", pixels: 512, masked: true),
         SiteAsset(name: "icon-32.png", pixels: 32, masked: true),
     ]
-
-    /// The directory the render was asked for, if any.
-    static func requestedDirectory(
-        environment: [String: String] = ProcessInfo.processInfo.environment,
-        arguments: [String] = CommandLine.arguments
-    ) -> URL? {
-        if let index = arguments.firstIndex(of: argument), index + 1 < arguments.count {
-            return URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
-        }
-        if let value = DotMigration.environment(Self.environmentKey, in: environment) {
-            return URL(fileURLWithPath: value, isDirectory: true)
-        }
-        return nil
-    }
 
     /// The mark the command line asked for.
     ///

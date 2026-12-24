@@ -15,10 +15,6 @@ public protocol Provider: Sendable {
     /// A surface that has a configuration names the service from its row, which
     /// is the only thing that can say where the speech is actually going.
     var displayName: String { get }
-    /// Whether the provider can use an API key.
-    ///
-    /// The Settings menu offers to store one for the providers that can.
-    var requiresCredential: Bool { get }
     /// The longest recording the provider wants in one request, in seconds.
     ///
     /// This is a *capability* of the provider, not a limit Dot imposes: a
@@ -33,9 +29,6 @@ public protocol Provider: Sendable {
 }
 
 extension Provider {
-    /// A provider uses no API key unless it says otherwise.
-    public var requiresCredential: Bool { false }
-
     /// A provider takes thirty seconds of audio per request unless it says
     /// otherwise.
     public var maxSegmentSeconds: Int { 30 }

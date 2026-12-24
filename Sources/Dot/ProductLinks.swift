@@ -73,9 +73,4 @@ enum ProductLinks {
 
     /// The issue tracker, named as a place rather than as a form.
     static let displayIssues = "GitHub Issues"
-
-    /// The licence viewed in the repository.
-    static var displayLicence: String {
-        licence.absoluteString.replacingOccurrences(of: "https://", with: "")
-    }
 }

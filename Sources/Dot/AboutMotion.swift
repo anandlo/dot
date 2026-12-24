@@ -37,18 +37,6 @@ enum AboutUpdatePhase: Equatable, Sendable {
         }
     }
 
-    /// The checking elapsed at the moment the result arrived, if a check ran.
-    var frontsElapsed: Double? {
-        switch self {
-        case .upToDate(_, let fronts),
-             .available(_, let fronts),
-             .unreachable(_, let fronts):
-            fronts
-        case .idle, .checking:
-            nil
-        }
-    }
-
     /// Whether a request is in flight.
     var isChecking: Bool {
         if case .checking = self { return true }
@@ -1773,21 +1761,6 @@ enum AboutMotion {
         ) -> AboutMatrixDot? {
             let field = Field(input: input, plateSize: plateSize, frames: knockoutFrames, weights: nil)
             return field.sample(at: point, index: nil)
-        }
-
-        /// One ring's surface at a distance from its click and an age.
-        ///
-        /// `height` is the cosine wave that lifts and grows a dot, `shear` the
-        /// sine wave that carries it along the radius. Both share the leading
-        /// edge, the trailing swell, the strength over time and the thinning
-        /// of the ring as it spreads.
-        static func rippleWave(distance: Double, elapsed: Double) -> (height: Double, shear: Double) {
-            let xi = distance - rippleSpeed * elapsed
-            let amplitude = rippleEnvelope(xi)
-                * rippleStrength(elapsed: elapsed)
-                / (1 + distance / rippleSpread).squareRoot()
-            let phase = 2 * Double.pi * xi / rippleWavelength
-            return (amplitude * cos(phase), amplitude * sin(phase))
         }
 
         /// Beyond 2.6 widths ahead of the front the envelope is below 0.0012,

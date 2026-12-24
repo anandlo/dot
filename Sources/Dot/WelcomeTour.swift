@@ -201,10 +201,8 @@ private struct TourKeys: View {
                 TourKeycap(symbol: symbol, index: index, pressed: pressed)
             }
         }
-        // The three keys stand on the paper by themselves. They used to sit on
-        // a second card that carried its own border and shadow, so the scene
-        // drew a rounded box inside a rounded box and the keys stopped reading
-        // as keys.
+        // The three keys stand on the paper by themselves: a card around them
+        // draws a box inside a box and they stop reading as keys.
         .animation(.spring(response: 0.28, dampingFraction: 0.72), value: pressed)
     }
 
@@ -503,11 +501,7 @@ struct WelcomeTourPage: View {
 
             VStack(spacing: 8) {
                 Text(step.title(shortcut: shortcutLabel, mode: recordingMode))
-                    // The same face as every other title in the app. The tour
-                    // used to set its heading in plain SF while Settings and
-                    // About set theirs in the serif display face, so the first
-                    // thing a new person saw was the one screen that did not
-                    // look like the product.
+                    // The same face as every other title in the app.
                     .font(DotTheme.displayFont(25))
                     .tracking(-0.3)
                     .foregroundStyle(DotTheme.ink)

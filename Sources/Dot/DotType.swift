@@ -85,18 +85,16 @@ enum DotType {
     /// The family the face resolves to, which is what the fallback checks.
     static let familyName = "Satoshi Variable"
 
-    /// The factor every requested size is multiplied by before the face is made.
+    /// The factor every requested size is multiplied by before the face is
+    /// made.
     ///
     /// Satoshi stands 0.91 of Switzer's x-height at wght 400 and its average
-    /// lowercase advance is 0.955 of Switzer's, both read from the two files at
-    /// the same weight, while its word space is 1.385 times Switzer's, so a line
-    /// of real copy comes out wider than the letter-run ratio predicts. Measured
-    /// over the thirty longest fixed strings in the app, at the weight each site
-    /// draws it, 1.01 keeps every one of them inside -1.23 to +2.92 percent of
-    /// the width the interface was laid out at, and lifts the drawn x-height from 0.911 to 0.921 of the old one.
-    /// The system fallback is not scaled: it stands in for the face the layout
-    /// was measured against, so scaling it would move the one path the factor
-    /// does not need to touch.
+    /// lowercase advance is 0.955 of Switzer's, while its word space is 1.385
+    /// times Switzer's. Measured over the thirty longest fixed strings in the
+    /// app, at the weight each site draws it, 1.01 keeps every one inside -1.23
+    /// to +2.92 percent of the width the interface was laid out at with
+    /// Switzer, and lifts the drawn x-height from 0.911 to 0.921 of Switzer's.
+    /// The system fallback is not scaled: the layout was measured against it.
     static let opticalScale: CGFloat = 1.01
 
     /// The tabular digit advance the interface is drawn to, in em.

@@ -79,12 +79,9 @@ public enum LevelScale {
         return LevelWindow(bottomDBFS: bottom, topDBFS: ceilingDBFS)
     }
 
-    /// The window a device with no history is drawn on.
-    ///
-    /// It is the window the card shipped with before any calibration existed:
-    /// the shipped meter lifts the bottom to where the fixed floor's gate sits.
-    /// Keeping it here as a value is what lets a call site swap windows without
-    /// changing what a device Dot has never heard looks like.
+    /// The window a device with no calibration is drawn on. Keeping it as a
+    /// value lets a call site swap windows without changing how an unknown
+    /// device looks.
     public static var fixedWindow: LevelWindow {
         LevelWindow(bottomDBFS: gate(floor: floorDBFS), topDBFS: ceilingDBFS)
     }
@@ -196,7 +193,6 @@ public struct LevelWindow: Equatable, Sendable {
     /// The level that reads as one, in dBFS.
     public let topDBFS: Double
 
-    /// Creates a window.
     public init(bottomDBFS: Double, topDBFS: Double) {
         self.bottomDBFS = bottomDBFS
         self.topDBFS = topDBFS

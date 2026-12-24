@@ -28,9 +28,6 @@ enum DotMarkDial: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
-    /// The four candidates, in the order the sheet shows them.
-    static let studied: [DotMarkDial] = [.clipped, .offset, .eclipsed, .horizon]
-
     /// The name on the sheet.
     var name: String {
         switch self {
@@ -39,17 +36,6 @@ enum DotMarkDial: String, CaseIterable, Identifiable, Sendable {
         case .offset: "Offset"
         case .eclipsed: "Eclipsed"
         case .horizon: "Horizon"
-        }
-    }
-
-    /// The argument, in one sentence.
-    var headline: String {
-        switch self {
-        case .control: "The dot in the middle, which is the icon next door."
-        case .clipped: "The dot is bigger than the plate, and the frame cuts it."
-        case .offset: "A full stop at the end of a line you cannot see."
-        case .eclipsed: "A second disc takes a bite out of the first."
-        case .horizon: "The dot has an up: a terminator splits it into lit and shaded."
         }
     }
 
@@ -119,20 +105,10 @@ enum DotMarkDial: String, CaseIterable, Identifiable, Sendable {
 
 /// The dot's size and position for one plate size.
 ///
-/// Below 33 points the diameter and the centre snap to the pixel grid, exactly
-/// as ``DotGeometry`` does for the shipped directions: a 16 point tile that
-/// lands on fractional pixels is a grey smudge, and at that size the mark is
-/// only a dot against a plate.
-///
-/// The bleed is not pulled back at the small sizes. The in-context review said
-/// Clipped "passes 16 px but dominates the tile", so both were rendered and
-/// masked to the system corner: at 16 the plate still owns about seven tenths
-/// of the tile and reads as an L around a dot that leaves the frame, and the
-/// tile's white share lands between Notes and Finder. An inset of one pixel did
-/// restore plate on all four sides, and it also turned the 16 and 32 pixel
-/// slots into a plain dot in a box - the two sizes where the mark has the least
-/// to say, and precisely the sizes where it would stop agreeing with the 1024
-/// that was approved. The geometry is the same at every size.
+/// Below 33 points the diameter and the centre snap to the pixel grid, as
+/// ``DotGeometry`` does: a 16 point tile on fractional pixels is a grey smudge.
+/// The bleed is not pulled back at small sizes, because an inset turns the 16
+/// and 32 pixel slots into a plain dot in a box.
 struct DotMarkDialGeometry {
     let diameter: CGFloat
     /// The centre's offset from the plate's centre, in points.

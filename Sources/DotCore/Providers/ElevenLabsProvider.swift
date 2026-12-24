@@ -68,8 +68,6 @@ public struct ElevenLabsProvider: Provider {
     /// Whether Zero Data Retention (ZDR) is requested (`enable_logging: false`).
     public let zeroDataRetention: Bool
 
-    /// ElevenLabs requires an API key.
-    public var requiresCredential: Bool { true }
     /// One request carries at most thirty seconds of audio by default.
     public var maxSegmentSeconds: Int { 30 }
 
@@ -78,7 +76,6 @@ public struct ElevenLabsProvider: Provider {
     /// How long the one request that proves the key may take.
     private let verificationTimeout: TimeInterval
 
-    /// Creates an ElevenLabs provider.
     public init(
         baseURL: URL = ElevenLabsProvider.defaultBaseURL,
         apiKey: String? = nil,

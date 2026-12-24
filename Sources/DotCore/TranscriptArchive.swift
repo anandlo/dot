@@ -139,21 +139,6 @@ public enum TranscriptArchiveError: Error, Equatable, LocalizedError {
     }
 }
 
-/// What the last write to the archive did.
-///
-/// The Settings row reads it to say whether the folder is being written to. It
-/// is deliberately small: a date, or the reason the write failed, and never the
-/// words that were being written.
-public enum TranscriptArchiveStatus: Equatable, Sendable {
-    /// Nothing has been written since the app started.
-    case idle
-    /// The last write finished at the given moment.
-    case saved(Date)
-    /// The last write failed, with a description that names the fault and not
-    /// the transcript.
-    case failed(String)
-}
-
 /// One Markdown file per local day, holding every take delivered that day and
 /// the rewrites made from it.
 ///
