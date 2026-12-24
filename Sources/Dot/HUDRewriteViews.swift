@@ -783,6 +783,9 @@ struct RewriteChip: View {
     }
 
     var body: some View {
+#if DEBUG
+        let _ = FrameLeafProbe.recordRailBody()
+#endif
         Button(action: perform) {
             Text(title)
                 .font(DotType.font(HUDRewriteLayout.chipFontSize, .medium))
@@ -997,15 +1000,14 @@ struct RewriteChipReveal {
 /// navigation arrows, all in the 24 points the card budgets.
 ///
 /// Six built-in styles and the person's own can be wider than the card. The
-/// style chips keep the row's height and scroll sideways instead of clipping
-/// the last option, with the styles dissolving into the card over their last
-/// points and a mark in its own slot past the clip to say so. The mark is a
-/// sibling of the scroll view, not a layer over it: the styles end where its
-/// slot begins, so it can never be drawn on a label, and it is an arrow rather
-/// than the chevron of the next-version button, so the two never read as two of
-/// the same control. The arrows and the original stay outside the scroll, so
-/// the original is always one click away and the previous/next controls never
-/// scroll off.
+/// style chips keep the row's height and scroll sideways between the original
+/// and the next-version button. The rail reaches to the edges of both, and a
+/// chip that slides out of sight dissolves over its last points and recedes a
+/// little, so it reads as going behind the control that stays. The fade at each
+/// end grows with how much is hidden there: an end with nothing past it draws
+/// its chip whole.
+/// The arrows and the original stay outside the scroll, so the original is
+/// always one click away and the previous/next controls never scroll off.
 /// Every chip stays an accessible button; the row itself can take focus and
 /// scroll with the arrow keys, and VoiceOver gets the same two actions by name.
 /// Only keyboard navigation focuses the row. The island's panel becomes key
@@ -1039,16 +1041,14 @@ struct RewriteChipRow: View {
     /// its first write.
     let revealStarted: () -> Void
     let onRerun: (() -> Void)?
-    /// Whether the row dissolves its trailing edge when the styles outgrow it.
+    /// Whether the row dissolves the styles at its ends.
     ///
-    /// The fade is what keeps a cut label from ending on a hard edge. A test
-    /// that proves the faded strip really held ink draws the same row twice,
-    /// once with this off, so the control is the same chips at the same scroll
-    /// position rather than a second copy of the layout. Nothing in the app
-    /// turns it off.
-    var drawsOverflowFade = true
+    /// A test that proves a faded strip really held ink draws the same row
+    /// twice, once with this off, so the control is the same chips at the same
+    /// scroll position. Nothing in the app turns it off.
+    var drawsEdgeFades = true
 
-    @State private var viewportWidth: CGFloat = 0
+    @State private var edges = RewriteRailEdges()
     @State private var focus = RewriteChipFocus()
     @State private var reveal = RewriteChipReveal()
 
@@ -1062,7 +1062,7 @@ struct RewriteChipRow: View {
         endedAt: Double? = nil,
         versions: [RewriteVersion] = [],
         selectedVersionID: Int = 0,
-        drawsOverflowFade: Bool = true,
+        drawsEdgeFades: Bool = true,
         onOriginal: @escaping () -> Void = {},
         onSelect: @escaping (RewriteStyle) -> Void,
         onPrevious: @escaping () -> Void = {},
@@ -1079,7 +1079,7 @@ struct RewriteChipRow: View {
         self.endedAt = endedAt
         self.versions = versions
         self.selectedVersionID = selectedVersionID
-        self.drawsOverflowFade = drawsOverflowFade
+        self.drawsEdgeFades = drawsEdgeFades
         self.onOriginal = onOriginal
         self.onSelect = onSelect
         self.onPrevious = onPrevious
@@ -1088,78 +1088,12 @@ struct RewriteChipRow: View {
         self.onRerun = onRerun
     }
 
-    /// The width every style chip plus the trailing room needs, in points.
+    /// The width of the rail's content: every chip and one gap at each end.
+    ///
+    /// The rail goes by the laid-out document. This stands in for it until
+    /// AppKit has sized one, which it never does without a window.
     static func contentWidth(for choices: [RewriteStyle]) -> CGFloat {
-        RewriteChipMetrics.rowWidth(choices.map(\.title)) + HUDRewriteLayout.chipOverflowWidth
-    }
-
-    /// Whether the style chips have more than the card can show at once.
-    ///
-    /// - Parameters:
-    ///   - contentWidth: what ``contentWidth(for:)`` measured.
-    ///   - viewportWidth: the width the styles are clipped to. While the
-    ///     chevron's slot is drawn this is the narrower viewport, and the
-    ///     question only becomes more true of it, so the row cannot oscillate
-    ///     between showing the chevron and hiding it.
-    static func overflows(contentWidth: CGFloat, viewportWidth: CGFloat) -> Bool {
-        guard viewportWidth > 0 else { return false }
-        return contentWidth - HUDRewriteLayout.chipOverflowWidth > viewportWidth + 0.5
-    }
-
-    /// The width the pinned controls take from the row.
-    static func pinnedWidth(showsRerun: Bool) -> CGFloat {
-        let arrows = HUDRewriteLayout.versionArrowWidth * 2
-        let original = RewriteChipMetrics.chipWidth("Original")
-        let rerun = showsRerun ? HUDRewriteLayout.versionArrowWidth : 0
-        let gaps = HUDRewriteLayout.chipGap * CGFloat(3 + (showsRerun ? 1 : 0))
-        return arrows + original + rerun + gaps
-    }
-
-    /// Where the styles are clipped and where the overflow chevron is drawn.
-    ///
-    /// The row is an `HStack` of fixed parts and one flexible one, so these
-    /// numbers are arithmetic the view cannot report and a test can. The styles
-    /// are the only part that gives up width: the pinned controls keep theirs,
-    /// and the chevron's slot comes out of the styles.
-    ///
-    /// - Parameters:
-    ///   - rowWidth: the width the card gives the whole row.
-    ///   - showsRerun: whether the rerun button is in the row.
-    ///   - overflows: whether the styles have more than the row can show.
-    /// - Returns: the viewport the styles are clipped to and the slot the
-    ///   chevron is drawn in, the slot empty when every style fits.
-    static func slots(rowWidth: CGFloat, showsRerun: Bool, overflows: Bool) -> RewriteChipRowSlots {
-        let leading = HUDRewriteLayout.versionArrowWidth
-            + HUDRewriteLayout.chipGap * 2
-            + RewriteChipMetrics.chipWidth("Original")
-        let trailing = HUDRewriteLayout.chipGap
-            + HUDRewriteLayout.versionArrowWidth
-            + (showsRerun ? HUDRewriteLayout.chipGap + HUDRewriteLayout.versionArrowWidth : 0)
-        let slot = overflows
-            ? HUDRewriteLayout.chipGap + HUDRewriteLayout.chipOverflowSlotWidth
-            : 0
-        return RewriteChipRowSlots(
-            viewportOrigin: leading,
-            viewportWidth: max(0, rowWidth - leading - trailing - slot),
-            overflowWidth: overflows ? HUDRewriteLayout.chipOverflowSlotWidth : 0
-        )
-    }
-
-    /// The width of the mark in the overflow slot, in points.
-    ///
-    /// It is a frame, not the symbol's ink: the mark is centred in it, so the
-    /// clearance the row can promise is measured from this box.
-    static let overflowMarkWidth: CGFloat = 10
-    /// The least clearance the overflow mark keeps on each side, in points.
-    static let minimumOverflowClearance: CGFloat = 8
-    /// The space between the overflow mark and its neighbours, in points.
-    ///
-    /// The mark is centred in its slot, so the row's gap plus half of what the
-    /// slot leaves around the mark is what separates the mark's frame from the
-    /// clip before it and from the next-version button after it. The card asks
-    /// for at least ``minimumOverflowClearance`` on both sides.
-    static var overflowClearance: CGFloat {
-        HUDRewriteLayout.chipGap + (HUDRewriteLayout.chipOverflowSlotWidth - overflowMarkWidth) / 2
+        RewriteChipMetrics.rowWidth(choices.map(\.title)) + HUDRewriteLayout.chipGap * 2
     }
 
     private var selectedVersion: RewriteVersion? {
@@ -1207,14 +1141,11 @@ struct RewriteChipRow: View {
         onNext()
     }
 
-    private var overflows: Bool {
-        Self.overflows(
-            contentWidth: Self.contentWidth(for: choices),
-            viewportWidth: viewportWidth
-        )
-    }
-
     var body: some View {
+#if DEBUG
+        let _ = FrameLeafProbe.recordRailBody()
+#endif
+        let contentWidth = Self.contentWidth(for: choices)
         HStack(spacing: HUDRewriteLayout.chipGap) {
             RewriteArrowButton(
                 symbol: "chevron.left",
@@ -1253,28 +1184,23 @@ struct RewriteChipRow: View {
                                 reveal.clear()
                                 onSelect(style)
                             }
+                            .modifier(RewriteChipRecession(isOn: !reduceMotion))
                             .id(style.id)
                         }
                     }
-                    // Room for the last chip to scroll clear of the fade.
-                    .padding(.trailing, HUDRewriteLayout.chipOverflowWidth)
-                    .background(DotScrollViewConfigurator(surface: "hud"))
+                    .padding(.horizontal, HUDRewriteLayout.chipGap)
+                    .background(DotScrollViewConfigurator(surface: "hud") { [edges, contentWidth] scrollView in
+                        edges.read(scrollView, measuredWidth: contentWidth)
+                    })
                 }
                 .scrollIndicators(.never)
-                .background(
-                    GeometryReader { geometry in
-                        Color.clear.preference(
-                            key: ChipViewportWidthKey.self,
-                            value: geometry.size.width
-                        )
-                    }
-                )
-                .onPreferenceChange(ChipViewportWidthKey.self) { viewportWidth = $0 }
                 .mask {
-                    ChipViewportMask(fadesTrailingEdge: overflows && drawsOverflowFade)
+                    RewriteRailMask(edges: edges, isOn: drawsEdgeFades)
                 }
+                .overlay { RewriteRailEdgeGuards() }
                 .frame(height: HUDRewriteLayout.chipHeight)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, -HUDRewriteLayout.chipGap)
                 .focusable(interactions: .activate)
                 .onMoveCommand { direction in scroll(direction, proxy: proxy) }
                 .accessibilityElement(children: .contain)
@@ -1320,13 +1246,6 @@ struct RewriteChipRow: View {
                 }
             }
 
-            // The mark's own slot, after the clip. It is a sibling of the
-            // scrolling styles rather than a layer over them, so the last chip
-            // is cut at the clip and the mark is drawn on the card's surface.
-            if overflows {
-                ChipOverflowMark()
-            }
-
             RewriteArrowButton(
                 symbol: "chevron.right",
                 label: "Next version",
@@ -1358,29 +1277,156 @@ struct RewriteChipRow: View {
     }
 }
 
-/// The horizontal slots the style viewport and the overflow chevron take.
+/// How far each end of the rail has something hidden, for its mask alone.
 ///
-/// It is a value so the row's geometry can be checked without a display: the
-/// chips are clipped where ``viewportWidth`` ends, and the chevron is drawn
-/// from ``overflowOrigin``, after the row's gap. The two never overlap.
-struct RewriteChipRowSlots: Equatable {
-    /// The x the style viewport starts at, from the row's leading edge.
-    let viewportOrigin: CGFloat
-    /// The width the styles are clipped to.
-    let viewportWidth: CGFloat
-    /// The width of the chevron's slot, or zero when every style fits.
-    let overflowWidth: CGFloat
+/// It is an object the row holds and only ``RewriteRailMask`` reads, so a
+/// scroll redraws the mask and leaves the chips' bodies alone. The amounts stop
+/// at the fade's width, so in the middle of a long row a scroll writes nothing.
+@MainActor
+@Observable
+final class RewriteRailEdges {
+    private(set) var leading: CGFloat = 0
+    private(set) var trailing: CGFloat = 0
+    /// What was written last. The geometry arrives inside a view update, where
+    /// reading the observed amounts would make that view follow the scroll too.
+    @ObservationIgnored private var written = (leading: CGFloat(0), trailing: CGFloat(0))
 
-    /// The x the style viewport ends at, from the row's leading edge.
-    var viewportMaxX: CGFloat { viewportOrigin + viewportWidth }
-
-    /// The x the chevron's slot starts at, from the row's leading edge.
-    var overflowOrigin: CGFloat {
-        viewportMaxX + (overflowWidth > 0 ? HUDRewriteLayout.chipGap : 0)
+    func read(_ scrollView: NSScrollView, measuredWidth: CGFloat) {
+        let visible = scrollView.contentView.bounds
+        let laidOut = scrollView.documentView?.frame.width ?? 0
+        let content = laidOut > 0 ? laidOut : measuredWidth
+        update(hiddenLeading: visible.minX, hiddenTrailing: content - visible.maxX)
     }
 
-    /// The x the chevron's slot ends at, from the row's leading edge.
-    var overflowMaxX: CGFloat { overflowOrigin + overflowWidth }
+    func update(hiddenLeading: CGFloat, hiddenTrailing: CGFloat) {
+        let limit = HUDRewriteLayout.chipEdgeFadeWidth
+        let first = min(max(hiddenLeading, 0), limit)
+        let last = min(max(hiddenTrailing, 0), limit)
+        if first != written.leading {
+            written.leading = first
+            leading = first
+        }
+        if last != written.trailing {
+            written.trailing = last
+            trailing = last
+        }
+    }
+}
+
+/// Keeps the outermost points of the rail from taking a click.
+///
+/// A mask hides a chip and leaves it clickable, so a click that just misses the
+/// original or the next-version button would start a style nobody can see. The
+/// strips are as wide as the gap a chip at rest keeps, so no chip at rest loses
+/// a point of its target.
+private struct RewriteRailEdgeGuards: View {
+    var body: some View {
+        HStack(spacing: 0) {
+            strip
+            Spacer(minLength: 0)
+            strip
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var strip: some View {
+        Color.clear
+            .frame(width: HUDRewriteLayout.chipGap)
+            .contentShape(Rectangle())
+    }
+}
+
+/// The dissolve at both ends of the rail.
+///
+/// It is a mask rather than a gradient painted over the chips: the content
+/// goes and the surface the row really sits on stays, on Black and on Glass.
+struct RewriteRailMask: View {
+    let edges: RewriteRailEdges
+    var isOn = true
+
+    var body: some View {
+        HStack(spacing: 0) {
+            fade(hidden: edges.leading, from: .leading, to: .trailing)
+            Rectangle().fill(.black)
+            fade(hidden: edges.trailing, from: .trailing, to: .leading)
+        }
+    }
+
+    private func fade(hidden: CGFloat, from edge: UnitPoint, to inner: UnitPoint) -> some View {
+        LinearGradient(
+            stops: Self.stops(hidden: isOn ? hidden : 0),
+            startPoint: edge,
+            endPoint: inner
+        )
+        .frame(width: HUDRewriteLayout.chipEdgeFadeWidth)
+    }
+
+    /// The opacity of a point of the rail.
+    ///
+    /// The clip is fully clear once the hidden amount has used up the gap a
+    /// chip at rest keeps, which is when the first chip reaches it, so no chip
+    /// is ever cut by a line. From there the fade only widens. Both ramps ease,
+    /// so its inner end does not show either.
+    ///
+    /// - Parameters:
+    ///   - distance: how far the point is from the clip.
+    ///   - hidden: how much of the content lies past the clip.
+    static func opacity(distance: CGFloat, hidden: CGFloat) -> Double {
+        let narrow = HUDRewriteLayout.chipGap * 2
+        let wide = HUDRewriteLayout.chipEdgeFadeWidth
+        let strength = eased(hidden / HUDRewriteLayout.chipGap)
+        let width = narrow + (wide - narrow) * eased(hidden / wide)
+        return 1 - strength * (1 - eased(distance / width))
+    }
+
+    static func stops(hidden: CGFloat) -> [Gradient.Stop] {
+        (0 ... 12).map { step in
+            let place = CGFloat(step) / 12
+            let distance = place * HUDRewriteLayout.chipEdgeFadeWidth
+            return Gradient.Stop(
+                color: .black.opacity(opacity(distance: distance, hidden: hidden)),
+                location: place
+            )
+        }
+    }
+
+    private static func eased(_ value: CGFloat) -> Double {
+        let clamped = Double(min(max(value, 0), 1))
+        return clamped * clamped * (3 - 2 * clamped)
+    }
+}
+
+/// A chip that recedes as it slides out of the rail.
+///
+/// The effect is applied when the chip is drawn, from where it stands in the
+/// scroll view, so a scroll evaluates no view body for it.
+struct RewriteChipRecession: ViewModifier {
+    let isOn: Bool
+
+    func body(content: Content) -> some View {
+        content.visualEffect { [isOn] effect, proxy in
+            let place = Self.place(
+                width: proxy.size.width,
+                viewport: isOn ? proxy.bounds(of: .scrollView(axis: .horizontal)) : nil
+            )
+            return effect.scaleEffect(place.scale, anchor: place.anchor)
+        }
+    }
+
+    /// The size a chip is drawn at when its last points are out of sight.
+    nonisolated static let smallestScale: CGFloat = 0.9
+
+    /// - Parameters:
+    ///   - width: the chip's width.
+    ///   - viewport: the scroll view's visible bounds in the chip's own space.
+    /// - Returns: the chip's scale, and its still visible side as the anchor.
+    nonisolated static func place(width: CGFloat, viewport: CGRect?) -> (scale: CGFloat, anchor: UnitPoint) {
+        guard let viewport, width > 0 else { return (1, .center) }
+        let before = max(0, viewport.minX), after = max(0, width - viewport.maxX)
+        guard before > 0 || after > 0 else { return (1, .center) }
+        let hidden = min(1, max(before, after) / width)
+        return (1 - (1 - smallestScale) * hidden, before >= after ? .trailing : .leading)
+    }
 }
 
 /// A small chevron that moves through the versions, disabled at the ends.
@@ -1492,9 +1538,8 @@ struct RewriteChipFocus: Equatable {
 
 /// The width of a chip's label, measured with the font it is drawn in.
 ///
-/// The row's overflow decision is made from the same measurement the layout
-/// test uses, so "is there more than fits" is a number rather than a guess at
-/// what SwiftUI did inside a scroll view.
+/// The rail falls back on it until AppKit has laid its content out, and the
+/// layout tests place the chips with it.
 ///
 /// The row asks for its widths on every body evaluation, so each title is
 /// measured once and remembered. The memory is keyed by title and belongs to
@@ -1548,85 +1593,5 @@ enum RewriteChipMetrics {
         let widths = titles.map(chipWidth)
         return widths.reduce(0, +)
             + CGFloat(max(0, widths.count - 1)) * HUDRewriteLayout.chipGap
-    }
-}
-
-/// The mask that dissolves the styles into the card before the clip.
-///
-/// It is opaque for the whole viewport and falls to clear over the last
-/// ``HUDRewriteLayout/chipOverflowWidth`` points. A label or a capsule the clip
-/// cuts has already faded out by then, so the row ends on the card's surface
-/// rather than on the hard edge of a half-drawn glyph. A fade painted *over*
-/// the chips could only lay the card's colour on top of them; a mask takes the
-/// content away and leaves the surface the row really sits on.
-///
-/// The mask only fades while the styles have more than the row can show. A row
-/// that fits is drawn exactly as it was.
-private struct ChipViewportMask: View {
-    let fadesTrailingEdge: Bool
-
-    /// The opacity ramp, as fractions of the fade's width.
-    ///
-    /// A straight line leaves a quarter of the ink on the last few points,
-    /// which reads as a broken glyph rather than as a row that continues. This
-    /// ramp is gone by the halfway point: at 26 points wide, the last 13 points
-    /// of the viewport are fully clear, so a label the clip cuts leaves nothing
-    /// beside the overflow mark, no fragment of a letter and no cut edge of a
-    /// capsule. The first quarter still carries a soft edge, so no seam shows
-    /// inside the chips that are whole.
-    static let fadeStops: [Gradient.Stop] = [
-        .init(color: .black, location: 0),
-        .init(color: .black.opacity(0.25), location: 0.25),
-        .init(color: .clear, location: 0.5),
-        .init(color: .clear, location: 1),
-    ]
-
-    var body: some View {
-        HStack(spacing: 0) {
-            Rectangle().fill(.black)
-            if fadesTrailingEdge {
-                LinearGradient(
-                    stops: Self.fadeStops,
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-                .frame(width: HUDRewriteLayout.chipOverflowWidth)
-            }
-        }
-    }
-}
-
-/// The mark that says the chip row continues, in its own slot.
-///
-/// The slot is a sibling of the scrolling styles, past the clip, so the mark is
-/// drawn on the card's surface. It is an arrow, not the chevron of the
-/// next-version button beside it: the row's other rightward mark is a control
-/// with a capsule, and two chevrons a few points apart read as two of the same
-/// thing. Its frame is the width ``RewriteChipRow/overflowMarkWidth`` promises,
-/// centred in the slot, so it keeps ``RewriteChipRow/overflowClearance`` points
-/// from the clip and from the button.
-private struct ChipOverflowMark: View {
-    var body: some View {
-        Image(systemName: "arrow.right")
-            .font(DotType.font(8.5, .semibold))
-            .hudInk(.tertiary)
-            .frame(
-                width: RewriteChipRow.overflowMarkWidth,
-                height: RewriteChipRow.overflowMarkWidth
-            )
-            .frame(
-                width: HUDRewriteLayout.chipOverflowSlotWidth,
-                height: HUDRewriteLayout.chipHeight
-            )
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-}
-
-private struct ChipViewportWidthKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
     }
 }

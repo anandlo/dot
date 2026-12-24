@@ -92,6 +92,8 @@ enum FrameLeafProbe {
     static var liveDotBodies = 0
     static var spinnerBodies = 0
     static var rewriteBodies = 0
+    /// The rewrite card's version row and each of its chips.
+    static var railBodies = 0
 
     static func reset() {
         captures = false
@@ -99,6 +101,12 @@ enum FrameLeafProbe {
         liveDotBodies = 0
         spinnerBodies = 0
         rewriteBodies = 0
+        railBodies = 0
+    }
+
+    static func recordRailBody() {
+        guard captures else { return }
+        railBodies += 1
     }
 }
 
