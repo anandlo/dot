@@ -197,7 +197,6 @@ public struct ProviderConfig: Codable, Sendable, Equatable {
     /// Optional response format, e.g. "json", "verbose_json", "text".
     public var responseFormat: String?
 
-    /// Creates the settings of one provider.
     public init(
         model: String? = nil,
         baseURL: String? = nil,
@@ -394,7 +393,6 @@ public struct TranscriptArchiveSettings: Codable, Equatable, Sendable {
         folderBookmark: nil
     )
 
-    /// Creates the archive settings.
     public init(enabled: Bool = false, folderPath: String? = nil, folderBookmark: Data? = nil) {
         self.enabled = enabled
         self.folderPath = folderPath
@@ -585,7 +583,6 @@ public struct DotConfig: Codable, Sendable, Equatable {
         ProviderIdentifier.apple: ProviderConfig(),
     ]
 
-    /// Creates a configuration.
     public init(
         provider: String = ProviderIdentifier.openAI,
         providers: [String: ProviderConfig] = DotConfig.defaultProviders,

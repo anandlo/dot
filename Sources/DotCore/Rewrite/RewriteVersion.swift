@@ -30,7 +30,6 @@ public struct RewriteVersion: Identifiable, Equatable, Sendable {
     /// Which request of this style this is, starting at 1. The original is 0.
     public let ordinal: Int
 
-    /// Creates a version.
     public init(
         id: Int,
         origin: Origin,

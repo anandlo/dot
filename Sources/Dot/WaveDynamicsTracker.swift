@@ -399,11 +399,6 @@ struct WaveDynamicsTracker: Sendable {
         copyOrdered(shareRing, into: &buffer)
     }
 
-    /// Copies the moments the marks became final, oldest first.
-    func copyOrderedReady(into buffer: inout [Double]) {
-        copyOrdered(readyRing, into: &buffer)
-    }
-
     private func copyOrdered(_ ring: [Double], into buffer: inout [Double]) {
         if buffer.count != Self.historyLength {
             buffer = [Double](repeating: .nan, count: Self.historyLength)

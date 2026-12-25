@@ -23,7 +23,6 @@ public enum TranscriptSearch {
         /// against another score from the same query.
         public let score: Int
 
-        /// Creates a match.
         public init(index: Int, text: String, score: Int) {
             self.index = index
             self.text = text

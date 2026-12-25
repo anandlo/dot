@@ -60,7 +60,6 @@ public struct ProviderPreset: Identifiable, Equatable, Sendable {
     /// ``ProviderPreset/declared`` still carries it.
     public let isOffered: Bool
 
-    /// Creates a preset.
     public init(
         id: String,
         name: String,

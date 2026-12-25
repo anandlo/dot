@@ -39,7 +39,6 @@ public enum HistoryStore {
         /// requested rewrite.
         public var rewrite: RewriteSnapshot?
 
-        /// Creates an entry.
         public init(text: String, addedAt: Date? = nil, rewrite: RewriteSnapshot? = nil) {
             self.text = text
             self.addedAt = addedAt

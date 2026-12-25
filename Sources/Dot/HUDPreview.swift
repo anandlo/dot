@@ -8,7 +8,7 @@ import SwiftUI
 /// draws the very same `HUDView` into a bitmap with `ImageRenderer`, so no
 /// window is ever created and nothing appears on the user's screen.
 @MainActor
-enum HUDPreview {
+enum HUDPreview: DirectoryRender {
     /// The states that can be rendered.
     enum State: String, CaseIterable {
         case recording
@@ -71,10 +71,8 @@ enum HUDPreview {
     /// rewrite that would really have been applied.
     static let rewrite = "Dot records the microphone, transcribes the words and pastes them back where you were."
 
-    /// What OpenCode Go answers when the weekly allowance is spent.
-    ///
-    /// It is the message whose first sentence the refusal strip shows, and the
-    /// one the owner reported in the 429.
+    /// What OpenCode Go answers when the weekly allowance is spent, sent as a
+    /// 429. The refusal strip shows its first sentence.
     static let openCodeRefusal = "OpenCode Go usage limit reached (weekly, resets in 3d 13h). To keep going now, an owner or admin can turn on Use balance at https://opencode.ai/console/org_X/go (it switches back to your Go allowance when the limit resets)."
 
     /// A refusal whose sentence fills the card's bound.
@@ -136,20 +134,6 @@ enum HUDPreview {
         actions.cancelRewrite = {}
         actions.undoRewrite = {}
         return actions
-    }
-
-    /// The directory the render was asked for, if any.
-    static func requestedDirectory(
-        environment: [String: String] = ProcessInfo.processInfo.environment,
-        arguments: [String] = CommandLine.arguments
-    ) -> URL? {
-        if let index = arguments.firstIndex(of: argument), index + 1 < arguments.count {
-            return URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
-        }
-        if let value = DotMigration.environment(Self.environmentKey, in: environment) {
-            return URL(fileURLWithPath: value, isDirectory: true)
-        }
-        return nil
     }
 
     /// Renders every state into `directory`.
@@ -405,7 +389,7 @@ enum HUDPreview {
         case .rewriteFailure:
             card.note = RewriteCard.failureNote
         case .rewriteRefused:
-            // The refusal the owner saw, with the sentence OpenCode Go answered.
+            // A refusal, with the sentence OpenCode Go answers.
             card.showNote(
                 RewriteCard.refusalNote(
                     for: ProviderError.rejected(status: 429, message: Self.openCodeRefusal)

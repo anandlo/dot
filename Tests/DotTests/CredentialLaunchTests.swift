@@ -169,7 +169,7 @@ final class CredentialLaunchTests: XCTestCase {
     func testTranscribeChecksCancellationAfterTheFirstUseResolve() throws {
         let source = try appDelegateSource()
         let start = try XCTUnwrap(source.range(of: "private func transcribe(samples:"))
-        let end = try XCTUnwrap(source.range(of: "private func uploadWAV", range: start.lowerBound..<source.endIndex))
+        let end = try XCTUnwrap(source.range(of: "private func maxSegmentSeconds", range: start.lowerBound..<source.endIndex))
         let body = String(source[start.lowerBound..<end.lowerBound])
         let resolve = try XCTUnwrap(body.range(of: "await CredentialFirstUse.resolve("))
         let apply = try XCTUnwrap(body.range(of: "applyFirstUseRebuild(", range: resolve.upperBound..<body.endIndex))

@@ -102,19 +102,17 @@ public final class Resampler: @unchecked Sendable {
         return try run()
     }
 
-    /// Converts one buffer that is already down-mixed.
-    ///
-    /// The audio tap mixes a buffer to mono to measure it. Handing those
-    /// samples straight here saves the second down-mix the callback used to
-    /// pay for on every buffer, and the allocation that came with it.
+    /// Converts one buffer that is already down-mixed. The audio tap mixes a
+    /// buffer to mono to measure it, and passing those samples here saves a
+    /// second down-mix and its allocation on every buffer.
     ///
     /// - Parameters:
     ///   - monoSamples: the mono mix of one buffer.
     ///   - sampleRate: the rate the buffer was recorded at; it has to be the
     ///     rate this converter was built for.
     /// - Returns: the samples produced so far.
-    /// - Throws: ``ResamplerError/formatMismatch`` when the rate is not the
-    ///   one the converter expects.
+    /// - Throws: ``ResamplerError/formatMismatch`` when the rate is not the one
+    ///   the converter expects.
     public func convert(monoSamples: [Float], sampleRate: Double) throws -> [Int16] {
         guard sampleRate == inputFormat.sampleRate else {
             throw ResamplerError.formatMismatch

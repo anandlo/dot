@@ -37,7 +37,6 @@ public struct AssistantConfiguration: Codable, Sendable, Equatable {
     /// The configuration a fresh install starts with.
     public static let `default` = AssistantConfiguration()
 
-    /// Creates a configuration.
     public init(
         chat: AssistantSettings = .default,
         rewrite: RewriteConfiguration = .default,

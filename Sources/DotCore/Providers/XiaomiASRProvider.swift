@@ -25,8 +25,6 @@ public struct XiaomiASRProvider: Provider {
     /// The API key, when the Keychain has one.
     public let apiKey: String?
 
-    /// The provider needs a key to be used.
-    public var requiresCredential: Bool { true }
     /// One request carries at most sixty seconds of audio.
     ///
     /// The MiMo model handles a 60-second continuous clip natively, so a long
@@ -381,12 +379,7 @@ public struct XiaomiASRProvider: Provider {
         guard let payload = try? JSONSerialization.jsonObject(with: data, options: []),
               let object = payload as? [String: Any]
         else { return nil }
-        if let error = object["error"] as? [String: Any],
-           let message = error["message"] as? String,
-           !message.isEmpty {
-            return ProviderErrorText.sanitized(message)
-        }
-        if let message = object["message"] as? String, !message.isEmpty {
+        if let message = ProviderErrorText.openAIMessage(in: object) {
             return ProviderErrorText.sanitized(message)
         }
         return ProviderErrorText.sanitized(String(data: data, encoding: .utf8))

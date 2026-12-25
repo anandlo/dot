@@ -15,9 +15,6 @@ public struct MeterTint: Equatable, Sendable {
     /// How opaque the tint is, from `0` to `1`.
     public let opacity: Double
 
-    /// The brightest component of the tint: red, because the meter is warm.
-    public var isWarm: Bool { red >= green && green >= blue }
-
     public init(red: Double, green: Double, blue: Double, opacity: Double) {
         self.red = red
         self.green = green
@@ -42,11 +39,10 @@ public struct MeterStops: Equatable, Sendable {
 
 /// The one gold ramp the four visualizers share, tuned per material.
 ///
-/// The stops are the owner's exact hex. The body holds an OKLCH chroma of at
-/// least `0.14` all the way to the peak and a hue between 74 and 98 degrees, so
-/// neither the pale `#FFDA8B` nor the lemon `#FFF23D` can return. Interpolation
-/// is in OKLab: an sRGB mix between these stops drags the midpoint off the
-/// saturated gold ridge and makes a loud bar look like paint.
+/// The body holds an OKLCH chroma of at least `0.14` all the way to the peak
+/// and a hue between 74 and 98 degrees, so it never turns pale or lemon.
+/// Interpolation is in OKLab: an sRGB mix between these stops drags the
+/// midpoint off the saturated gold ridge and makes a loud bar look like paint.
 public enum MeterRamp {
     /// The level at which a bar is drawn at the body stop.
     public static let bodyPosition: Double = 0.52

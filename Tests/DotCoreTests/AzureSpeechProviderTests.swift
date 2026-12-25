@@ -7,7 +7,7 @@ final class AzureSpeechProviderTests: XCTestCase {
         let provider = AzureSpeechProvider()
         XCTAssertEqual(provider.id, "azure")
         XCTAssertEqual(provider.displayName, "Azure Speech")
-        XCTAssertTrue(provider.requiresCredential)
+        XCTAssertTrue(ProviderPreset.requiresKey(for: provider.id))
         XCTAssertEqual(provider.maxSegmentSeconds, 60)
         XCTAssertEqual(provider.region, "eastus")
         XCTAssertEqual(provider.recognitionMode, "conversation")

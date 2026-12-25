@@ -138,17 +138,11 @@ final class RewriteRunner {
     /// Counts requests inside a take, so a late event from a cancelled one is
     /// ignored even when the take is still on screen.
     private var generation = 0
-    /// Whether an answer token has arrived in the current request.
-    ///
-    /// It is kept apart from ``sawActivity`` because the two say different
-    /// things: a service that reasons sends events before its first word, and
-    /// only an answer token says the words the card draws have started.
-    private var sawFirstToken = false
     /// Whether the service has shown any sign of work in the current request.
     ///
     /// An answer token and the reasoning that can precede it are both work. The
-    /// first-token deadline reads this rather than ``sawFirstToken``, because a
-    /// service that is thinking is alive even when it has not written a word.
+    /// first-token deadline reads this, because a service that is thinking is
+    /// alive even when it has not written a word.
     private var sawActivity = false
     /// How many characters of the answer the current request holds.
     ///
@@ -972,7 +966,6 @@ final class RewriteRunner {
         let token = generation
         let takeToken = take
         phaseBeforeAttempt = current.phase
-        sawFirstToken = false
         sawActivity = false
         streamedCharacters = 0
         // One assignment, one change: the card goes from idle to running in a
@@ -1377,7 +1370,6 @@ final class RewriteRunner {
                 // reading changes.
                 sawActivity = true
             case .textDelta(let delta):
-                sawFirstToken = true
                 sawActivity = true
                 // An answer that ends exactly at the cap is a whole answer,
                 // so only a delta that would pass it is a cut. A service
@@ -1604,12 +1596,9 @@ final class RewriteRunner {
         clearNote()
     }
 
-    /// Stops the attempt that is running and invalidates its events.
-    ///
-    /// It stops the request and nothing else: the note under the body has its
-    /// own countdown, and a selection or a new request that stopped the attempt
-    /// used to take the countdown with it and leave the note on the card for
-    /// good. The paths that clear or replace the note cancel its countdown
+    /// Stops the attempt that is running and invalidates its events. The note
+    /// under the body has its own countdown, so stopping a request must not
+    /// cancel it; the paths that clear or replace the note cancel the countdown
     /// themselves.
     private func cancelWork() {
         generation += 1
@@ -1617,7 +1606,6 @@ final class RewriteRunner {
         watchdog?.cancel()
         attempt = nil
         watchdog = nil
-        sawFirstToken = false
         sawActivity = false
         streamedCharacters = 0
     }
@@ -1661,13 +1649,6 @@ final class RewriteRunner {
         ]
         if cardChanged { fields["card_changed"] = .bool(true) }
         Log.shared.info("rewrite.paste.fallback", fields)
-    }
-
-    private func cancelAttemptTasks() {
-        attempt?.cancel()
-        watchdog?.cancel()
-        attempt = nil
-        watchdog = nil
     }
 
     /// Replaces the anchored range, following the decision table.

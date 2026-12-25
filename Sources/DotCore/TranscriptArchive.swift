@@ -26,8 +26,8 @@ public enum TranscriptArchiveFolder {
     /// `withoutMounting` so a volume that is not mounted reports itself
     /// unreachable instead of pulling a server connection up in the middle of a
     /// dictation. An unreachable folder then takes the same missing-folder path
-    /// as one the person deleted: the write fails, the history is already
-    /// written, and the Settings row says why.
+    /// as one the person deleted: the write fails and is logged, and the history
+    /// is already written.
     public static let resolutionOptions: URL.BookmarkResolutionOptions = [
         .withoutUI,
         .withoutMounting,
@@ -137,21 +137,6 @@ public enum TranscriptArchiveError: Error, Equatable, LocalizedError {
         case .ambiguous: "ambiguous"
         }
     }
-}
-
-/// What the last write to the archive did.
-///
-/// The Settings row reads it to say whether the folder is being written to. It
-/// is deliberately small: a date, or the reason the write failed, and never the
-/// words that were being written.
-public enum TranscriptArchiveStatus: Equatable, Sendable {
-    /// Nothing has been written since the app started.
-    case idle
-    /// The last write finished at the given moment.
-    case saved(Date)
-    /// The last write failed, with a description that names the fault and not
-    /// the transcript.
-    case failed(String)
 }
 
 /// One Markdown file per local day, holding every take delivered that day and
@@ -442,8 +427,8 @@ extension TranscriptArchive {
     /// The file one delivery belongs in, with its folder prepared.
     ///
     /// The default folder is Dot's own, so Dot may create it. A folder the
-    /// person chose is theirs: a missing one is an error the Settings row can
-    /// report, never a directory invented on their behalf.
+    /// person chose is theirs: a missing one is an error in the log, never a
+    /// directory invented on their behalf.
     private func dayFile(for date: Date, in folder: URL, calendar: Calendar) throws -> URL {
         if Self.isDefaultFolder(folder, home: home) {
             try SecureFile.createDirectory(at: folder)

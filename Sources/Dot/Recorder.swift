@@ -601,10 +601,17 @@ protocol CaptureEngine: AnyObject {
     /// rebuild; then it is the microphone inside it, or `nil` when the
     /// aggregate names no single one. See ``RecordingInputIdentity``.
     func recordingDeviceUID() -> String?
+    /// Stops the input and delivers every frame it still holds.
+    ///
+    /// Called by the recorder before the gate is suspended, so the tail of the
+    /// take reaches the converter. An engine with no separate input, such as
+    /// `AVAudioEngine`'s tap, has nothing to do here.
+    func finishInput()
 }
 
 extension CaptureEngine {
     func recordingDeviceUID() -> String? { currentDeviceUID() }
+    func finishInput() {}
 }
 
 /// The microphone, through `AVAudioEngine`.
@@ -910,6 +917,12 @@ final class CaptureSession: @unchecked Sendable {
         return reconcilePasses
     }
 
+    /// Whether the take is running on the direct engine right now.
+    ///
+    /// Read on the audio queue right after a start's reconciliation, so the
+    /// timing line names the engine that really runs after a swap.
+    var usesDirectEngine: Bool { engine is DirectCaptureEngine }
+
     private let afterAdmission: (@Sendable () -> Void)?
     private let afterHandle: (@Sendable () -> Void)?
     private let beforePromotion: (@Sendable () -> Void)?
@@ -948,13 +961,14 @@ final class CaptureSession: @unchecked Sendable {
     /// - Throws: ``RecorderError`` when the take cannot be opened.
     func open(
         deviceUID: String?,
-        matchesDevice: (AVAudioFormat, String) -> Bool
+        matchesDevice: (AVAudioFormat, String) -> Bool,
+        engine override: CaptureEngine? = nil
     ) throws -> Int {
         generation += 1
         let mine = generation
         if engine != nil {
             // The open this replaces belonged to a take that is gone.
-            _ = stopCapture()
+            _ = stopCapture(deliveringInput: false)
         }
         lastStoppedCapture = nil
         openingSteps = []
@@ -969,7 +983,7 @@ final class CaptureSession: @unchecked Sendable {
         inputRejected = false
         rejectionEpisode = nil
         rejectionStartedAt = nil
-        let engine = makeEngine()
+        let engine = override ?? makeEngine()
         self.engine = engine
         if let deviceUID {
             do {
@@ -1063,6 +1077,9 @@ final class CaptureSession: @unchecked Sendable {
             self.store = nil
             self.engine = nil
             publication.publish(processor: nil, store: nil)
+            if let directFailure = error as? DirectCaptureFailure {
+                throw directFailure
+            }
             if let recorderError = error as? RecorderError, recorderError == .noInputDevice {
                 throw recorderError
             }
@@ -1188,6 +1205,23 @@ final class CaptureSession: @unchecked Sendable {
         reconcilePasses += 1
         reconcilePassLock.unlock()
         guard let engine, let processor, let store else { return .unchanged }
+        let directEngine = engine as? DirectCaptureEngine
+        if let direct = directEngine {
+            switch direct.routeForReconcile() {
+            case .usable:
+                break
+            case .ineligible:
+                return replaceEngineAfterRoute(direct, store: store)
+            case .noInput:
+                // On the default route the alive listener can fire before the
+                // system has named the next input. The replacement's own format
+                // read is the one place that decides whether input is left.
+                if requestedDeviceUID != nil {
+                    return .ended("The chosen microphone is no longer available.")
+                }
+                return replaceEngineAfterRoute(direct, store: store)
+            }
+        }
         // A stale or foreign notification may still reach this generation. Only
         // a mismatch of the engine's own readback justifies a device write, and
         // that write happens after the engine has been stopped.
@@ -1217,6 +1251,10 @@ final class CaptureSession: @unchecked Sendable {
             do {
                 try start(engine)
             } catch {
+                if let directEngine,
+                   let replaced = replaceAfterFailedStart(error, direct: directEngine, store: store) {
+                    return replaced
+                }
                 retireFailedCandidate(on: engine)
                 return rejectionOutcome()
             }
@@ -1250,6 +1288,10 @@ final class CaptureSession: @unchecked Sendable {
             do {
                 try start(engine)
             } catch {
+                if let directEngine,
+                   let replaced = replaceAfterFailedStart(error, direct: directEngine, store: store) {
+                    return replaced
+                }
                 retireFailedCandidate(on: engine)
                 return rejectionOutcome()
             }
@@ -1265,6 +1307,10 @@ final class CaptureSession: @unchecked Sendable {
             do {
                 try start(engine)
             } catch {
+                if let directEngine,
+                   let replaced = replaceAfterFailedStart(error, direct: directEngine, store: store) {
+                    return replaced
+                }
                 retireFailedCandidate(on: engine)
                 return rejectionOutcome()
             }
@@ -1286,6 +1332,71 @@ final class CaptureSession: @unchecked Sendable {
         rejectCandidate(engine: engine)
     }
 
+    /// Moves a direct take to the engine after its route left the direct path.
+    ///
+    /// The direct engine still delivers what it holds through the open gate; its
+    /// IOProc is stopped and handed back, and a fresh engine is taken from the
+    /// same source every take uses. The accepted samples and their converter
+    /// stay, so the take continues on the new device and `spanned` and its
+    /// identity follow it through the ordinary rebuild path.
+    private func replaceEngineAfterRoute(
+        _ direct: CaptureEngine,
+        store: AudioSampleStore
+    ) -> RouteOutcome {
+        direct.finishInput()
+        gate?.suspend()
+        if tapInstalled {
+            direct.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        direct.stop()
+        direct.reset()
+        let replacement = makeEngine()
+        engine = replacement
+        if let requestedDeviceUID {
+            do {
+                try replacement.selectInputDevice(uid: requestedDeviceUID)
+            } catch {
+                return .ended("The chosen microphone is no longer available.")
+            }
+        }
+        let format = replacement.inputFormat(forBus: 0)
+        guard format.channelCount > 0, format.sampleRate > 0 else {
+            return .ended("The microphone was disconnected.")
+        }
+        let details: (sameFormat: Bool, previousRate: Double)
+        do {
+            details = try prepareCandidate(on: replacement, format: format)
+        } catch {
+            return .ended("The microphone changed to a format Dot cannot use.")
+        }
+        replacement.prepare()
+        do {
+            try start(replacement)
+        } catch {
+            retireFailedCandidate(on: replacement)
+            return rejectionOutcome()
+        }
+        return details.sameFormat
+            ? .reinstalled(rate: format.sampleRate)
+            : .formatChanged(from: details.previousRate, to: format.sampleRate)
+    }
+
+    /// Handles a failed start of a direct engine.
+    ///
+    /// A cancelled start is not a route failure: it must never open the
+    /// ordinary engine. Any other failure moves the take to the engine.
+    private func replaceAfterFailedStart(
+        _ error: Error,
+        direct: DirectCaptureEngine,
+        store: AudioSampleStore
+    ) -> RouteOutcome? {
+        if let failure = error as? DirectCaptureFailure, failure.reason == "cancelled" {
+            return nil
+        }
+        return replaceEngineAfterRoute(direct, store: store)
+    }
+
     /// Builds a fresh converter for a start that follows a route change.
     ///
     /// The engine is stopped and the accepted converter is flushed before the
@@ -1304,6 +1415,9 @@ final class CaptureSession: @unchecked Sendable {
         }
         let sameFormat = processor?.inputFormat.isEqual(format) ?? false
         let previousRate = processor?.inputFormat.sampleRate ?? format.sampleRate
+        if let direct = engine as? DirectCaptureEngine {
+            direct.finishInput()
+        }
         gate?.suspend()
         if engine.isRunning { engine.stop() }
         if tapInstalled {
@@ -1406,6 +1520,10 @@ final class CaptureSession: @unchecked Sendable {
         do {
             try start(engine)
         } catch {
+            if let direct = engine as? DirectCaptureEngine, let store,
+               let replaced = replaceAfterFailedStart(error, direct: direct, store: store) {
+                return replaced
+            }
             retireFailedCandidate(on: engine)
             return rejectionOutcome()
         }
@@ -1425,9 +1543,15 @@ final class CaptureSession: @unchecked Sendable {
     /// The result is kept for a second caller that arrives before the next
     /// open. A claimed stop that lands after a recovery deadline already cut
     /// the take off gets the same audio instead of an empty take.
-    func stopCapture() -> StoppedCapture {
+    func stopCapture(deliveringInput: Bool = true) -> StoppedCapture {
         if let lastStoppedCapture, engine == nil, processor == nil, store == nil {
             return lastStoppedCapture
+        }
+        // The engine is still pointed at its gate here: a direct IOProc hands
+        // the frames it still holds through the tap before the gate closes. A
+        // cancelled take skips the delivery.
+        if deliveringInput {
+            engine?.finishInput()
         }
         gate?.suspend()
         if let engine {
@@ -1478,9 +1602,12 @@ final class CaptureSession: @unchecked Sendable {
     ///
     /// - Returns: the drained audio, or `nil` when the open had already been
     ///   replaced and nothing was touched.
-    func stopCapture(generation expected: Int) -> StoppedCapture? {
+    func stopCapture(
+        generation expected: Int,
+        deliveringInput: Bool = true
+    ) -> StoppedCapture? {
         guard expected == generation else { return nil }
-        return stopCapture()
+        return stopCapture(deliveringInput: deliveringInput)
     }
 
     /// What a take that has just opened found waiting for it.
@@ -1513,6 +1640,31 @@ final class CaptureSession: @unchecked Sendable {
         matchesDevice: (AVAudioFormat, String) -> Bool
     ) -> StartReadiness {
         guard let engine, let processor else { return .unusable }
+        if let direct = engine as? DirectCaptureEngine {
+            if deviceChanged {
+                // The catalog names another device than the one the open began
+                // for: the direct engine has to resolve the route again before
+                // the take decides how to continue.
+                direct.markRouteChanged()
+            }
+            let replaces: Bool
+            switch direct.routeForReconcile() {
+            case .usable:
+                replaces = false
+            case .ineligible:
+                replaces = true
+            case .noInput:
+                if deviceUID != nil { return .unusable }
+                replaces = true
+            }
+            if replaces {
+                guard let store else { return .unusable }
+                let outcome = replaceEngineAfterRoute(direct, store: store)
+                if case .ended = outcome { return .unusable }
+                if case .rejected = outcome { return .unusable }
+                return .reconciled(outcome)
+            }
+        }
         if deviceUID != nil {
             // A chosen device was selected before the first format read in
             // `open`, and the connected check was made there. Settle the take
@@ -1622,6 +1774,13 @@ final class Recorder {
         /// When each step of opening the engine was done, in milliseconds after
         /// the opening began.
         let steps: [(name: String, milliseconds: Int)]
+        /// Which engine the take ran on.
+        let backend: CaptureBackend
+        /// How the press found the standby IOProc.
+        let standby: StandbyOutcome
+        /// When the first device callback arrived, in milliseconds after the
+        /// press. Nil for the engine backend.
+        let firstCallbackMilliseconds: Int?
     }
 
     /// What a start answers.
@@ -1701,12 +1860,18 @@ final class Recorder {
         /// Nil in the app. A test holds the drain here so the take's published
         /// samples can be read before the engine is released.
         var beforeDrain: (@Sendable () -> Void)?
+        /// The standby microphone of a direct take.
+        ///
+        /// Nil in every test that does not play a device: a live standby under
+        /// XCTest would create an IOProc on the owner's microphone.
+        var directCapture: StandbyMicrophone?
 
         /// The engine and the permission of the running app.
         static let live = Environment(
             makeEngine: { LiveCaptureEngine() },
             isAuthorized: { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized },
-            deliver: { MainThreadTick.run($0) }
+            deliver: { MainThreadTick.run($0) },
+            directCapture: DirectCaptureRuntime.shared
         )
     }
 
@@ -1724,15 +1889,28 @@ final class Recorder {
         private var cleanupTaken = false
         private var completed = false
         private var cutoff: StopCutoff?
+        private var abandonHandler: (@Sendable () -> Void)?
 
         init(generation: Int) {
             self.generation = generation
         }
 
+        /// Installs the work a cancel has to do at once, such as waking a direct
+        /// start that is waiting for its first callback.
+        func setAbandonHandler(_ handler: @escaping @Sendable () -> Void) {
+            lock.lock()
+            let alreadyAbandoned = abandoned
+            if !alreadyAbandoned { abandonHandler = handler }
+            lock.unlock()
+            if alreadyAbandoned { handler() }
+        }
+
         func abandon() {
             lock.lock()
             abandoned = true
+            let handler = abandonHandler
             lock.unlock()
+            handler?()
         }
 
         var isAbandoned: Bool {
@@ -2127,11 +2305,14 @@ final class Recorder {
     /// - Parameters:
     ///   - deviceUID: the microphone to use; `nil` means the system default
     ///     input.
+    ///   - pressedAt: when the press was answered, for the timing line; `nil`
+    ///     measures from this call.
     ///   - completion: the answer, delivered on the main actor with the
     ///     generation of the start it belongs to. A start that a stop or a
     ///     cancel took back reports ``RecorderError/cancelled``.
     func start(
         deviceUID: String?,
+        pressedAt: TimeInterval? = nil,
         completion: @escaping @MainActor (StartReport) -> Void
     ) {
         // A take that is already open, opening, or being drained by a stop is
@@ -2164,6 +2345,7 @@ final class Recorder {
         startGeneration += 1
         let generation = startGeneration
         let requestedAt = CACurrentMediaTime()
+        let pressReference = pressedAt ?? requestedAt
         let request = StartRequest(generation: generation)
         pendingStart = request
         state = .starting
@@ -2173,6 +2355,8 @@ final class Recorder {
         // noted here and run once the take is published.
         observeConfigurationChanges(generation: generation)
         let session = self.session
+        let identity = self.engineIdentity
+        let directService = environment.directCapture
         let deliver = environment.deliver
         let logWarning = environment.logWarning
         audioQueue.async { [weak self] in
@@ -2212,14 +2396,61 @@ final class Recorder {
             }
             var failure: RecorderError?
             var openGeneration: Int?
+            var standby: StandbyOutcome = .missing
+            var directEngine: DirectCaptureEngine?
+            let matches: (AVAudioFormat, String) -> Bool = { format, uid in
+                if catalogAvailable { return Self.formatMatchesDevice(format, deviceUID: uid) }
+                return true
+            }
             do {
-                openGeneration = try session.open(
-                    deviceUID: deviceUID,
-                    matchesDevice: { format, uid in
-                        if catalogAvailable { return Self.formatMatchesDevice(format, deviceUID: uid) }
-                        return true
+                let attempt = directService?.beginTake(requestedDeviceUID: deviceUID) ?? .notApplicable
+                switch attempt {
+                case .notApplicable:
+                    openGeneration = try session.open(
+                        deviceUID: deviceUID,
+                        matchesDevice: matches
+                    )
+                case .fallback(let reason, let status, let outcome):
+                    standby = outcome
+                    logWarning("capture.fallback", [
+                        "reason": .string(reason),
+                        "status": .int(Int(status)),
+                    ])
+                    openGeneration = try session.open(
+                        deviceUID: deviceUID,
+                        matchesDevice: matches
+                    )
+                case .direct(let take):
+                    standby = take.standby
+                    directEngine = take.engine
+                    identity.set(take.engine.configurationIdentity)
+                    take.engine.setTakeGeneration(generation)
+                    request.setAbandonHandler { take.engine.cancelStart() }
+                    do {
+                        openGeneration = try session.open(
+                            deviceUID: deviceUID,
+                            matchesDevice: matches,
+                            engine: take.engine
+                        )
+                    } catch {
+                        take.engine.abandon()
+                        directEngine = nil
+                        standby = take.standby
+                        // A cancel during the direct start owns the take: the
+                        // ordinary engine must not be opened for it at all.
+                        if !request.isAbandoned {
+                            let fallback = error.directFallback
+                            logWarning("capture.fallback", [
+                                "reason": .string(fallback.reason),
+                                "status": .int(Int(fallback.status)),
+                            ])
+                            openGeneration = try session.open(
+                                deviceUID: deviceUID,
+                                matchesDevice: matches
+                            )
+                        }
                     }
-                )
+                }
             } catch {
                 failure = (error as? RecorderError) ?? .engineFailed(error.localizedDescription)
             }
@@ -2236,7 +2467,7 @@ final class Recorder {
             if request.isAbandoned {
                 if let openedGeneration {
                     if request.takeCleanup() != nil {
-                        _ = session.stopCapture(generation: openedGeneration)
+                        _ = session.stopCapture(generation: openedGeneration, deliveringInput: false)
                         request.complete()
                     }
                 } else {
@@ -2278,7 +2509,7 @@ final class Recorder {
                     break
                 case .unusable:
                     if let openedGeneration {
-                        _ = session.stopCapture(generation: openedGeneration)
+                        _ = session.stopCapture(generation: openedGeneration, deliveringInput: false)
                     }
                     failure = .noInputDevice
                 }
@@ -2293,7 +2524,7 @@ final class Recorder {
                 ])
                 if failure == nil {
                     if let openedGeneration {
-                        _ = session.stopCapture(generation: openedGeneration)
+                        _ = session.stopCapture(generation: openedGeneration, deliveringInput: false)
                     }
                     failure = .noInputDevice
                 }
@@ -2311,6 +2542,15 @@ final class Recorder {
                     ),
                 ])
             }
+            // The engine that runs after the start's reconciliation names the
+            // backend; a direct start that the route moved to the ordinary
+            // engine must not report the direct engine's callback times.
+            let timingBackend: CaptureBackend = session.usesDirectEngine ? .direct : .engine
+            let timingStandby = standby
+            let directTimings = timingBackend == .direct ? directEngine?.startTimings : nil
+            let firstCallbackMilliseconds = directTimings?.firstCallbackAt.map {
+                Int((($0 - pressReference) * 1000).rounded())
+            }
             let engineMilliseconds = Int(((CACurrentMediaTime() - queuedAt) * 1000).rounded())
             let openingSteps = session.openingSteps
             let queueWait = Int(((queuedAt - requestedAt) * 1000).rounded())
@@ -2321,7 +2561,7 @@ final class Recorder {
             if request.isAbandoned {
                 if let openedGeneration {
                     if request.takeCleanup() != nil {
-                        _ = session.stopCapture(generation: openedGeneration)
+                        _ = session.stopCapture(generation: openedGeneration, deliveringInput: false)
                         request.complete()
                     }
                 } else {
@@ -2386,7 +2626,7 @@ final class Recorder {
                     if let openedGeneration {
                         if request.takeCleanup() != nil {
                             self.audioQueue.async {
-                                _ = session.stopCapture(generation: openedGeneration)
+                                _ = session.stopCapture(generation: openedGeneration, deliveringInput: false)
                                 request.complete()
                             }
                         }
@@ -2406,7 +2646,10 @@ final class Recorder {
                 self.lastStartTiming = StartTiming(
                     queueWaitMilliseconds: queueWait,
                     engineMilliseconds: engineMilliseconds,
-                    steps: openingSteps
+                    steps: openingSteps,
+                    backend: timingBackend,
+                    standby: timingStandby,
+                    firstCallbackMilliseconds: firstCallbackMilliseconds
                 )
                 self.startTicker()
                 // A route change that arrived while the take was being
@@ -2483,7 +2726,7 @@ final class Recorder {
     ///   kept, without a drain. A second stop of the same take, a stop of a take
     ///   that has not opened, or a stop of a take that has already been drained
     ///   changes nothing and queues no second drain.
-    func claimStop() -> StopClaim? {
+    func claimStop(deliveringInput: Bool = true) -> StopClaim? {
         // A take a visible route failure already ended keeps its audio and its
         // identity for the stop that follows, and the answer is known here: no
         // queue is asked and no second drain is queued.
@@ -2526,7 +2769,7 @@ final class Recorder {
             // A reconcile that was queued before this block runs first, exactly
             // as the synchronous stop used to wait for it.
             beforeDrain?()
-            let stopped = session.stopCapture()
+            let stopped = session.stopCapture(deliveringInput: deliveringInput)
             let peakDBFS = AudioLevel.peakDBFS(samples: stopped.samples)
             deliver { settled(stopped, duration, peakDBFS) }
             cutoff.finish()
@@ -2614,7 +2857,7 @@ final class Recorder {
             // The claim is what carries the one drain and the identity of the
             // answer; taking its delivery back is what keeps a quit from
             // publishing, while the queue still releases the microphone.
-            let claim = claimStop()
+            let claim = claimStop(deliveringInput: false)
             claim?.abandon()
             return claim
         case .stopping:
@@ -2643,7 +2886,7 @@ final class Recorder {
             // the engine a second time or waiting for the queue on this thread.
             activeStop?.abandon()
         case .recording:
-            let claim = claimStop()
+            let claim = claimStop(deliveringInput: false)
             claim?.abandon()
         }
     }
@@ -2671,7 +2914,7 @@ final class Recorder {
             if let generation = request.takeCleanup() {
                 let session = self.session
                 audioQueue.async {
-                    _ = session.stopCapture(generation: generation)
+                    _ = session.stopCapture(generation: generation, deliveringInput: false)
                     request.complete()
                 }
             }

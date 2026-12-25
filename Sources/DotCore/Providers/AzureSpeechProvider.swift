@@ -216,8 +216,6 @@ public struct AzureSpeechProvider: Provider {
     /// The Azure subscription key.
     public let apiKey: String?
 
-    /// Azure requires a subscription key.
-    public var requiresCredential: Bool { true }
     /// Azure Speech REST accepts up to 60 seconds of audio per request.
     public var maxSegmentSeconds: Int { 60 }
 
@@ -226,7 +224,6 @@ public struct AzureSpeechProvider: Provider {
     /// How long the one request that proves the key may take.
     private let verificationTimeout: TimeInterval
 
-    /// Creates an Azure Speech provider.
     public init(
         baseURL: URL? = nil,
         region: String = AzureSpeechProvider.defaultRegion,

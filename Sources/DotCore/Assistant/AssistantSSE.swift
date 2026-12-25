@@ -492,3 +492,25 @@ enum AssistantWireError {
         return ProviderErrorText.sanitized(text)
     }
 }
+
+/// Produces a chat stream in its own task. Ending the stream cancels the task,
+/// and a cancelled request finishes the stream without an error.
+func chatEventStream(
+    _ produce: @escaping @Sendable (AsyncThrowingStream<ChatEvent, Error>.Continuation) async throws -> Void
+) -> AsyncThrowingStream<ChatEvent, Error> {
+    AsyncThrowingStream { continuation in
+        let task = Task {
+            do {
+                try await produce(continuation)
+                continuation.finish()
+            } catch is CancellationError {
+                continuation.finish()
+            } catch let error as URLError where error.code == .cancelled {
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+        }
+        continuation.onTermination = { _ in task.cancel() }
+    }
+}
