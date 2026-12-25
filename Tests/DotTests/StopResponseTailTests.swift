@@ -360,7 +360,7 @@ final class StopResponseTailTests: XCTestCase {
             clearLedger: {},
             finishEmpty: {},
             applyCalibration: { _, _ in },
-            observe: { _, _, _, _, _ in nil },
+            observe: { _, _, _, _ in nil },
             transcribe: { request, _ in
                 // The app's transcribe step prepares the tail the same way.
                 let tail = await StopTailWork.prepare(

@@ -107,6 +107,21 @@ final class AudioSampleStore: @unchecked Sendable {
         return true
     }
 
+    /// Replaces every sample of the store with `samples`.
+    ///
+    /// A handover hands the take to another input under that input's gate, so
+    /// no callback can append while the content is swapped. The generation stays
+    /// the one the input's converter appends with, and every sample index the
+    /// take had stays valid.
+    func replace(with samples: [Int16]) {
+        lock.lock()
+        chunks.removeAll(keepingCapacity: true)
+        tail.removeAll(keepingCapacity: true)
+        total = 0
+        appendLocked(samples)
+        lock.unlock()
+    }
+
     /// Adds samples produced by a gated start after its identity was verified.
     ///
     /// The append happens on the audio control queue, before the gate starts

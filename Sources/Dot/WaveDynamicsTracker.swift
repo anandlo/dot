@@ -135,6 +135,40 @@ struct WaveDynamicsTracker: Sendable {
     ///   - anchorDBFS: the level of the speaker's loud speech, in dBFS, or
     ///     `nil` on a device with no calibration.
     mutating func begin(windowBottomDBFS: Double, anchorDBFS: Double?) {
+        setMap(windowBottomDBFS: windowBottomDBFS, anchorDBFS: anchorDBFS)
+        for index in shareRing.indices {
+            shareRing[index] = .nan
+            readyRing[index] = .nan
+        }
+        pendingWindows.removeAll(keepingCapacity: true)
+        pendingBins.removeAll(keepingCapacity: true)
+        lastBornWindow = -1
+        writtenTicks = 0
+        stream = nil
+        expectedBinIndex = nil
+        resetContrast()
+        revision = 0
+        copied = nil
+        copiedWritten = -1
+        copiedRevision = -1
+    }
+
+    /// Reads the map and its fall limit again for the device the take moved to.
+    ///
+    /// A handover changes the microphone in a pause: every mark already drawn
+    /// keeps its share and stays on its tick, and the marks still to arrive use
+    /// the new device's map and limit. Nothing else of the take is reset.
+    ///
+    /// - Parameters:
+    ///   - windowBottomDBFS: the bottom of the meter's window, in dBFS.
+    ///   - anchorDBFS: the level of the speaker's loud speech, in dBFS, or
+    ///     `nil` on a device with no calibration.
+    mutating func rebind(windowBottomDBFS: Double, anchorDBFS: Double?) {
+        setMap(windowBottomDBFS: windowBottomDBFS, anchorDBFS: anchorDBFS)
+        copied = nil
+    }
+
+    private mutating func setMap(windowBottomDBFS: Double, anchorDBFS: Double?) {
         mapBottomDBFS = windowBottomDBFS
         if let anchorDBFS,
            let map = VoiceLevelMap(gateDBFS: windowBottomDBFS, anchorDBFS: anchorDBFS) {
@@ -153,21 +187,6 @@ struct WaveDynamicsTracker: Sendable {
                 spanDB: mapSpanDB
             )
         }
-        for index in shareRing.indices {
-            shareRing[index] = .nan
-            readyRing[index] = .nan
-        }
-        pendingWindows.removeAll(keepingCapacity: true)
-        pendingBins.removeAll(keepingCapacity: true)
-        lastBornWindow = -1
-        writtenTicks = 0
-        stream = nil
-        expectedBinIndex = nil
-        resetContrast()
-        revision = 0
-        copied = nil
-        copiedWritten = -1
-        copiedRevision = -1
     }
 
     /// The tap stream the tracker pairs from and the next bin it has not

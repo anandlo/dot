@@ -52,6 +52,21 @@ final class DirectCaptureTests: XCTestCase {
         }
     }
 
+    private final class StringBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: String?
+        func set(_ next: String?) {
+            lock.lock()
+            value = next
+            lock.unlock()
+        }
+        var get: String? {
+            lock.lock()
+            defer { lock.unlock() }
+            return value
+        }
+    }
+
     private final class AuthorizationBox: @unchecked Sendable {
         private let lock = NSLock()
         private var value: Bool
@@ -107,9 +122,9 @@ final class DirectCaptureTests: XCTestCase {
         return box
     }
 
-    // MARK: - A1
+    // MARK: - Press and standby
 
-    func testA1APressWithAValidStandbyMakesNoCreateAndWithoutOneMakesOne() async throws {
+    func testAPressWithAValidStandbyMakesNoCreateAndWithoutOneMakesOne() async throws {
         // A valid standby was created ahead: the press creates nothing.
         let valid = DirectCaptureHarness()
         valid.hardware.autoEmitFrames = 64
@@ -150,9 +165,9 @@ final class DirectCaptureTests: XCTestCase {
         XCTAssertEqual(cold.hardware.createCount, cold.hardware.destroyCount, "the press-created IOProc leaked")
     }
 
-    // MARK: - A2
+    // MARK: - Before a press
 
-    func testA2NoStartCallBeforeAPressAcrossLaunchWakeRouteAndStop() async throws {
+    func testNoStartCallBeforeAPressAcrossLaunchWakeRouteAndStop() async throws {
         let harness = DirectCaptureHarness(observesWake: true)
         harness.hardware.autoEmitFrames = 64
         harness.hardware.autoEmitValue = 0.25
@@ -195,7 +210,7 @@ final class DirectCaptureTests: XCTestCase {
         harness.finish()
     }
 
-    // MARK: - A3
+    // MARK: - Samples
 
     /// A deterministic generator for the property test's block sizes and samples.
     private struct LCG {
@@ -238,7 +253,7 @@ final class DirectCaptureTests: XCTestCase {
         }
     }
 
-    func testA3EverySamplePutIntoTheFakeDeviceReachesTheTapExactlyAndInOrder() async throws {
+    func testEverySamplePutIntoTheFakeDeviceReachesTheTapExactlyAndInOrder() async throws {
         let layouts: [(channels: Int, interleaved: Bool, name: String)] = [
             (1, false, "mono planar"),
             (2, true, "stereo interleaved"),
@@ -256,7 +271,7 @@ final class DirectCaptureTests: XCTestCase {
             ))
             hardware.bufferRange = AudioValueRange(mMinimum: Double(slotFrames), mMaximum: 8_192)
             let standby = StandbyMicrophone(hardware: hardware, isAuthorized: { true }, observesWake: false)
-            standby.warm(configuredUID: nil)
+            standby.warm()
             standby.flush()
             XCTAssertTrue(standby.debugIsReady, "\(layout.name): the standby was not ready")
             let tapFormat = try XCTUnwrap(AVAudioFormat(
@@ -425,9 +440,9 @@ final class DirectCaptureTests: XCTestCase {
         return result
     }
 
-    // MARK: - A4
+    // MARK: - Fallback
 
-    func testA4EachDirectFailureRunsOnTheFallbackWithOneLogLine() async throws {
+    func testEachDirectFailureRunsOnTheFallbackWithOneLogLine() async throws {
         // Unsupported format: built-in, one stream, but not native Float32.
         let formatHarness = DirectCaptureHarness(
             hardware: FakeAudioHardware(format: FakeAudioHardware.int16Format())
@@ -497,7 +512,7 @@ final class DirectCaptureTests: XCTestCase {
         XCTAssertEqual(silentHarness.hardware.createCount, silentHarness.hardware.destroyCount, "the dead IOProc was not destroyed")
     }
 
-    // MARK: - A5
+    // MARK: - Meter
 
     private struct TapReading: Equatable {
         let level: Double
@@ -521,7 +536,7 @@ final class DirectCaptureTests: XCTestCase {
         }
     }
 
-    func testA5SameSignalOnBothEnginesGivesTheSameMeterAndBinsBlockForBlock() async throws {
+    func testSameSignalOnBothEnginesGivesTheSameMeterAndBinsBlockForBlock() async throws {
         let format = try XCTUnwrap(AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: 48_000,
@@ -572,7 +587,7 @@ final class DirectCaptureTests: XCTestCase {
         // The direct path: the same signal emitted in uneven device blocks.
         let hardware = FakeAudioHardware()
         let standby = StandbyMicrophone(hardware: hardware, isAuthorized: { true }, observesWake: false)
-        standby.warm(configuredUID: nil)
+        standby.warm()
         standby.flush()
         guard case .direct(let take) = standby.beginTake(requestedDeviceUID: nil) else {
             return XCTFail("the direct take was not created")
@@ -635,9 +650,9 @@ final class DirectCaptureTests: XCTestCase {
         }
     }
 
-    // MARK: - A6
+    // MARK: - Route changes
 
-    func testA6DirectRouteRestartReinstallsTheTakeOnTheSameFormat() async throws {
+    func testDirectRouteRestartReinstallsTheTakeOnTheSameFormat() async throws {
         let harness = DirectCaptureHarness()
         harness.warm()
         let box = ReportBox()
@@ -684,7 +699,7 @@ final class DirectCaptureTests: XCTestCase {
         XCTAssertEqual(harness.hardware.createCount, harness.hardware.destroyCount)
     }
 
-    func testA6DirectRouteFormatChangeMovesTheTakeToTheEngineWithExactSamples() async throws {
+    func testDirectRouteFormatChangeMovesTheTakeToTheEngineWithExactSamples() async throws {
         let harness = DirectCaptureHarness()
         harness.warm()
         let box = ReportBox()
@@ -741,9 +756,9 @@ final class DirectCaptureTests: XCTestCase {
         XCTAssertEqual(harness.hardware.createCount, harness.hardware.destroyCount)
     }
 
-    // MARK: - A7
+    // MARK: - Fast starts and stops
 
-    func testA7200FastStartCancelAndStopCyclesLeaveNoCrashOrLateCallback() async throws {
+    func testTwoHundredFastStartCancelAndStopCyclesLeaveNoCrashOrLateCallback() async throws {
         let harness = DirectCaptureHarness()
         harness.hardware.autoEmitFrames = 64
         harness.hardware.autoEmitValue = 0.25
@@ -935,7 +950,7 @@ final class DirectCaptureTests: XCTestCase {
             isAuthorized: { true },
             observesWake: false
         )
-        standby.warm(configuredUID: nil)
+        standby.warm()
         standby.flush()
         XCTAssertTrue(standby.debugIsReady, "the standby was not ready")
         guard case .direct(let take) = standby.beginTake(requestedDeviceUID: nil) else {
@@ -981,7 +996,7 @@ final class DirectCaptureTests: XCTestCase {
         let hardware = FakeAudioHardware()
         hardware.bufferRange = AudioValueRange(mMinimum: 512, mMaximum: 8_192)
         let standby = StandbyMicrophone(hardware: hardware, isAuthorized: { true }, observesWake: false)
-        standby.warm(configuredUID: nil)
+        standby.warm()
         standby.flush()
         XCTAssertTrue(standby.debugIsReady, "the standby was not ready")
         let format = try XCTUnwrap(AVAudioFormat(
@@ -1038,7 +1053,7 @@ final class DirectCaptureTests: XCTestCase {
         XCTAssertTrue(hardware.violations.isEmpty, "the fake HAL recorded violations: \(hardware.violations)")
     }
 
-    func testA6SlowDeviceStartIsNotFailedByTheFiveHundredMillisecondLimit() async throws {
+    func testSlowDeviceStartIsNotFailedByTheFiveHundredMillisecondLimit() async throws {
         let harness = DirectCaptureHarness()
         harness.hardware.autoEmitFrames = 64
         harness.hardware.autoEmitValue = 0.25
@@ -1060,7 +1075,7 @@ final class DirectCaptureTests: XCTestCase {
 
     func testNoStandbyIOProcIsCreatedWithoutMicrophonePermission() async throws {
         let harness = DirectCaptureHarness(authorized: { false })
-        harness.standby.warm(configuredUID: nil)
+        harness.standby.warm()
         harness.standby.flush()
         harness.hardware.trigger(.deviceList)
         harness.standby.flush()
@@ -1081,7 +1096,7 @@ final class DirectCaptureTests: XCTestCase {
             isAuthorized: { authorized.ask() },
             observesWake: false
         )
-        standby.warm(configuredUID: nil)
+        standby.warm()
         let elapsed = CACurrentMediaTime() - started
         XCTAssertLessThan(elapsed, 0.02, "init or warm held the caller thread")
         XCTAssertTrue(
@@ -1095,14 +1110,16 @@ final class DirectCaptureTests: XCTestCase {
         XCTAssertFalse(authorized.askedOnMainThread, "isAuthorized was asked on the main thread")
         let calls = hardware.recordedCalls
         XCTAssertEqual(
-            calls.firstIndex(of: "defaultInputDevice") ?? -1,
-            3,
-            "a device was read before the system listeners were registered: \(calls)"
-        )
-        XCTAssertEqual(
             calls.prefix(3).filter { $0.hasPrefix("addListener:") }.count,
             3,
             "the system listeners were not registered first: \(calls)"
+        )
+        // The warm asks the HAL for the default device before listing devices,
+        // because the standby prepares the device the press would take.
+        XCTAssertEqual(
+            calls.firstIndex { !$0.hasPrefix("addListener:") } ?? -1,
+            3,
+            "a device was read before the system listeners were registered: \(calls)"
         )
         standby.shutdown()
         XCTAssertEqual(hardware.createCount, hardware.destroyCount)
@@ -1117,12 +1134,12 @@ final class DirectCaptureTests: XCTestCase {
             isAuthorized: { box.get() },
             observesWake: false
         )
-        standby.warm(configuredUID: nil)
+        standby.warm()
         standby.flush()
         XCTAssertTrue(standby.debugIsReady, "the authorized warm did not create the standby")
         XCTAssertEqual(hardware.createCount, 1)
         box.set(false)
-        standby.warm(configuredUID: nil)
+        standby.warm()
         standby.flush()
         XCTAssertFalse(standby.debugIsReady, "a refused permission kept the ready standby")
         XCTAssertEqual(hardware.destroyCount, 1, "the ready IOProc was not destroyed when permission was refused")
@@ -1139,7 +1156,7 @@ final class DirectCaptureTests: XCTestCase {
             isAuthorized: { authorized.ask() },
             observesWake: false
         )
-        standby.warm(configuredUID: nil)
+        standby.warm()
         standby.flush()
         XCTAssertTrue(standby.debugIsReady)
         let asksBefore = authorized.askCount
@@ -1234,7 +1251,7 @@ final class DirectCaptureTests: XCTestCase {
             { harness.fallback.startCount == 1 && harness.recorder.isRecording },
             "the running take did not hear the default input change after the service restart"
         )
-        XCTAssertEqual(hardware.runningProcCount, 0, "the direct IOProc was left running after the move")
+        XCTAssertEqual(hardware.runningProcCount, 1, "the built-in IOProc stopped while the new input opened beside it")
         _ = harness.recorder.stop()
         harness.recorder.drainForDirectCaptureTests()
         harness.standby.flush()
@@ -1359,7 +1376,7 @@ final class DirectCaptureTests: XCTestCase {
 
     // MARK: - Explicit microphones and route moves
 
-    func testExplicitNonBuiltInMicrophoneNeverReachesTheDirectPath() async throws {
+    func testAChosenAirPodsStartOnTheBuiltInMicrophoneWithTheChosenInputOpeningBesideIt() async throws {
         let hardware = FakeAudioHardware()
         hardware.setDevice(FakeAudioDevice(
             id: 2,
@@ -1369,21 +1386,26 @@ final class DirectCaptureTests: XCTestCase {
             streams: [202],
             formats: [202: FakeAudioHardware.floatFormat()]
         ))
+        hardware.autoEmitFrames = 64
+        hardware.autoEmitValue = 0
         let harness = DirectCaptureHarness(hardware: hardware)
-        harness.warm(configuredUID: nil)
+        harness.warm()
         let createsBefore = hardware.createCount
         let box = ReportBox()
         harness.recorder.start(deviceUID: "airpods") { box.set($0) }
-        await assertEventually({ box.report != nil }, "the non-built-in start did not answer")
+        await assertEventually({ box.report != nil }, "the chosen input start did not answer")
         guard case .success? = box.report?.result else {
-            return XCTFail("the non-built-in start failed: \(String(describing: box.report))")
+            return XCTFail("the chosen input start failed: \(String(describing: box.report))")
         }
-        XCTAssertEqual(harness.recorder.lastStartTiming?.backend, .engine)
-        XCTAssertEqual(harness.recorder.lastStartTiming?.standby, .missing)
-        XCTAssertEqual(harness.fallback.startCount, 1)
+        XCTAssertEqual(harness.recorder.lastStartTiming?.backend, .direct)
+        XCTAssertEqual(harness.recorder.lastStartTiming?.standby, .used)
+        await assertEventually(
+            { harness.fallback.startCount == 1 },
+            "the chosen input did not open beside the built-in microphone"
+        )
         XCTAssertEqual(harness.fallback.currentDeviceUID(), "airpods")
-        XCTAssertEqual(harness.log.fallbackLines.count, 0, "a non-built-in microphone logged a fallback")
-        XCTAssertEqual(hardware.createCount, createsBefore, "a non-built-in microphone created a direct IOProc")
+        XCTAssertEqual(harness.log.fallbackLines.count, 0, "a chosen non-built-in microphone logged a fallback")
+        XCTAssertEqual(hardware.createCount, createsBefore, "a chosen non-built-in microphone created a direct IOProc")
         _ = harness.recorder.stop()
         harness.recorder.drainForDirectCaptureTests()
         harness.standby.flush()
@@ -1395,7 +1417,7 @@ final class DirectCaptureTests: XCTestCase {
         let harness = DirectCaptureHarness()
         harness.hardware.autoEmitFrames = 64
         harness.hardware.autoEmitValue = 0.25
-        harness.warm(configuredUID: "builtin-mic")
+        harness.warm()
         let box = ReportBox()
         harness.recorder.start(deviceUID: "builtin-mic") { box.set($0) }
         await assertEventually({ box.report != nil }, "the explicit start did not answer")
@@ -1452,7 +1474,7 @@ final class DirectCaptureTests: XCTestCase {
         return result
     }
 
-    func testDefaultRouteTakeMovesToTheEngineAndKeepsItsSamplesInOrderThroughASecondMove() async throws {
+    func testDefaultChangeToAirPodsOpensTheChosenInputBesideTheBuiltInMicrophone() async throws {
         let hardware = FakeAudioHardware()
         hardware.setDevice(FakeAudioDevice(
             id: 2,
@@ -1464,6 +1486,8 @@ final class DirectCaptureTests: XCTestCase {
         ))
         let harness = DirectCaptureHarness(hardware: hardware)
         harness.warm()
+        let changed = StringBox()
+        harness.recorder.onDeviceChange = { changed.set($0) }
         let box = ReportBox()
         harness.recorder.start(deviceUID: nil) { box.set($0) }
         await assertEventually({ hardware.startCount == 1 }, "the direct IOProc never started")
@@ -1477,70 +1501,69 @@ final class DirectCaptureTests: XCTestCase {
         XCTAssertEqual(harness.recorder.lastStartTiming?.backend, .direct)
         hardware.emitRunning(Array(segmentA[wake...]))
         await assertEventually({ harness.recorder.sampleCount > 0 }, "segment A did not arrive")
-        // A partial block in the direct engine's consumer must be delivered
-        // through the open gate at the move, not discarded by a rebuild.
         let partial = tone(frequency: 330, frames: 1_000, rate: 48_000)
         hardware.emitRunning(partial)
-        // The direct converter receives both segments in one stream, so its
-        // output is the conversion of the two together, not of each alone.
-        let expectedBeforeMove = try pcm16(
+        let prefixReference = try pcm16(
             zeroingFirst30ms(segmentA, rate: 48_000) + partial,
             rate: 48_000
         )
 
-        // The default input moves to a device the direct path cannot use.
+        // The default input moves to a device the direct path cannot use: the
+        // take keeps recording on the built-in microphone while the new default
+        // opens beside it.
         hardware.setDefaultDevice(2)
         hardware.trigger(.defaultInputDevice)
         await assertEventually(
             { harness.fallback.startCount == 1 && harness.recorder.isRecording },
-            "the route change did not move the take to the engine"
+            "the new default input did not open beside the built-in microphone"
         )
-        XCTAssertEqual(harness.hardware.runningProcCount, 0, "the direct IOProc was left running after the move")
-        await assertEventually(
-            { harness.recorder.sampleCount >= expectedBeforeMove.count },
-            "segment A or its partial tail was lost at the move"
+        XCTAssertEqual(
+            harness.hardware.runningProcCount,
+            1,
+            "the built-in IOProc stopped while the new input opened beside it"
         )
+        XCTAssertNil(changed.get, "the take moved before the new input had sound")
 
         let segmentB = tone(frequency: 880, frames: 4_800, rate: 48_000)
-        let expectedB = try pcm16(segmentB, rate: 48_000)
+        let beforeSecondWord = harness.recorder.sampleCount
+        hardware.emitRunning(segmentB)
+        await assertEventually(
+            { harness.recorder.sampleCount > beforeSecondWord },
+            "the built-in microphone stopped delivering while the new input opened"
+        )
+        let engineDevice = harness.fallback.currentDeviceUID()
         harness.fallback.feed(segmentB)
+        // Half a second of digital silence from the built-in microphone: the
+        // take moves to the chosen input as soon as that input has sound.
+        hardware.emitRunning([Float](repeating: 0, count: 30_000))
         await assertEventually(
-            { harness.recorder.sampleCount > expectedBeforeMove.count },
-            "segment B did not arrive on the engine"
+            { changed.get == engineDevice },
+            "the take did not move to the chosen input"
         )
-
-        // The take moves once more, on the engine it now uses.
-        harness.fallback.setDevice("engine-device-2")
-        harness.fallback.setFormat(rate: 44_100)
-        NotificationCenter.default.post(
-            name: .AVAudioEngineConfigurationChange,
-            object: harness.fallback.configurationIdentity
-        )
+        let beforeChosenAudio = harness.recorder.sampleCount
+        harness.fallback.feed(tone(frequency: 1_320, frames: 4_800, rate: 48_000))
         await assertEventually(
-            { harness.recorder.reconcilePassCount >= 2 },
-            "the second move was not reconciled"
-        )
-        await assertEventually(
-            { harness.recorder.sampleCount >= expectedBeforeMove.count + expectedB.count },
-            "segment B lost its tail at the second move"
-        )
-        let segmentC = tone(frequency: 1_320, frames: 4_410, rate: 44_100)
-        let expectedC = try pcm16(segmentC, rate: 44_100)
-        harness.fallback.feed(segmentC)
-        await assertEventually(
-            { harness.recorder.sampleCount > expectedBeforeMove.count + expectedB.count },
-            "segment C did not arrive after the second move"
+            { harness.recorder.sampleCount > beforeChosenAudio },
+            "no audio arrived on the chosen input after the move"
         )
         let recording = harness.recorder.stop()
         harness.recorder.drainForDirectCaptureTests()
         harness.standby.flush()
+        let safePrefix = Array(prefixReference.prefix(max(0, prefixReference.count - 300)))
+        XCTAssertGreaterThan(safePrefix.count, 1_000)
         XCTAssertEqual(
-            recording.samples,
-            expectedBeforeMove + expectedB + expectedC,
-            "the take lost, duplicated or reordered a block across its two moves"
+            Array(recording.samples.prefix(safePrefix.count)),
+            safePrefix,
+            "the take lost or reordered the audio heard before the new input opened"
         )
-        XCTAssertTrue(recording.spannedDevices, "a take on two devices was not marked as spanning them")
-        XCTAssertEqual(recording.deviceUID, "engine-device-2", "the take identity did not follow the last device")
+        XCTAssertEqual(recording.deviceUID, engineDevice, "the take identity did not follow the chosen input")
+        XCTAssertGreaterThan(
+            recording.deviceRange.lowerBound, 0,
+            "the chosen input's range did not start after the built-in microphone's audio"
+        )
+        XCTAssertEqual(recording.deviceRange.upperBound, recording.sampleCount)
+        XCTAssertFalse(recording.deviceSamples.isEmpty, "the chosen input's range is empty")
+        XCTAssertEqual(AppDelegate.calibrationTarget(for: recording), engineDevice)
         harness.finish()
         XCTAssertEqual(harness.hardware.createCount, harness.hardware.destroyCount)
     }
@@ -1706,6 +1729,7 @@ final class DirectCaptureTests: XCTestCase {
 
     private enum FailureHook: String, CaseIterable {
         case defaultInput
+        case deviceList
         case translate
         case uid
         case alive
@@ -1716,13 +1740,16 @@ final class DirectCaptureTests: XCTestCase {
         case create
     }
 
-    func testA4EveryHALReadAndCreateFailureFallsBackOnceWithoutAnIOProc() async throws {
+    func testEveryHALReadAndCreateFailureFallsBackOnceWithoutAnIOProc() async throws {
         let status: OSStatus = -50
         for hook in FailureHook.allCases {
             let hardware = FakeAudioHardware()
+            hardware.autoEmitFrames = 64
+            hardware.autoEmitValue = 0
             let error = AudioHALError(operation: "test", status: status)
             switch hook {
             case .defaultInput: hardware.failDefaultInput = error
+            case .deviceList: hardware.failDeviceList = error
             case .translate: hardware.failTranslate = error
             case .uid: hardware.failUID = error
             case .alive: hardware.failAlive = error
@@ -1733,7 +1760,7 @@ final class DirectCaptureTests: XCTestCase {
             case .create: hardware.failCreate = error
             }
             let harness = DirectCaptureHarness(hardware: hardware)
-            harness.warm(configuredUID: hook == .translate ? "builtin-mic" : nil)
+            harness.warm()
             let box = ReportBox()
             if hook == .translate {
                 harness.recorder.start(deviceUID: "builtin-mic") { box.set($0) }
@@ -1749,6 +1776,19 @@ final class DirectCaptureTests: XCTestCase {
                 harness.finish()
                 continue
             }
+            if hook == .deviceList {
+                // The default device resolves before the device list is read,
+                // so the direct take never needs the list.
+                XCTAssertEqual(harness.recorder.lastStartTiming?.backend, .direct)
+                XCTAssertEqual(harness.log.fallbackLines.count, 0, "deviceList: unexpected fallback line")
+                XCTAssertEqual(harness.fallback.startCount, 0, "deviceList: the fallback engine started")
+                XCTAssertEqual(hardware.createCount, 1, "deviceList: the standby IOProc was not created")
+                _ = harness.recorder.stop()
+                harness.recorder.drainForDirectCaptureTests()
+                harness.standby.flush()
+                harness.finish()
+                continue
+            }
             XCTAssertEqual(harness.recorder.lastStartTiming?.backend, .engine, "\(hook.rawValue)")
             XCTAssertEqual(harness.log.fallbackLines.count, 1, "\(hook.rawValue): expected one fallback line")
             if let line = harness.log.fallbackLines.first {
@@ -1756,7 +1796,14 @@ final class DirectCaptureTests: XCTestCase {
                 XCTAssertEqual(stringField(line, "reason"), expected, "\(hook.rawValue)")
             }
             XCTAssertEqual(harness.fallback.startCount, 1, "\(hook.rawValue): the fallback did not start once")
-            XCTAssertEqual(hardware.createCount, 0, "\(hook.rawValue): an IOProc was created")
+            // The chosen input is read at the press, after the warm has already
+            // found the built-in microphone by its transport.
+            let expectedCreates = hook == .defaultInput || hook == .translate ? 1 : 0
+            XCTAssertEqual(
+                hardware.createCount,
+                expectedCreates,
+                "\(hook.rawValue): an IOProc was created"
+            )
             _ = harness.recorder.stop()
             harness.recorder.drainForDirectCaptureTests()
             harness.standby.flush()
@@ -2116,7 +2163,7 @@ final class DirectCaptureTests: XCTestCase {
 
     // MARK: - Moves to the engine, borrow end and stale ready entries
 
-    func testAnotherBuiltInMicrophoneMovesTheTakeToTheEngineWithExactSamples() async throws {
+    func testAnotherBuiltInMicrophoneOpensBesideTheFirstBuiltInMicrophone() async throws {
         let hardware = FakeAudioHardware()
         hardware.setDevice(FakeAudioDevice(
             id: 3,
@@ -2128,17 +2175,13 @@ final class DirectCaptureTests: XCTestCase {
         ))
         let harness = DirectCaptureHarness(hardware: hardware)
         harness.warm()
+        let changed = StringBox()
+        harness.recorder.onDeviceChange = { changed.set($0) }
         let box = ReportBox()
         harness.recorder.start(deviceUID: nil) { box.set($0) }
         await assertEventually({ hardware.startCount == 1 }, "the direct IOProc never started")
         let segmentA = tone(frequency: 440, frames: 4_800, rate: 48_000)
         let partial = tone(frequency: 330, frames: 1_000, rate: 48_000)
-        let segmentB = tone(frequency: 880, frames: 4_800, rate: 48_000)
-        let expectedA = try pcm16(
-            zeroingFirst30ms(segmentA, rate: 48_000) + partial,
-            rate: 48_000
-        )
-        let expectedB = try pcm16(segmentB, rate: 48_000)
         let wake = 480
         hardware.emitRunning(Array(segmentA[..<wake]))
         await assertEventually({ box.report != nil }, "the direct start did not answer")
@@ -2147,39 +2190,178 @@ final class DirectCaptureTests: XCTestCase {
         }
         XCTAssertEqual(harness.recorder.lastStartTiming?.backend, .direct)
         hardware.emitRunning(Array(segmentA[wake...]))
-        await assertEventually({ harness.recorder.sampleCount > 0 }, "no audio arrived before the move")
+        await assertEventually({ harness.recorder.sampleCount > 0 }, "no audio arrived before the change")
         hardware.emitRunning(partial)
-        // A second built-in microphone is another target: the take moves to the
-        // ordinary engine instead of keeping the borrowed IOProc.
+        let prefixReference = try pcm16(
+            zeroingFirst30ms(segmentA, rate: 48_000) + partial,
+            rate: 48_000
+        )
+        await assertEventually(
+            { harness.recorder.sampleCount > 1_000 },
+            "segment A or its partial tail did not arrive"
+        )
+        // A second built-in microphone is the system's new default input: the
+        // take keeps its microphone and opens the other one beside it.
         hardware.setDefaultDevice(3)
         hardware.trigger(.defaultInputDevice)
         await assertEventually(
             { harness.fallback.startCount == 1 && harness.recorder.isRecording },
-            "the other built-in microphone did not move the take to the engine"
+            "the other built-in microphone did not open beside the first"
         )
-        XCTAssertEqual(hardware.runningProcCount, 0, "the direct IOProc was left running after the move")
+        XCTAssertEqual(
+            hardware.runningProcCount,
+            1,
+            "the first built-in microphone's IOProc stopped while the other one opened"
+        )
         XCTAssertEqual(
             hardware.startCount,
             1,
-            "the other built-in microphone restarted the direct IOProc instead of moving the take to the engine"
+            "the other built-in microphone restarted the direct IOProc instead of opening beside it"
         )
+        XCTAssertNil(changed.get, "the take moved before the other microphone had sound")
+        let engineDevice = harness.fallback.currentDeviceUID()
+        harness.fallback.feed(tone(frequency: 880, frames: 4_800, rate: 48_000))
+        hardware.emitRunning([Float](repeating: 0, count: 30_000))
         await assertEventually(
-            { harness.recorder.sampleCount >= expectedA.count },
-            "segment A or its partial tail was lost at the move"
+            { changed.get == engineDevice },
+            "the take did not move to the other microphone"
         )
-        harness.fallback.feed(segmentB)
+        let beforeChosenAudio = harness.recorder.sampleCount
+        harness.fallback.feed(tone(frequency: 1_320, frames: 4_800, rate: 48_000))
         await assertEventually(
-            { harness.recorder.sampleCount > expectedA.count },
-            "segment B did not arrive on the engine"
+            { harness.recorder.sampleCount > beforeChosenAudio },
+            "no audio arrived on the other microphone after the move"
         )
         let recording = harness.recorder.stop()
         harness.recorder.drainForDirectCaptureTests()
         harness.standby.flush()
+        let safePrefix = Array(prefixReference.prefix(max(0, prefixReference.count - 300)))
+        XCTAssertGreaterThan(safePrefix.count, 1_000)
         XCTAssertEqual(
-            recording.samples,
-            expectedA + expectedB,
-            "the other built-in microphone lost, duplicated or reordered a block at the move"
+            Array(recording.samples.prefix(safePrefix.count)),
+            safePrefix,
+            "the other built-in microphone lost or reordered the audio heard before it opened"
         )
+        XCTAssertEqual(recording.deviceUID, engineDevice, "the take identity did not follow the other microphone")
+        XCTAssertGreaterThan(
+            recording.deviceRange.lowerBound, 0,
+            "the other microphone's range did not start after the first microphone's audio"
+        )
+        XCTAssertEqual(recording.deviceRange.upperBound, recording.sampleCount)
+        XCTAssertEqual(AppDelegate.calibrationTarget(for: recording), engineDevice)
+        harness.finish()
+        XCTAssertEqual(hardware.createCount, hardware.destroyCount)
+    }
+
+    private func headsetJackHardware(emitting: Bool = false) -> FakeAudioHardware {
+        let hardware = FakeAudioHardware()
+        hardware.setDevice(FakeAudioDevice(
+            id: 2,
+            uid: "headset-jack",
+            alive: true,
+            transport: kAudioDeviceTransportTypeBuiltIn,
+            streams: [202],
+            formats: [202: FakeAudioHardware.floatFormat()]
+        ))
+        if emitting {
+            hardware.autoEmitFrames = 64
+            hardware.autoEmitValue = 0
+        }
+        return hardware
+    }
+
+    func testABuiltInSearchSkipsADeviceWhoseHALReadFailsAndReportsOnlyWhenNoneIsFound() throws {
+        let hardware = headsetJackHardware()
+        let error = AudioHALError(operation: "test", status: -50)
+        hardware.failTransportByDevice[1] = error
+
+        switch DirectDeviceEligibility.resolveBuiltIn(hardware: hardware, preferring: 1) {
+        case .eligible(let target):
+            XCTAssertEqual(target.uid, "headset-jack", "the search did not skip the failing device")
+        default:
+            XCTFail("a HAL error on one device stopped the search for another built-in device")
+        }
+        switch DirectDeviceEligibility.resolveBuiltIn(hardware: hardware) {
+        case .eligible(let target):
+            XCTAssertEqual(target.uid, "headset-jack", "the search without a preference did not skip the failing device")
+        default:
+            XCTFail("a HAL error on one device stopped the unprimed search")
+        }
+
+        hardware.updateDevice(2) { $0.transport = kAudioDeviceTransportTypeBluetooth }
+        switch DirectDeviceEligibility.resolveBuiltIn(hardware: hardware, preferring: 1) {
+        case .hardwareError(let found):
+            XCTAssertEqual(found.status, -50, "the error of the skipped device was not reported")
+        default:
+            XCTFail("a search that found no built-in device did not report the HAL error")
+        }
+    }
+
+    func testTheChosenHeadsetJackGetsOneDirectSessionAndTheStandbyPreparesIt() async throws {
+        let hardware = headsetJackHardware(emitting: true)
+        hardware.setDefaultDevice(2)
+        let harness = DirectCaptureHarness(hardware: hardware)
+        harness.warm()
+        XCTAssertEqual(hardware.createCount, 1, "the warm did not create the standby")
+        guard case .direct(let warmTake) = harness.standby.beginTake(requestedDeviceUID: nil) else {
+            harness.finish()
+            return XCTFail("the press with a headset jack as default was not direct")
+        }
+        XCTAssertEqual(warmTake.uid, "headset-jack", "the standby was not created on the device the press would take")
+        XCTAssertEqual(warmTake.standby, .used, "the press did not use the standby the warm prepared")
+        XCTAssertTrue(warmTake.isChosenInput, "the headset jack was not the chosen input")
+        // Keep the borrowed handle for the harness shutdown; a recorder start
+        // below would otherwise need a second standby.
+        warmTake.engine.reset()
+        harness.standby.flush()
+
+        let box = ReportBox()
+        harness.recorder.start(deviceUID: nil) { box.set($0) }
+        await assertEventually({ box.report != nil }, "the direct start did not answer")
+        guard case .success? = box.report?.result else {
+            harness.standby.flush()
+            harness.finish()
+            return XCTFail("the headset jack start failed: \(String(describing: box.report))")
+        }
+        XCTAssertEqual(harness.recorder.lastStartTiming?.backend, .direct)
+        XCTAssertEqual(harness.fallback.startCount, 0, "the chosen headset jack opened a second session")
+        XCTAssertEqual(harness.log.fallbackLines.count, 0, "the chosen headset jack fell back")
+        let word = tone(frequency: 440, frames: 4_800, rate: 48_000)
+        hardware.emitRunning(word)
+        let zeroLead = [Float](repeating: 0, count: 64)
+        let expected = try pcm16(zeroingFirst30ms(zeroLead + word, rate: 48_000), rate: 48_000)
+        await assertEventually({ harness.recorder.sampleCount > 500 }, "no audio arrived from the headset jack")
+        let recording = harness.recorder.stop()
+        XCTAssertEqual(recording.samples, expected)
+        XCTAssertEqual(recording.deviceUID, "headset-jack")
+        harness.recorder.drainForDirectCaptureTests()
+        harness.standby.flush()
+        harness.finish()
+        XCTAssertEqual(hardware.createCount, hardware.destroyCount)
+    }
+
+    func testAnExplicitlyChosenHeadsetJackGetsOneDirectSessionEvenWhenItIsNotTheDefault() async throws {
+        let hardware = headsetJackHardware(emitting: true)
+        let harness = DirectCaptureHarness(hardware: hardware)
+        harness.warm()
+        let box = ReportBox()
+        harness.recorder.start(deviceUID: "headset-jack") { box.set($0) }
+        await assertEventually({ box.report != nil }, "the direct start did not answer")
+        guard case .success? = box.report?.result else {
+            harness.standby.flush()
+            harness.finish()
+            return XCTFail("the explicit headset jack start failed: \(String(describing: box.report))")
+        }
+        XCTAssertEqual(harness.recorder.lastStartTiming?.backend, .direct)
+        XCTAssertEqual(harness.fallback.startCount, 0, "the explicit headset jack opened a second session")
+        XCTAssertEqual(harness.log.fallbackLines.count, 0, "the explicit headset jack fell back")
+        XCTAssertEqual(hardware.runningProcCount, 1, "more than one IOProc ran for the chosen headset jack")
+        hardware.emitRunning(tone(frequency: 330, frames: 4_800, rate: 48_000))
+        await assertEventually({ harness.recorder.sampleCount > 500 }, "no audio arrived from the explicit headset jack")
+        let recording = harness.recorder.stop()
+        XCTAssertEqual(recording.deviceUID, "headset-jack")
+        harness.recorder.drainForDirectCaptureTests()
+        harness.standby.flush()
         harness.finish()
         XCTAssertEqual(hardware.createCount, hardware.destroyCount)
     }
@@ -2224,7 +2406,67 @@ final class DirectCaptureTests: XCTestCase {
         XCTAssertEqual(harness.hardware.createCount, harness.hardware.destroyCount)
     }
 
-    func testWarmDropsAndClearsStaleReadyEntriesOnBothBranches() throws {
+    func testTheStandbyWarmsTheBuiltInMicrophoneWhateverInputIsChosen() throws {
+        let hardware = FakeAudioHardware()
+        hardware.setDevice(FakeAudioDevice(
+            id: 2,
+            uid: "airpods",
+            alive: true,
+            transport: kAudioDeviceTransportTypeBluetooth,
+            streams: [202],
+            formats: [202: FakeAudioHardware.floatFormat()]
+        ))
+        hardware.setDefaultDevice(2)
+        let standby = StandbyMicrophone(hardware: hardware, isAuthorized: { true }, observesWake: false)
+        standby.warm()
+        standby.flush()
+        XCTAssertTrue(
+            standby.debugIsReady,
+            "the standby was not ready on the built-in microphone while AirPods were the default"
+        )
+        XCTAssertEqual(hardware.createCount, 1, "warming while AirPods were the default created no IOProc")
+        guard case .direct(let take) = standby.beginTake(requestedDeviceUID: nil) else {
+            standby.shutdown()
+            return XCTFail("the press did not offer the direct engine")
+        }
+        XCTAssertEqual(take.engine.currentDeviceUID(), "builtin-mic", "the direct engine was not on the built-in microphone")
+        XCTAssertFalse(take.isChosenInput, "the built-in microphone was taken for the AirPods the system chose")
+        take.engine.reset()
+        standby.flush()
+        XCTAssertTrue(standby.debugIsReady, "the returned IOProc did not become ready again")
+        XCTAssertEqual(hardware.createCount, 1, "the returned IOProc was replaced")
+
+        hardware.setDefaultDevice(1)
+        guard case .direct(let chosen) = standby.beginTake(requestedDeviceUID: nil) else {
+            standby.shutdown()
+            return XCTFail("the press with the built-in microphone as the default was not direct")
+        }
+        XCTAssertTrue(chosen.isChosenInput, "the built-in microphone was not reported as the system default")
+        chosen.engine.reset()
+        standby.flush()
+
+        hardware.setDefaultDevice(2)
+        guard case .direct(let explicit) = standby.beginTake(requestedDeviceUID: "builtin-mic") else {
+            standby.shutdown()
+            return XCTFail("the press naming the built-in microphone was not direct")
+        }
+        XCTAssertTrue(explicit.isChosenInput, "the explicitly chosen built-in microphone was not reported as chosen")
+        explicit.engine.reset()
+        standby.flush()
+
+        guard case .direct(let other) = standby.beginTake(requestedDeviceUID: "airpods") else {
+            standby.shutdown()
+            return XCTFail("the press naming AirPods did not offer the built-in microphone")
+        }
+        XCTAssertFalse(other.isChosenInput, "explicit AirPods were reported as the built-in microphone")
+        other.engine.reset()
+        standby.flush()
+        standby.shutdown()
+        XCTAssertEqual(hardware.createCount, hardware.destroyCount)
+        XCTAssertTrue(hardware.violations.isEmpty, "the fake HAL recorded violations: \(hardware.violations)")
+    }
+
+    func testWarmKeepsTheStandbyWhateverIsChosenAndRecreatesItOnAFormatChange() throws {
         let hardware = FakeAudioHardware()
         hardware.setDevice(FakeAudioDevice(
             id: 2,
@@ -2235,35 +2477,31 @@ final class DirectCaptureTests: XCTestCase {
             formats: [202: FakeAudioHardware.floatFormat()]
         ))
         let standby = StandbyMicrophone(hardware: hardware, isAuthorized: { true }, observesWake: false)
-        standby.warm(configuredUID: nil)
+        standby.warm()
         standby.flush()
         XCTAssertTrue(standby.debugIsReady)
         XCTAssertEqual(hardware.createCount, 1)
 
-        // Branch 1: the chosen microphone is now a USB one (ineligible).
-        standby.warm(configuredUID: "usb-mic")
+        // Another input chosen leaves the built-in microphone's standby alone.
+        standby.warm()
         standby.flush()
-        XCTAssertFalse(standby.debugIsReady, "the built-in standby survived an ineligible choice")
-        XCTAssertEqual(hardware.destroyCount, 1, "the dropped standby was not destroyed")
-        standby.warm(configuredUID: nil)
-        standby.flush()
-        XCTAssertTrue(standby.debugIsReady, "the built-in standby was not recreated")
-        XCTAssertEqual(hardware.createCount, 2, "the stale standby was handed out again")
-        XCTAssertEqual(hardware.destroyCount, 1)
-        guard case .direct(let first) = standby.beginTake(requestedDeviceUID: nil) else {
-            return XCTFail("the press was not direct after the stale drop")
+        XCTAssertTrue(standby.debugIsReady, "the built-in standby was dropped for another input")
+        XCTAssertEqual(hardware.createCount, 1, "a warm with another input created another IOProc")
+        guard case .direct(let first) = standby.beginTake(requestedDeviceUID: "usb-mic") else {
+            return XCTFail("the press did not offer the built-in microphone")
         }
+        XCTAssertFalse(first.isChosenInput, "the USB microphone was taken for the built-in one")
         first.engine.reset()
         standby.flush()
         XCTAssertTrue(standby.debugIsReady, "the stopped IOProc did not become ready again")
 
-        // Branch 2: the ready target no longer matches the device's format.
+        // The ready target no longer matches the device's format.
         hardware.setFormat(FakeAudioHardware.floatFormat(rate: 44_100), forStream: 101)
-        standby.warm(configuredUID: nil)
+        standby.warm()
         standby.flush()
         XCTAssertTrue(standby.debugIsReady, "the mismatched standby was not recreated")
-        XCTAssertEqual(hardware.createCount, 3, "the mismatched standby was kept")
-        XCTAssertEqual(hardware.destroyCount, 2, "the mismatched standby was not destroyed")
+        XCTAssertEqual(hardware.createCount, 2, "the mismatched standby was kept")
+        XCTAssertEqual(hardware.destroyCount, 1, "the mismatched standby was not destroyed")
         guard case .direct(let second) = standby.beginTake(requestedDeviceUID: nil) else {
             return XCTFail("the press was not direct after the format change")
         }
@@ -2396,7 +2634,7 @@ final class DirectCaptureTests: XCTestCase {
     func testConsumerStopIsBoundedWhileATapBlockIsBlockedAndKeepsTheRingAlive() async throws {
         let hardware = FakeAudioHardware()
         let standby = StandbyMicrophone(hardware: hardware, isAuthorized: { true }, observesWake: false)
-        standby.warm(configuredUID: nil)
+        standby.warm()
         standby.flush()
         guard case .direct(let take) = standby.beginTake(requestedDeviceUID: nil) else {
             standby.shutdown()

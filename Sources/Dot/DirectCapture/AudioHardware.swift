@@ -51,6 +51,7 @@ final class AudioIOProcHandle: @unchecked Sendable {
 /// touches CoreAudio.
 protocol AudioHardware: AnyObject, Sendable {
     func defaultInputDevice() throws(AudioHALError) -> AudioDeviceID?
+    func deviceList() throws(AudioHALError) -> [AudioDeviceID]
     func deviceID(forUID uid: String) throws(AudioHALError) -> AudioDeviceID?
     func deviceUID(_ device: AudioDeviceID) throws(AudioHALError) -> String?
     func isAlive(_ device: AudioDeviceID) throws(AudioHALError) -> Bool
@@ -79,6 +80,10 @@ final class LiveAudioHardware: AudioHardware, @unchecked Sendable {
 
     func defaultInputDevice() throws(AudioHALError) -> AudioDeviceID? {
         try CoreAudioInput.halDefaultInputDevice()
+    }
+
+    func deviceList() throws(AudioHALError) -> [AudioDeviceID] {
+        try CoreAudioInput.halDeviceList()
     }
 
     func deviceID(forUID uid: String) throws(AudioHALError) -> AudioDeviceID? {

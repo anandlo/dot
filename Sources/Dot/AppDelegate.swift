@@ -489,7 +489,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The device list is enumerated once, on the catalog's own queue, so the
         // launch card, the menu and the press only ever read the answer.
         MicrophoneCatalog.warm()
-        DirectCaptureRuntime.warm(configuredUID: config.microphoneDeviceUID)
+        DirectCaptureRuntime.warm()
         heartbeat.start()
         busyTracker.start()
         FrameDropMonitor.shared.start()
@@ -526,9 +526,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 loadConfiguration()
             }
         }
-        // The configured microphone is what the press will record from, so the
-        // standby is warmed for it once the configuration is known.
-        DirectCaptureRuntime.warm(configuredUID: config.microphoneDeviceUID)
+        DirectCaptureRuntime.warm()
         applyAppearance()
         // The material the app already has is not a change: only a pick shows a
         // preview, or every unrelated setting would flash the island.
@@ -2224,11 +2222,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     "speech_dbfs": entry.speechDBFS.map(LogValue.double) ?? .null,
                 ])
             },
-            observe: { samples, peak, device, book, at in
+            observe: { recording, device, book, at in
                 await Task.detached(priority: .userInitiated) {
-                    stopCalibrationLearning(
+                    let samples = recording.deviceSamples
+                    return stopCalibrationLearning(
                         samples: samples,
-                        peakDBFS: peak,
+                        peakDBFS: AudioLevel.peakDBFS(samples: samples),
                         deviceUID: device,
                         book: book,
                         at: at
@@ -2351,16 +2350,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// samples are never scaled, filtered or gated, so the WAV a provider
     /// receives is byte for byte the WAV it would have received before the
     /// calibration existed.
-    /// The device a finished take's calibration belongs to, if any.
+    /// The device a finished take's calibration belongs to.
     ///
-    /// A take that ran on two devices has no single microphone to teach: its
-    /// floor and its peak are a mixture, so nothing is folded for it. A take
-    /// whose device was never named has nothing to file against. The decision is
-    /// made from the take alone, which is what keeps a stale `recordingDeviceUID`
-    /// out of the calibration book.
+    /// A take whose device was never named has nothing to file against. A take
+    /// that changed input devices teaches only the range its last device
+    /// recorded; the decision is made from the take alone, which is what keeps a
+    /// stale `recordingDeviceUID` out of the calibration book.
     nonisolated static func calibrationTarget(for recording: Recorder.Recording) -> String? {
-        guard !recording.spannedDevices else { return nil }
-        return recording.deviceUID
+        recording.deviceUID
     }
 
     /// Whether a claimed stop still owns the card it took.
@@ -2378,10 +2375,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func learn(from recording: Recorder.Recording) {
+        let samples = recording.deviceSamples
         guard let device = Self.calibrationTarget(for: recording),
               let observation = MicrophoneCalibrationBook.observation(
-                  samples: recording.samples,
-                  peakDBFS: recording.peakDBFS
+                  samples: samples,
+                  peakDBFS: AudioLevel.peakDBFS(samples: samples)
               )
         else { return }
         let book = MicrophoneCalibrationBook.folding(
@@ -2484,7 +2482,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let prepared = await LiveTranscriptionAnalyzer.shared.prepare(
                     ledger: currentLedger,
                     sampleCount: sampleCount,
-                    store: self.recorder.takeStore,
+                    store: self.recorder.takeSampleSource,
                     noiseFloorDBFS: self.silenceFloorDBFS
                 )
                 guard !Task.isCancelled, self.state == .recording, !self.quitPending else { return }
@@ -2574,7 +2572,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// after Stop, Escape, quit or a new take is dropped.
     @available(macOS 26.0, *)
     private func startAppleLivePreview(provider: any Provider) {
-        guard let store = recorder.takeStore else {
+        guard let store = recorder.takeSampleSource else {
             Log.shared.info("live.apple.ended", [
                 "reason": .string("setup"),
                 "results": .int(applePreviewResultCount),
@@ -3680,7 +3678,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         config.microphoneDeviceUID = id
         saveConfiguration()
-        DirectCaptureRuntime.warm(configuredUID: id)
         refreshMenu()
         let name = MicrophoneDirectory.options(
             devices: MicrophoneCatalog.devices(),
@@ -4138,7 +4135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let status = Self.describe(AVCaptureDevice.authorizationStatus(for: .audio))
         Log.shared.info("microphone.status", ["status": .string(status)])
-        DirectCaptureRuntime.warm(configuredUID: config.microphoneDeviceUID)
+        DirectCaptureRuntime.warm()
         return status
     }
 
@@ -4253,7 +4250,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.applyCalibration(for: MicrophoneCatalog.recordingDeviceUID(
                         configured: self.config.microphoneDeviceUID
                     ))
-                    DirectCaptureRuntime.warm(configuredUID: self.config.microphoneDeviceUID)
                 }
                 // Asking for a material or visualizer is asking to see it; defer by
                 // one runloop turn so the Settings click completes before HUD creation.

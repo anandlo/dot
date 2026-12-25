@@ -131,10 +131,13 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
     var failStop: AudioHALError?
     var failDestroy: AudioHALError?
     var failDefaultInput: AudioHALError?
+    var failDeviceList: AudioHALError?
     var failTranslate: AudioHALError?
     var failUID: AudioHALError?
     var failAlive: AudioHALError?
     var failTransport: AudioHALError?
+    /// Fails a transport read for one device only, for a search that must skip it.
+    var failTransportByDevice: [AudioDeviceID: AudioHALError] = [:]
     var failInputStreams: AudioHALError?
     var failStreamFormat: AudioHALError?
     var failBufferFrameSize: AudioHALError?
@@ -162,6 +165,12 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
     func holdStop(on gate: DispatchSemaphore) {
         lock.lock()
         stopGate = gate
+        lock.unlock()
+    }
+    /// Lets later stops pass without waiting for the gate a test held earlier.
+    func clearStopHold() {
+        lock.lock()
+        stopGate = nil
         lock.unlock()
     }
 
@@ -491,6 +500,17 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         return device
     }
 
+    func deviceList() throws(AudioHALError) -> [AudioDeviceID] {
+        noteCall("deviceList")
+        lock.lock()
+        let error = failDeviceList
+        let devices = self.devices.keys.sorted()
+        lock.unlock()
+        if let error { throw error }
+        fireHook("deviceList")
+        return devices
+    }
+
     func deviceID(forUID uid: String) throws(AudioHALError) -> AudioDeviceID? {
         noteCall("deviceID")
         lock.lock()
@@ -527,7 +547,7 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
     func transportType(_ device: AudioDeviceID) throws(AudioHALError) -> UInt32 {
         noteCall("transportType")
         lock.lock()
-        let error = failTransport
+        let error = failTransportByDevice[device] ?? failTransport
         let transport = devices[device]?.transport
         lock.unlock()
         if let error { throw error }
@@ -751,6 +771,12 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
     private var startCountStorage = 0
     private var stopCountStorage = 0
     private var installCountStorage = 0
+    private var startDelay: TimeInterval = 0
+    private var startGate: DispatchSemaphore?
+    private var failStartOnce = false
+    private var followsSelection = true
+    private var isRunningDelay: TimeInterval = 0
+    private var isRunningCalls = 0
 
     var startCount: Int {
         lock.lock()
@@ -769,7 +795,14 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
         defer { lock.unlock() }
         return installCountStorage
     }
-    private var deviceUID = "engine-device"
+
+    var hasTap: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return tapBlock != nil
+    }
+
+    private var deviceUID: String? = "engine-device"
     private let identity = NSObject()
 
     init(rate: Double = 48_000, channels: Int = 1) {
@@ -789,6 +822,39 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Keeps the engine on one device regardless of what a start selects.
+    func holdDevice(_ uid: String?) {
+        lock.lock()
+        deviceUID = uid
+        followsSelection = false
+        lock.unlock()
+    }
+
+    func resumeSelection() {
+        lock.lock()
+        followsSelection = true
+        lock.unlock()
+    }
+
+    func setStartDelay(_ delay: TimeInterval) {
+        lock.lock()
+        startDelay = delay
+        lock.unlock()
+    }
+
+    /// Holds the next start on its caller's queue until the gate is opened.
+    func holdNextStart(on gate: DispatchSemaphore) {
+        lock.lock()
+        startGate = gate
+        lock.unlock()
+    }
+
+    func failNextStart() {
+        lock.lock()
+        failStartOnce = true
+        lock.unlock()
+    }
+
     func setFormat(rate: Double) {
         lock.lock()
         format = AVAudioFormat(
@@ -802,7 +868,7 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
 
     func selectInputDevice(uid: String) throws {
         lock.lock()
-        deviceUID = uid
+        if followsSelection { deviceUID = uid }
         lock.unlock()
     }
 
@@ -885,6 +951,16 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
 
     func start() throws {
         lock.lock()
+        let delay = startDelay
+        let gate = startGate
+        startGate = nil
+        let fails = failStartOnce
+        failStartOnce = false
+        lock.unlock()
+        if delay > 0 { Thread.sleep(forTimeInterval: delay) }
+        _ = gate?.wait(timeout: .now() + 5)
+        if fails { throw Refused() }
+        lock.lock()
         startCountStorage += 1
         running = true
         lock.unlock()
@@ -903,7 +979,27 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Makes `isRunning` block for one rebuild, standing in for `AVAudioEngine`
+    /// asking its graph while the device changes.
+    func setIsRunningDelay(_ delay: TimeInterval) {
+        lock.lock()
+        isRunningDelay = delay
+        lock.unlock()
+    }
+
+    /// How many times an engine asked whether it was running.
+    var isRunningCallCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return isRunningCalls
+    }
+
     var isRunning: Bool {
+        lock.lock()
+        let delay = isRunningDelay
+        isRunningCalls += 1
+        lock.unlock()
+        if delay > 0 { Thread.sleep(forTimeInterval: delay) }
         lock.lock()
         defer { lock.unlock() }
         return running
@@ -980,7 +1076,13 @@ final class DirectCaptureHarness {
     init(
         hardware: FakeAudioHardware = FakeAudioHardware(),
         observesWake: Bool = false,
-        authorized: @escaping @Sendable () -> Bool = { true }
+        authorized: @escaping @Sendable () -> Bool = { true },
+        deliver: @escaping @Sendable (@escaping @MainActor @Sendable () -> Void) -> Void = {
+            MainThreadTick.run($0)
+        },
+        now: @escaping @Sendable () -> TimeInterval = { CACurrentMediaTime() },
+        afterAdmission: (@Sendable () -> Void)? = nil,
+        afterHandle: (@Sendable () -> Void)? = nil
     ) {
         let wakeCenter = NotificationCenter()
         let previousCatalog = MicrophoneCatalog.cache
@@ -1009,9 +1111,14 @@ final class DirectCaptureHarness {
         self.recorder = Recorder(environment: Recorder.Environment(
             makeEngine: { fallback },
             isAuthorized: authorized,
-            deliver: { MainThreadTick.run($0) },
+            deliver: deliver,
             logWarning: { event, fields in log.record(event, fields) },
-            afterHandle: { counter.increment() },
+            now: now,
+            afterAdmission: afterAdmission,
+            afterHandle: {
+                counter.increment()
+                afterHandle?()
+            },
             directCapture: standby
         ))
     }
@@ -1019,8 +1126,8 @@ final class DirectCaptureHarness {
     var handledBuffers: Int { counter.value }
 
     /// Warms the standby and waits for the queue to settle.
-    func warm(configuredUID: String? = nil) {
-        standby.warm(configuredUID: configuredUID)
+    func warm() {
+        standby.warm()
         standby.flush()
     }
 
