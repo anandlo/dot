@@ -455,12 +455,6 @@ final class PaletteController {
     /// The panel itself. The test reads it; the app never does.
     var debugPanel: NSPanel { panel }
 
-    /// The query currently typed. The test reads it; the app never does.
-    var debugQuery: String { model.query }
-
-    /// How many rows the current query produced.
-    var debugRowCount: Int { model.rows.count }
-
     /// The row that is chosen. The test reads it; the app never does.
     var debugSelectedText: String? { model.selectedRow?.text }
 

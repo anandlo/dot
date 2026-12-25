@@ -201,7 +201,7 @@ final class SmokeTests: XCTestCase {
 
     func testTheHostedProviderOffersSetAPIKeyInTheMenu() {
         // This is the same MenuProvider snapshot AppDelegate builds from
-        // requiresCredential, with no Keychain read: the OpenAI-compatible
+        // the provider presets, with no Keychain read: the OpenAI-compatible
         // provider must advertise its key path in the Provider submenu.
         let state = MenuState(
             providers: [

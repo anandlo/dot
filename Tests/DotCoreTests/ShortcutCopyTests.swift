@@ -73,10 +73,8 @@ final class ShortcutCopyTests: XCTestCase {
         )
     }
 
-    func testTheSpelledFormFollowsTheCombination() {
+    func testTheLabelFollowsTheCombination() {
         XCTAssertEqual(Hotkey.defaultRecord.label, "⌥⌘D")
-        XCTAssertEqual(Hotkey.defaultRecord.spelledOut, "Option Command D")
-        XCTAssertEqual(Hotkey.defaultPaste.spelledOut, "Option Command V")
 
         // A binding the user made: control and shift, with a letter.
         let rebound = Hotkey(
@@ -88,10 +86,9 @@ final class ShortcutCopyTests: XCTestCase {
             )
         )
         XCTAssertEqual(rebound.label, "⌃⇧R")
-        XCTAssertEqual(rebound.spelledOut, "Control Shift R")
 
-        // The two forms describe the same binding, which is the whole point: one
-        // is for the eye and one is for the ear, and neither is written by hand.
+        // The shipped label is the one the parts make; it is not written by
+        // hand.
         XCTAssertEqual(
             Hotkey.makeLabel(keyCode: 2, modifiers: HotkeyModifiers.mask(.option, .command)),
             Hotkey.defaultRecord.label

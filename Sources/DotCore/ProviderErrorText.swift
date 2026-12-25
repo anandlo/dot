@@ -59,6 +59,20 @@ public enum ProviderErrorText {
         return String(trimmed.prefix(maximumCharacters - 1)) + "…"
     }
 
+    /// The message of an OpenAI-shaped error body, unsanitized: a non-empty
+    /// `error.message`, else a non-empty top-level `message`.
+    static func openAIMessage(in object: [String: Any]) -> String? {
+        if let error = object["error"] as? [String: Any],
+           let message = error["message"] as? String,
+           !message.isEmpty {
+            return message
+        }
+        if let message = object["message"] as? String, !message.isEmpty {
+            return message
+        }
+        return nil
+    }
+
     /// The message the card and the log repeat for an over-sized answer.
     public static var oversizedAnswer: String {
         "the service sent more than Dot accepts"

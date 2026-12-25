@@ -17,7 +17,6 @@ public struct MicrophoneDevice: Equatable, Sendable {
     /// made of other devices, not a microphone.
     public let isAggregate: Bool
 
-    /// Creates a descriptor.
     public init(uid: String, name: String, isAggregate: Bool = false) {
         self.uid = uid
         self.name = name
@@ -32,7 +31,6 @@ public struct MicrophoneOption: Equatable, Sendable {
     /// The words a person reads. Never a UID.
     public let name: String
 
-    /// Creates an option.
     public init(uid: String?, name: String) {
         self.uid = uid
         self.name = name

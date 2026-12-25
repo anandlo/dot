@@ -15,20 +15,6 @@ public struct DeepgramProvider: Provider {
     /// The flagship model Dot asks for when the configuration names none.
     public static let defaultModel = "nova-3"
 
-    /// Selectable Deepgram speech-to-text models.
-    public static let supportedModels: [(id: String, title: String, detail: String)] = [
-        ("nova-3", "Nova-3 (Latest Flagship)", "Highest accuracy, multilingual & keyterm support"),
-        ("nova-3-general", "Nova-3 General", "Optimized for everyday conversational speech"),
-        ("nova-3-medical", "Nova-3 Medical", "Clinical & medical terminology specialist"),
-        ("nova-2", "Nova-2", "Fast, low-latency universal speech model"),
-        ("nova-2-meeting", "Nova-2 Meeting", "Multi-speaker meetings & room audio"),
-        ("nova-2-phonecall", "Nova-2 Phonecall", "Narrowband & telephony audio"),
-        ("nova-2-finance", "Nova-2 Finance", "Financial & earnings terminology"),
-        ("nova-2-conversationalai", "Nova-2 Conversational AI", "Voice agents & turn-taking"),
-        ("enhanced", "Enhanced", "High-accuracy legacy tier"),
-        ("base", "Base", "Standard lightweight tier"),
-    ]
-
     /// The base URL of the service, e.g. `https://api.deepgram.com/v1`.
     public let baseURL: URL
     /// The Deepgram API key, when the Keychain has one.
@@ -45,8 +31,6 @@ public struct DeepgramProvider: Provider {
     /// Whether Zero Data Retention (ZDR) is requested (Model Improvement Program opt-out).
     public let zeroDataRetention: Bool
 
-    /// Deepgram requires an API key.
-    public var requiresCredential: Bool { true }
     /// One request carries at most thirty seconds of audio by default.
     public var maxSegmentSeconds: Int { 30 }
 
@@ -55,7 +39,6 @@ public struct DeepgramProvider: Provider {
     /// How long the one request that proves the key may take.
     private let verificationTimeout: TimeInterval
 
-    /// Creates a Deepgram provider.
     public init(
         baseURL: URL = DeepgramProvider.defaultBaseURL,
         apiKey: String? = nil,

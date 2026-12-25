@@ -103,19 +103,6 @@ enum DotMain {
             }
         }
 
-        // The card is drawn as a film and the process exits: one deterministic
-        // frame per tick of a fixed clock, so the recording needs no screen.
-        if let directory = DemoRender.requestedDirectory() {
-            application.setActivationPolicy(.prohibited)
-            do {
-                try DemoRender.renderAll(to: directory)
-                exit(0)
-            } catch {
-                FileHandle.standardError.write(Data("Demo render failed: \(error)\n".utf8))
-                exit(1)
-            }
-        }
-
         // The About page's matrix motion is rendered to a directory and the
         // process exits. No window is created and nothing is ordered front.
         if let directory = UIPreview.requestedMotionDirectory() {
@@ -166,5 +153,29 @@ enum DotMain {
         application.setActivationPolicy(.accessory)
         application.mainMenu = EditMenu.makeMainMenu()
         application.run()
+    }
+}
+
+/// A launch that renders images into a directory and exits, asked for by
+/// `argument <directory>` or by an environment variable.
+@MainActor
+protocol DirectoryRender {
+    static var argument: String { get }
+    static var environmentKey: String { get }
+}
+
+extension DirectoryRender {
+    /// The directory the render was asked for, if any.
+    static func requestedDirectory(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        arguments: [String] = CommandLine.arguments
+    ) -> URL? {
+        if let index = arguments.firstIndex(of: argument), index + 1 < arguments.count {
+            return URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
+        }
+        if let value = DotMigration.environment(environmentKey, in: environment) {
+            return URL(fileURLWithPath: value, isDirectory: true)
+        }
+        return nil
     }
 }

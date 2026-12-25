@@ -27,24 +27,6 @@ func perAppFormatDelivery(
     )
 }
 
-/// The pasteboard operations the last step of a delivery needs.
-///
-/// AppDelegate supplies the system pasteboard; a test supplies one that
-/// records what was on it when the paste keystroke was posted.
-struct DeliveryPasteboard {
-    var copy: (String) -> Void
-    var pasteCommand: () -> Bool
-    var restore: (String, String) -> Void
-
-    @MainActor static func live(restore: @escaping (String, String) -> Void) -> DeliveryPasteboard {
-        DeliveryPasteboard(
-            copy: Paste.copy,
-            pasteCommand: Paste.pasteCommand,
-            restore: restore
-        )
-    }
-}
-
 /// The result of one delivery, including what the guard decided.
 struct DispatchedTranscript {
     let grammar: OutputGrammar.Result?
@@ -54,79 +36,12 @@ struct DispatchedTranscript {
     let anchor: InsertionAnchor?
 }
 
-/// Runs a finished transcript through the paste guard and the final paste.
+/// Runs a finished transcript through the paste guard and the final paste,
+/// without blocking the main thread on the focus capture or the keystroke.
 ///
-/// The order of operations matches the app's delivery path: the original words
-/// go on the clipboard before the guard, the insertion goes on it only when a
-/// paste is allowed, and the original words are restored after a successful
-/// paste of a rewritten transcript.
-func dispatchTranscript(
-    transcript: String,
-    config: DotConfig,
-    atPress: FrontmostApp?,
-    atDelivery: () -> FrontmostApp?,
-    accessibilityGranted: () -> Bool,
-    ownBundleIdentifier: String,
-    shouldCaptureAnchor: () -> Bool,
-    captureAnchor: (String) -> InsertionAnchor?,
-    pasteboard: DeliveryPasteboard
-) -> DispatchedTranscript {
-    let formatted = perAppFormatDelivery(
-        for: transcript,
-        config: config,
-        frontmostBundleIdentifier: atPress?.bundleIdentifier
-    )
-    let plan = formatted.plan
-    pasteboard.copy(plan.clipboard)
-    let capture = shouldCaptureAnchor()
-    let decision = PasteDecision.decide(
-        atPress: atPress,
-        atDelivery: atDelivery(),
-        accessibilityGranted: accessibilityGranted(),
-        autoPasteEnabled: config.autoPaste,
-        ownBundleIdentifier: ownBundleIdentifier
-    )
-
-    switch decision {
-    case .paste:
-        let rewritten = plan.insertion != plan.clipboard
-        if rewritten {
-            pasteboard.copy(plan.insertion)
-        }
-        let anchor = capture ? captureAnchor(plan.insertion) : nil
-        guard pasteboard.pasteCommand() else {
-            pasteboard.copy(plan.clipboard)
-            return DispatchedTranscript(
-                grammar: formatted.grammar,
-                plan: plan,
-                decision: decision,
-                delivery: .copied,
-                anchor: nil
-            )
-        }
-        if rewritten {
-            pasteboard.restore(plan.clipboard, plan.insertion)
-        }
-        return DispatchedTranscript(
-            grammar: formatted.grammar,
-            plan: plan,
-            decision: decision,
-            delivery: .pasted,
-            anchor: anchor
-        )
-    case .copy:
-        return DispatchedTranscript(
-            grammar: formatted.grammar,
-            plan: plan,
-            decision: decision,
-            delivery: .copied,
-            anchor: nil
-        )
-    }
-}
-
-/// Asynchronous variant of ``dispatchTranscript`` that captures focus and posts
-/// the paste keystroke without blocking the main thread.
+/// The original words go on the clipboard before the guard, the insertion goes
+/// on it only when a paste is allowed, and the original words are restored
+/// after a successful paste of a rewritten transcript.
 @MainActor
 func dispatchTranscriptAsync(
     transcript: String,

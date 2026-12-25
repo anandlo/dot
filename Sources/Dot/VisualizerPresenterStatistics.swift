@@ -12,11 +12,11 @@ enum VisualizerPresenterSurface: String, Sendable {
 
 /// The visualizer's frames, measured where they reach the screen.
 ///
-/// The owner judges the visualizer by his own takes, so each take ends with one
-/// `visualizer.presenter.frames` line: how many frames the display reported
-/// presented, how evenly they arrived, how long drawing them took and how many
-/// were skipped. Presentation is reported by Metal on a thread of its own and
-/// drawing by the visualizer's thread, so every record takes a lock.
+/// Each take ends with one `visualizer.presenter.frames` line: how many frames
+/// the display reported presented, how evenly they arrived, how long drawing
+/// them took and how many were skipped. Presentation is reported by Metal on a
+/// thread of its own and drawing by the visualizer's thread, so every record
+/// takes a lock.
 ///
 /// It also keeps the process-wide count of presented frames that the main
 /// thread's watchdogs read across a gap (see ``presentedFrames``).

@@ -186,6 +186,7 @@ final class PerAppFormatDeliveryTests: XCTestCase {
         FrontmostApp(processIdentifier: processIdentifier, bundleIdentifier: bundleID)
     }
 
+    @MainActor
     private func dispatched(
         transcript: String,
         config: DotConfig,
@@ -194,8 +195,8 @@ final class PerAppFormatDeliveryTests: XCTestCase {
         recorder: PasteboardRecorder,
         shouldCaptureAnchor: Bool = true,
         anchor: InsertionAnchor? = nil
-    ) -> DispatchedTranscript {
-        dispatchTranscript(
+    ) async -> DispatchedTranscript {
+        await dispatchTranscriptAsync(
             transcript: transcript,
             config: config,
             atPress: atPress,
@@ -208,7 +209,9 @@ final class PerAppFormatDeliveryTests: XCTestCase {
                 recorder.events.append("captureAnchor:\(text)")
                 return anchor
             },
-            pasteboard: recorder.pasteboard
+            copy: recorder.copy,
+            pasteCommand: recorder.pasteCommand,
+            restore: recorder.restore(_:after:)
         )
     }
 
@@ -232,11 +235,12 @@ final class PerAppFormatDeliveryTests: XCTestCase {
         )
     }
 
-    func testDispatchPastesTheFormattedInsertionAndRestoresTheOriginalClipboard() throws {
+    @MainActor
+    func testDispatchPastesTheFormattedInsertionAndRestoresTheOriginalClipboard() async throws {
         let config = try loadedConfig(enabled: true)
         let recorder = PasteboardRecorder()
         let pressed = app("com.tinyspeck.slackmacgap")
-        let result = dispatched(
+        let result = await dispatched(
             transcript: transcript,
             config: config,
             atPress: pressed,
@@ -264,10 +268,11 @@ final class PerAppFormatDeliveryTests: XCTestCase {
         XCTAssertEqual(HistoryStore.adding(result.plan.clipboard, at: Date(), to: []).first?.text, transcript)
     }
 
-    func testDispatchCopiesTheOriginalWhenTheFrontmostAppChanges() throws {
+    @MainActor
+    func testDispatchCopiesTheOriginalWhenTheFrontmostAppChanges() async throws {
         let config = try loadedConfig(enabled: true)
         let recorder = PasteboardRecorder()
-        let result = dispatched(
+        let result = await dispatched(
             transcript: transcript,
             config: config,
             atPress: app("com.tinyspeck.slackmacgap"),
@@ -285,12 +290,13 @@ final class PerAppFormatDeliveryTests: XCTestCase {
         XCTAssertEqual(recorder.finalClipboard, transcript)
     }
 
-    func testDispatchPastesTheSameAppOverrideIntoTheFinalInsertion() throws {
+    @MainActor
+    func testDispatchPastesTheSameAppOverrideIntoTheFinalInsertion() async throws {
         let bundleID = "com.apple.dt.Xcode"
         let config = try loadedConfig(enabled: true, overrides: [bundleID: .document])
         let recorder = PasteboardRecorder()
         let pressed = app(bundleID)
-        let result = dispatched(
+        let result = await dispatched(
             transcript: transcript,
             config: config,
             atPress: pressed,
@@ -312,12 +318,13 @@ final class PerAppFormatDeliveryTests: XCTestCase {
         XCTAssertEqual(recorder.finalClipboard, transcript)
     }
 
-    func testFailedPasteRecopiesTheOriginalAndSchedulesNoRestore() throws {
+    @MainActor
+    func testFailedPasteRecopiesTheOriginalAndSchedulesNoRestore() async throws {
         let config = try loadedConfig(enabled: true)
         let recorder = PasteboardRecorder()
         recorder.pasteSucceeds = false
         let pressed = app("com.tinyspeck.slackmacgap")
-        let result = dispatched(
+        let result = await dispatched(
             transcript: transcript,
             config: config,
             atPress: pressed,
@@ -342,7 +349,8 @@ final class PerAppFormatDeliveryTests: XCTestCase {
         XCTAssertEqual(recorder.events[pasteIndex], "pasteCommand:failed")
     }
 
-    func testUnformattedInsertionPastesTheOriginalOnceWithoutRestore() throws {
+    @MainActor
+    func testUnformattedInsertionPastesTheOriginalOnceWithoutRestore() async throws {
         var cases: [(String, DotConfig)] = []
         cases.append(("formatting off", try loadedConfig(enabled: false)))
         cases.append((
@@ -353,7 +361,7 @@ final class PerAppFormatDeliveryTests: XCTestCase {
         for (name, config) in cases {
             let recorder = PasteboardRecorder()
             let pressed = app("com.apple.dt.Xcode")
-            let result = dispatched(
+            let result = await dispatched(
                 transcript: transcript,
                 config: config,
                 atPress: pressed,
@@ -374,12 +382,13 @@ final class PerAppFormatDeliveryTests: XCTestCase {
         }
     }
 
-    func testAnchorCapturePrecedesPasteCommandAndReturnsTheCapturedAnchor() throws {
+    @MainActor
+    func testAnchorCapturePrecedesPasteCommandAndReturnsTheCapturedAnchor() async throws {
         let config = try loadedConfig(enabled: true)
         let recorder = PasteboardRecorder()
         let sentinel = sentinelAnchor(for: chatInsertion)
         let pressed = app("com.tinyspeck.slackmacgap")
-        let result = dispatched(
+        let result = await dispatched(
             transcript: transcript,
             config: config,
             atPress: pressed,
@@ -405,11 +414,12 @@ final class PerAppFormatDeliveryTests: XCTestCase {
         ])
     }
 
-    func testDisabledAnchorCaptureDoesNotCallTheAnchorProvider() throws {
+    @MainActor
+    func testDisabledAnchorCaptureDoesNotCallTheAnchorProvider() async throws {
         let config = try loadedConfig(enabled: true)
         let recorder = PasteboardRecorder()
         let pressed = app("com.tinyspeck.slackmacgap")
-        let result = dispatched(
+        let result = await dispatched(
             transcript: transcript,
             config: config,
             atPress: pressed,
@@ -448,9 +458,9 @@ final class PerAppFormatDeliveryTests: XCTestCase {
                     deliveryTask?.cancel()
                     return nil
                 },
-                copy: { text in recorder.pasteboard.copy(text) },
-                pasteCommand: { recorder.pasteboard.pasteCommand() },
-                restore: { text, insertion in recorder.pasteboard.restore(text, insertion) }
+                copy: recorder.copy,
+                pasteCommand: recorder.pasteCommand,
+                restore: recorder.restore(_:after:)
             )
         }
 
@@ -474,28 +484,23 @@ private final class PasteboardRecorder {
     var anchorCaptures: [String] = []
     var events: [String] = []
 
-    var pasteboard: DeliveryPasteboard {
-        DeliveryPasteboard(
-            copy: { [weak self] text in
-                guard let self else { return }
-                self.copies.append(text)
-                self.events.append("copy:\(text)")
-            },
-            pasteCommand: { [weak self] in
-                guard let self else { return false }
-                self.pasteCommands += 1
-                self.events.append(self.pasteSucceeds ? "pasteCommand:ok" : "pasteCommand:failed")
-                if self.pasteSucceeds {
-                    self.pastedText = self.copies.last
-                }
-                return self.pasteSucceeds
-            },
-            restore: { [weak self] text, insertion in
-                guard let self else { return }
-                self.scheduledRestores.append((text, insertion))
-                self.events.append("restoreScheduled:\(text)|\(insertion)")
-            }
-        )
+    func copy(_ text: String) {
+        copies.append(text)
+        events.append("copy:\(text)")
+    }
+
+    func pasteCommand() -> Bool {
+        pasteCommands += 1
+        events.append(pasteSucceeds ? "pasteCommand:ok" : "pasteCommand:failed")
+        if pasteSucceeds {
+            pastedText = copies.last
+        }
+        return pasteSucceeds
+    }
+
+    func restore(_ text: String, after insertion: String) {
+        scheduledRestores.append((text, insertion))
+        events.append("restoreScheduled:\(text)|\(insertion)")
     }
 
     func runDeferredRestore() {

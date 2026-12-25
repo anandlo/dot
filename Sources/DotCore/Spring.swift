@@ -30,7 +30,6 @@ public struct Spring {
     /// The length of one sub-step, in seconds.
     public static let subStep = 1.0 / 480.0
 
-    /// Creates a spring.
     public init(value: Double = 0, target: Double = 1, duration: Double = 0.25, bounce: Double = 0) {
         self.value = value
         self.velocity = 0

@@ -199,9 +199,6 @@ final class VisualizerRasterPool {
         self.device = device
     }
 
-    /// How many surfaces exist, claimed or not.
-    var surfaceCount: Int { surfaces.compactMap { $0 }.count }
-
     /// Claims a free surface of a canvas, making or remaking one if needed.
     /// The canvas only changes with the backing scale, so surfaces are made
     /// once per display, not once per size the card passes through.

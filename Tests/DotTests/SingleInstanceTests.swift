@@ -1308,7 +1308,6 @@ final class SingleInstanceBypassTests: XCTestCase {
         let arguments = [
             MenuDump.argument,
             HUDPreview.argument,
-            DemoRender.argument,
             UIPreview.argument,
             IconRender.argument,
         ]

@@ -155,12 +155,6 @@ final class SingleInstanceLease: @unchecked Sendable {
     private let stateLock = NSLock()
     private var descriptor: Int32?
 
-    var isHeld: Bool {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return descriptor != nil
-    }
-
     init(path: String) {
         self.path = path
     }
@@ -354,7 +348,6 @@ enum SingleInstance {
         #endif
         if arguments.contains(MenuDump.argument) { return true }
         return HUDPreview.requestedDirectory(environment: environment, arguments: arguments) != nil
-            || DemoRender.requestedDirectory(environment: environment, arguments: arguments) != nil
             || UIPreview.requestedMotionDirectory(arguments: arguments) != nil
             || UIPreview.requestedDirectory(environment: environment, arguments: arguments) != nil
             || IconRender.requestedDirectory(environment: environment, arguments: arguments) != nil

@@ -1700,8 +1700,7 @@ enum DotSelectLog {
 ///
 /// One panel serves every list in the app. A window built per open is a hosting
 /// view and a window-server registration per click, and a window that is only
-/// ordered out is not the same as a window that is gone: five opens used to
-/// leave five windows in the app's window list.
+/// ordered out stays in the app's window list.
 @MainActor
 final class DotSelectPanel: NSPanel {
     #if DEBUG
@@ -2158,10 +2157,8 @@ enum DotSelectListMetrics {
     /// The corner of a row's highlight, which is also the card's radius less
     /// its own inset: the wash follows the card's curve without touching it.
     static let rowCorner: CGFloat = 4
-    /// The corner of the card, shared by its seat and the scrolling content.
-    ///
-    /// The trigger is the only field a menu is attached to, and it draws at
-    /// eight; a list at ten read as a second, softer control opening under it.
+    /// The corner of the card, shared by its seat and the scrolling content. It
+    /// matches the trigger field the menu is attached to.
     static let corner: CGFloat = 8
     /// The height of the fade that says the list continues past an edge. It is
     /// a gradient over the last line of a cut row, so it stays under that
@@ -2182,9 +2179,8 @@ enum DotSelectListMetrics {
     static let scrollerTrackOpacity: CGFloat = 0.11
     /// The tone of the bar while the list moves.
     static let scrollerThumbActiveOpacity: CGFloat = 0.55
-    /// The tone of the bar once the list rests. It stays: the bar is the half of
-    /// the cue that says how much is left, and a list that showed no bar at rest
-    /// looked like a list that had ended.
+    /// The tone of the bar once the list rests. It stays visible: a list with
+    /// no bar at rest looks like it has ended.
     static let scrollerThumbRestingOpacity: CGFloat = 0.40
 
     /// Whether any row of a list carries a symbol, which gives every row the

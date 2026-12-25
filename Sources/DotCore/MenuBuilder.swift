@@ -48,7 +48,6 @@ public struct MenuModifiers: OptionSet, Equatable, Sendable {
     /// The raw value of the set.
     public let rawValue: Int
 
-    /// Creates a set of modifiers.
     public init(rawValue: Int) {
         self.rawValue = rawValue
     }
@@ -72,7 +71,6 @@ public struct MenuShortcut: Equatable, Sendable {
     /// The modifiers the menu uses.
     public var modifiers: MenuModifiers
 
-    /// Creates a shortcut.
     public init(display: String, key: String, modifiers: MenuModifiers = []) {
         self.display = display
         self.key = key
@@ -87,7 +85,6 @@ public struct MenuMicrophone: Equatable, Sendable {
     /// The name shown in the menu.
     public var name: String
 
-    /// Creates a microphone entry.
     public init(id: String?, name: String) {
         self.id = id
         self.name = name
@@ -101,7 +98,6 @@ public struct MenuLanguage: Equatable, Sendable {
     /// The name shown in the menu.
     public var name: String
 
-    /// Creates a language entry.
     public init(id: String, name: String) {
         self.id = id
         self.name = name
@@ -127,7 +123,6 @@ public struct MenuProvider: Equatable, Sendable {
     /// Whether the credential is in the Keychain.
     public var hasKey: Bool
 
-    /// Creates a provider entry.
     public init(
         presetID: String,
         providerID: String,
@@ -160,7 +155,6 @@ public struct MenuItem: Equatable, Sendable {
     /// Whether the item is a separator.
     public var isSeparator: Bool
 
-    /// Creates an item.
     public init(
         title: String,
         action: MenuAction? = nil,
@@ -218,7 +212,6 @@ public struct MenuState: Equatable, Sendable {
     /// Whether Dot starts when the machine does.
     public var launchAtLogin: Bool
 
-    /// Creates the state of the menu.
     public init(
         isRecording: Bool = false,
         recordShortcut: MenuShortcut? = nil,
@@ -551,7 +544,6 @@ public final class MenuActionBox: NSObject {
     /// The action the item performs.
     public let action: MenuAction
 
-    /// Creates the box.
     public init(action: MenuAction) {
         self.action = action
     }
