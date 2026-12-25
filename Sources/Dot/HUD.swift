@@ -51,6 +51,17 @@ final class HUDHostingView: NSHostingView<AnyView> {
         true
     }
 
+#if DEBUG
+    /// How often AppKit has asked whether the card takes the keyboard, which is
+    /// SwiftUI walking the whole card. The headless test reads it.
+    private(set) var debugFirstResponderAsks = 0
+
+    override var acceptsFirstResponder: Bool {
+        debugFirstResponderAsks += 1
+        return super.acceptsFirstResponder
+    }
+#endif
+
     override func accessibilityChildren() -> [Any]? {
         isReadable ? super.accessibilityChildren() : []
     }
@@ -62,6 +73,12 @@ final class HUDHostingView: NSHostingView<AnyView> {
     override func accessibilityHitTest(_ point: NSPoint) -> Any? {
         isReadable ? super.accessibilityHitTest(point) : self
     }
+}
+
+/// Holds the first responder while the panel is ordered in.
+private final class HUDFocusPlaceholder: NSView {
+    override var acceptsFirstResponder: Bool { true }
+    override var canBecomeKeyView: Bool { false }
 }
 
 /// The heads-up display: the card at the top of the screen.
@@ -95,6 +112,7 @@ final class HUD {
     private static let linkFallbackDelay: TimeInterval = 0.35
 
     private let panel: HUDPanel
+    private let focusPlaceholder = HUDFocusPlaceholder()
     var panelScreen: NSScreen? { panel.screen }
     /// Whether the native text view is editing a finished rewrite.
     var isEditingRewriteVersion: Bool { model.isEditingVersion }
@@ -530,6 +548,7 @@ final class HUD {
         shellMotion.holder.addSubview(hostingView)
         container.addSubview(shellMotion.shell)
         container.addSubview(shellMotion.holder)
+        container.addSubview(focusPlaceholder)
         panel.contentView = container
 
         frameModel.visualizerSink.onPresentationViewChange = { [weak self] view, attached in
@@ -1718,6 +1737,11 @@ final class HUD {
     /// SwiftUI's; the app never asks for it.
     var debugRootView: NSView { hostingView }
 
+#if DEBUG
+    /// How often the card has been asked for a first responder.
+    var debugFirstResponderAsks: Int { hostingView.debugFirstResponderAsks }
+#endif
+
     /// Whether the pointer monitors are installed. The headless test reads it
     /// to prove that a countdown reset leaves them alone; the app never asks
     /// for it.
@@ -1884,7 +1908,7 @@ final class HUD {
         contentSpring.snap(to: 0)
         contentSpring.to(target: 1, duration: 0.34, bounce: 0.10)
         panel.rejoinDesktops("hud")
-        if !panel.isVisible { panel.orderFrontRegardless() }
+        if !panel.isVisible { orderPanelIn() }
         shellMotion.lead(shellAppearance(), to: size, in: scene, now: now)
         ledAt = now
         CATransaction.flush()
@@ -1983,7 +2007,7 @@ final class HUD {
         // once the first move is seen.
         panel.ignoresMouseEvents = true
         if ledAt == nil { panel.rejoinDesktops("hud") }
-        panel.orderFrontRegardless()
+        orderPanelIn()
         verifyPanelVisibility()
         model.isVisible = true
         hostingView.isReadable = true
@@ -2958,6 +2982,20 @@ final class HUD {
         Log.shared.info("hud.renderLoop.fallback", [
             "reason": .string("displayLink did not render"),
         ])
+    }
+
+    /// Orders the panel front without AppKit looking for a first responder.
+    ///
+    /// A window that comes in with no first responder asks its views for one,
+    /// and SwiftUI answers by walking the whole card, which on the first press
+    /// after a pause has to be paged back in. Nothing on a card takes the
+    /// keyboard until its words are clicked, so a view that only holds the
+    /// place has the focus while the panel comes in.
+    private func orderPanelIn() {
+        let holds = !panel.isVisible && panel.firstResponder === panel
+        if holds { panel.makeFirstResponder(focusPlaceholder) }
+        panel.orderFrontRegardless()
+        if holds { panel.makeFirstResponder(nil) }
     }
 
     /// Checks that ordering the panel front actually made it visible.
