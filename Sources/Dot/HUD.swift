@@ -41,8 +41,26 @@ class HUDPanel: NSPanel {
 /// clicks. Accepting the first mouse event keeps the panel nonactivating and
 /// still delivers the click to SwiftUI's buttons.
 final class HUDHostingView: NSHostingView<AnyView> {
+    /// Whether the card is there to be read. A card that is leaving keeps its
+    /// picture and is not. It is decided here and not by a SwiftUI modifier: an
+    /// `accessibilityHidden(false)` around the card would show again everything
+    /// inside it that hides itself.
+    var isReadable = true
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         true
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        isReadable ? super.accessibilityChildren() : []
+    }
+
+    override func accessibilityChildrenInNavigationOrder() -> [any NSAccessibilityElementProtocol]? {
+        isReadable ? super.accessibilityChildrenInNavigationOrder() : []
+    }
+
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        isReadable ? super.accessibilityHitTest(point) : self
     }
 }
 
@@ -199,6 +217,8 @@ final class HUD {
     private(set) var debugPointerTrackingInstallCount = 0
     private var hasLoggedScroll = false
     private var hideTask: Task<Void, Never>?
+    /// Whether the card that is leaving still holds what it showed.
+    private var keepsClosingContent = false
     private var actionFeedbackTask: Task<Void, Never>?
     private var levelProvider: (() -> Double)?
     private var spectrumProvider: (() -> AudioSpectrumFrame)?
@@ -849,6 +869,7 @@ final class HUD {
     func showLiveText(_ text: String) {
         FrameDropMonitor.shared.mark("partial")
         guard case .recording = model.mode else { return }
+        if keepsClosingContent { emptyCard() }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if frameModel.liveText != trimmed {
             frameModel.liveText = trimmed
@@ -1266,7 +1287,12 @@ final class HUD {
     }
 
     /// Hides the card.
+    ///
+    /// The card leaves with everything it showed. What would let it be read or
+    /// used is taken here, and the rest once it is gone.
     func hide() {
+        if model.isVisible { keepsClosingContent = true }
+        hostingView.isReadable = false
         leadDeparture()
         // A take that is hidden settles on this thread, from the frame the
         // visualizer's thread drew last.
@@ -1274,16 +1300,10 @@ final class HUD {
         endInlineEditing()
         pendingDraft = nil
         model.transcriptIdentity += 1
-        clearLiveText()
-        model.grammar = nil
-        model.grammarWasLong = false
-        model.rewrite = nil
         model.isEditingTranscript = false
         model.isEditingVersion = false
         model.inlineEditTarget = nil
-        model.hoveredAction = nil
         clearActionFeedback()
-        model.messageAction = nil
         panel.allowsKey = false
         dismissTimer?.invalidate()
         dismissTimer = nil
@@ -1296,6 +1316,7 @@ final class HUD {
         // a stream that would otherwise finish into a card nobody can see.
         onHide?()
         guard model.isVisible else {
+            if !keepsClosingContent { emptyCard() }
             isPreviewingVisualizer = false
             isPreviewingMaterial = false
             return
@@ -1347,10 +1368,23 @@ final class HUD {
         guard !model.isVisible else { return }
         isPreviewingVisualizer = false
         isPreviewingMaterial = false
-        clearActionFeedback()
         panel.orderOut(nil)
         if shellDraws { shellMotion.putAway(in: placement?.scene) }
         stopRendering()
+        emptyCard()
+    }
+
+    /// Takes off the card what only the card that showed it may show. A closing
+    /// card holds it until it is gone or another card takes its place.
+    private func emptyCard() {
+        keepsClosingContent = false
+        clearLiveText()
+        model.grammar = nil
+        model.grammarWasLong = false
+        model.rewrite = nil
+        model.hoveredAction = nil
+        clearActionFeedback()
+        model.messageAction = nil
     }
 
     /// Whether the card is on screen.
@@ -1831,6 +1865,8 @@ final class HUD {
     ///   - mode: the card that is about to be shown.
     ///   - size: its size.
     private func leadCard(to mode: HUDMode, size: CGSize) {
+        // After the commit below, so that emptying cannot delay the shape.
+        defer { if keepsClosingContent { emptyCard() } }
         guard model.material == .black, shellAllowed, !model.isVisible || !Self.sameKind(mode, model.mode) else { return }
         let now = CACurrentMediaTime()
         catchUp(to: now)
@@ -1927,7 +1963,7 @@ final class HUD {
         // Each card gets its own countdown: the dwell of the transcript that was
         // replaced must not dismiss the message or recording that replaced it.
         dwellClock = nil
-        stopPointerTracking()
+        forgetPointerState()
 
         let now = CACurrentMediaTime()
         // A new display goes on with the motion from the moment it was led.
@@ -1946,6 +1982,7 @@ final class HUD {
         panel.orderFrontRegardless()
         verifyPanelVisibility()
         model.isVisible = true
+        hostingView.isReadable = true
         if ledAt == nil, !shellDraws, !continuing { lastTick = nil }
         lastWakeTimestamp = nil
         presentedAt = now
@@ -2121,6 +2158,11 @@ final class HUD {
         }
         pointerMonitor = nil
         scrollMonitor = nil
+        forgetPointerState()
+    }
+
+    /// Drops what was known of the pointer and of the gesture in flight.
+    private func forgetPointerState() {
         isPointerInside = false
         lastScrollAt = nil
         wheelGesture.cancel()
@@ -2647,6 +2689,9 @@ final class HUD {
     /// shape is still coming out of the notch there is no card to click, and the
     /// strip the panel covers above it belongs to whatever is under it.
     private func updatePointer(at screenPoint: CGPoint) {
+        // An event queued before the card was hidden may still arrive, and a
+        // closing card must not take the mouse back.
+        guard model.isVisible else { return }
         let card = cardFrame
         let inside = card.contains(screenPoint)
         // The panel takes the mouse only over the card, and only once the card
@@ -4526,6 +4571,7 @@ final class HUD {
     ///
     /// - Parameter card: the layer, or `nil` when the take carries no rewrite.
     func setRewrite(_ card: RewriteCard?) {
+        guard !keepsClosingContent else { return }
         if let card, canHoldDraft(card) {
             pendingDraft = PendingDraft(card: card, transcript: model.transcriptIdentity)
             ensureRenderingActive()

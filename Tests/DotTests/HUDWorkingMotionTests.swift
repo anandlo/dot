@@ -459,9 +459,8 @@ final class HUDWorkingMotionTests: XCTestCase {
                     view.moving.timeOffset = begin + phase * Self.period
                 }
                 CATransaction.flush()
-                let layers = try picture(of: live)
                 let swiftUI = card(material: material, live: false, reduceMotion: false, shimmer: phase)
-                let reference = try picture(of: swiftUI)
+                let (layers, reference) = try pair(live, swiftUI, marks: views.map { crop(around: $0, in: live) })
                 WindowCapture.hide(swiftUI)
                 for view in views {
                     let rect = crop(around: view, in: live)
@@ -487,8 +486,8 @@ final class HUDWorkingMotionTests: XCTestCase {
 
             let still = card(material: material, live: true, reduceMotion: true)
             let reference = card(material: material, live: false, reduceMotion: true)
-            let layers = try picture(of: still)
-            let swiftUI = try picture(of: reference)
+            let marks = found(under: still.contentView).map { crop(around: $0, in: still) }
+            let (layers, swiftUI) = try pair(still, reference, marks: marks)
             for view in found(under: still.contentView) {
                 XCTAssertNil(view.moving.animationKeys())
                 let measured = difference(layers, swiftUI, crop(around: view, in: still))
@@ -623,6 +622,51 @@ final class HUDWorkingMotionTests: XCTestCase {
         let image = try XCTUnwrap(WindowCapture.capture(window))
         try WindowCapture.requireUsableCapture(image, expectedScale: 2, requiresContent: true)
         return image
+    }
+
+    /// Pictures of the two cards in which everything but the marks agrees.
+    ///
+    /// The window server sometimes hands back a picture whose every part is a
+    /// level or a few off, gradient and text as much as the marks, and a later
+    /// picture of the same window is not. Such a pair says nothing about the
+    /// marks, so it is taken again.
+    private func pair(
+        _ first: NSWindow,
+        _ second: NSWindow,
+        marks: [WindowCapture.Rect]
+    ) throws -> (WindowCapture.Pixels, WindowCapture.Pixels) {
+        var pictures = (try picture(of: first), try picture(of: second))
+        for _ in 0..<5 where meanOutside(marks, pictures.0, pictures.1) > 0.1 {
+            pictures = (try picture(of: first), try picture(of: second))
+        }
+        XCTAssertLessThanOrEqual(
+            meanOutside(marks, pictures.0, pictures.1), 0.1,
+            "the two cards differ outside the marks"
+        )
+        return pictures
+    }
+
+    /// The largest per-channel mean of the absolute difference over every pixel
+    /// that belongs to no mark.
+    private func meanOutside(
+        _ marks: [WindowCapture.Rect],
+        _ first: WindowCapture.Pixels,
+        _ second: WindowCapture.Pixels
+    ) -> Double {
+        guard first.width == second.width, first.height == second.height else { return .infinity }
+        var sums = [0, 0, 0, 0]
+        var count = 0
+        for y in 0..<first.height {
+            for x in 0..<first.width
+            where !marks.contains(where: { x >= $0.x && x < $0.x + $0.width && y >= $0.y && y < $0.y + $0.height }) {
+                let index = (y * first.width + x) * 4
+                for channel in 0..<4 {
+                    sums[channel] += abs(Int(first.data[index + channel]) - Int(second.data[index + channel]))
+                }
+                count += 1
+            }
+        }
+        return count == 0 ? .infinity : Double(sums.max()!) / Double(count)
     }
 
     /// The mark and its glow, in pixels of a capture.
