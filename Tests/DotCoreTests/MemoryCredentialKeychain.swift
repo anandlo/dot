@@ -1,7 +1,6 @@
 import Foundation
+import DotCore
 import Security
-
-@testable import DotCore
 
 /// The one `DOT_API_KEYS` item, held in memory.
 ///

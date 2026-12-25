@@ -39,7 +39,6 @@ public enum OutputGrammar {
         /// the subject is long instead of silently cutting it.
         public let wasLong: Bool
 
-        /// Creates a result.
         public init(text: String, target: DictationTarget, wasLong: Bool) {
             self.text = text
             self.target = target

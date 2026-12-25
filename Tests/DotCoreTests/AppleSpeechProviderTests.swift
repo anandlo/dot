@@ -79,7 +79,7 @@ final class AppleSpeechProviderTests: XCTestCase {
     }
 
     func testTheProviderNeedsNoKey() {
-        XCTAssertFalse(AppleSpeechProvider().requiresCredential)
+        XCTAssertFalse(ProviderPreset.requiresKey(for: AppleSpeechProvider().id))
     }
 
     /// The transcriber answers with one result per segment. Every one of them

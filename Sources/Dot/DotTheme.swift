@@ -28,8 +28,6 @@ enum DotTheme {
     static let amber = adaptive(light: ns(0.961, 0.725, 0.267), dark: ns(0.949, 0.757, 0.361))
     /// A warning or destructive accent.
     static let coral = adaptive(light: ns(1.000, 0.420, 0.290), dark: ns(1.000, 0.565, 0.471))
-    /// The quiet neutral.
-    static let silver = adaptive(light: ns(0.722, 0.722, 0.722), dark: ns(0.663, 0.635, 0.604))
     /// Success.
     static let mint = adaptive(light: ns(0.561, 0.890, 0.753), dark: ns(0.525, 0.878, 0.714))
 
@@ -240,22 +238,8 @@ enum DotTheme {
     static let headerHeight: CGFloat = 64
     static let windowPadding: CGFloat = 24
 
-    static var paperFill: LinearGradient {
-        LinearGradient(
-            colors: [paper, paperTint],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
-
-    /// The face the app's titles are set in.
-    ///
-    /// Satoshi, semibold, at the size the caller asks for. The title used to be
-    /// New York because a serif is the one face that reads as a heading, and
-    /// then the owner asked for one typeface on every surface: a page title in
-    /// a second family is the one place the app would still look like two
-    /// products. The function stays because every page calls it, and only the
-    /// face inside it changed.
+    /// The face the app's titles are set in: Satoshi, semibold, the same family
+    /// as every other surface.
     static func displayFont(_ size: CGFloat) -> Font {
         DotType.font(size, .semibold)
     }
@@ -272,7 +256,6 @@ enum DotTheme {
     /// header counts transcripts, and a count that changes has to stay in its
     /// column rather than shuffle its own digits.
     static var subtitleFont: Font { DotType.tabularFont(subtitleSize, .medium) }
-    static var labelFont: Font { DotType.font(10.5, .semibold) }
     /// The name of a setting.
     static var rowTitleFont: Font { DotType.font(12.5, .semibold) }
 
@@ -1483,11 +1466,6 @@ enum DotMotion {
         }
     }
 
-    @MainActor
-    static var systemReducesMotion: Bool {
-        SystemReduceMotionCache.shared.enabled
-    }
-
     /// Whether the person asked the system to reduce motion.
     ///
     /// SwiftUI carries the same answer in `accessibilityReduceMotion`, but a
@@ -1510,15 +1488,10 @@ enum DotMotion {
 
 /// The app's mark, drawn in AppKit instead of loaded from the icon.
 ///
-/// It is the shipped Clipped mark: a white disc on a warm graphite plate, with
-/// the disc pushed past the top-right corner so the plate's own mask does the
-/// cutting. The numbers come from the icon dial that produces `AppIcon.icns`, so
-/// the mark in the app and the mark in the Dock are the same drawing rather than
-/// two interpretations of one idea.
-///
-/// It used to be an indigo tile with a lavender waveform and three capsules -
-/// the previous product's mark, still being drawn inside an app that had already
-/// changed identity.
+/// It is the Clipped mark: a white disc on a warm graphite plate, with the disc
+/// pushed past the top-right corner so the plate's own mask does the cutting.
+/// The numbers come from the icon dial that produces `AppIcon.icns`, so the
+/// mark in the app and in the Dock are the same drawing.
 struct DotSignalMark: View {
     var size: CGFloat = 96
     var animated: Bool = false
@@ -1640,17 +1613,14 @@ extension View {
     /// Draws this view in the scheme the configuration selects.
     ///
     /// SwiftUI resolves a dynamic `NSColor` against the scheme in its own
-    /// environment and keeps what it resolved. A window whose AppKit appearance
-    /// changed but whose environment did not went on drawing the old palette
-    /// until something else rebuilt the tree, which is why a theme tile felt
-    /// like it took seconds to answer - or never answered at all. Naming the
-    /// scheme here puts the choice into the view, so the reply is the same
+    /// environment and keeps what it resolved, so a window whose AppKit
+    /// appearance changed without its environment changing keeps drawing the
+    /// old palette. Naming the scheme here makes the reply land in the same
     /// display cycle as the click.
     ///
     /// `system` is deliberately not named: the window then takes the Mac's
-    /// appearance and SwiftUI follows it, which is the behaviour that case is
-    /// asking for. Pinning a resolved value here would freeze a window that is
-    /// meant to follow the system.
+    /// appearance and SwiftUI follows it. Pinning a resolved value would freeze
+    /// a window that is meant to follow the system.
     @ViewBuilder
     func dotAppearance(_ mode: AppearanceMode) -> some View {
         switch mode {

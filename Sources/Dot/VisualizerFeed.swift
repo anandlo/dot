@@ -3,17 +3,11 @@ import Foundation
 
 /// One demonstration voice, advanced the way the card advances a real one.
 ///
-/// The island's preview and the Settings tile are two views of one performance,
-/// and they used to be two performances: the island pushed decibels into a real
-/// meter at sixty frames a second, while the tile rebuilt a history from the
-/// script's levels at thirty and drew it through a spectrum ring of its own. A
-/// style therefore moved at two rates and with two spectra, and a grid measured on
-/// one of them was not the grid the owner saw in the other.
-///
-/// This is the one performance. It owns the meter, the spectrum's per-band filter
-/// and its stamped ring, and it advances them from the script at a fixed sixtieth
-/// of a second however often it is asked, so the state it hands out for a moment
-/// is the state the card itself would hold at that moment.
+/// The island's preview and the Settings tile share it, so a style moves at one
+/// rate and with one spectrum in both. It owns the meter, the spectrum's
+/// per-band filter and its stamped ring, and advances them from the script at a
+/// fixed sixtieth of a second however often it is asked, so the state it hands
+/// out for a moment is the state the card would hold then.
 ///
 /// An instance is confined to the thread that made it.
 final class VisualizerFeed {

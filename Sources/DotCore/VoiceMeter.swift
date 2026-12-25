@@ -219,7 +219,6 @@ public final class VoiceMeter {
     /// The moment the last update happened.
     private var lastUpdate: TimeInterval?
 
-    /// Creates a meter.
     public init() {
         history = Array(repeating: 0, count: Self.historyLength)
         speechTops = Array(repeating: Self.defaultSpeechTop, count: Self.historyLength)
@@ -247,10 +246,7 @@ public final class VoiceMeter {
         // One window, one place. The bottom is the higher of the room the meter
         // has tracked and the room Dot learned about this device, so a learned
         // floor from a quiet morning cannot be blown by a noisy afternoon, and
-        // the top is always the physical ceiling. The old path drew a second,
-        // unsmoothed level from the calibration window and took the larger of
-        // the two, which is how a single loud frame reached the shape before the
-        // attack had moved at all.
+        // the top is always the physical ceiling.
         let live = window
         if let map = voiceMap {
             level = VoiceLevelMap.softTop(map.share(level: decibels))
@@ -305,10 +301,9 @@ public final class VoiceMeter {
     /// The map the meter is drawing on now, or `nil` on a device with no
     /// calibration or when the window bottom and the anchor do not make one.
     ///
-    /// The anchor share, the level and the span are all read from this one
-    /// map, so the three cannot disagree: a take either draws on the voice's
-    /// map or on the fixed scale the meter shipped with, never on one of them
-    /// for the level and the other for the reference.
+    /// The anchor share, the level and the span are all read from this one map,
+    /// so a take never draws on the voice's map for one of them and on the
+    /// fixed scale for another.
     private var voiceMap: VoiceLevelMap? {
         guard let anchor = voiceAnchorDBFS else { return nil }
         return VoiceLevelMap(gateDBFS: window.bottomDBFS, anchorDBFS: anchor)
@@ -316,23 +311,21 @@ public final class VoiceMeter {
 
     /// Tracks the room floor.
     ///
-    /// The floor starts at the shipped one rather than at the first frame that
-    /// carries audio, and it only rises on a frame that is steady. That is what
-    /// makes the two failure modes of an adaptive floor impossible:
+    /// The floor starts at the shipped one, not at the first frame that carries
+    /// audio, and it only rises on a frame that is steady. That rules out two
+    /// failures of an adaptive floor:
     ///
-    /// - A take that begins with the first word used to seed the floor at the
-    ///   level of that word, which collapsed the scale to a few decibels and
-    ///   drew the rest of the take as a hairline. A voice is never steady, so it
-    ///   never seeds the floor and the take is drawn on the scale it deserves.
-    /// - A take that is loud for a long time used to drag the floor up with it.
-    ///   A voice is not steady between frames either, so a sentence cannot move
-    ///   the floor that a fan can.
+    /// - A take that begins with the first word would seed the floor at the
+    ///   level of that word and draw the rest of the take as a hairline. A
+    ///   voice is never steady, so it never seeds the floor.
+    /// - A take that is loud for a long time would drag the floor up with it. A
+    ///   voice is not steady between frames, so a sentence cannot move the
+    ///   floor that a fan can.
     ///
-    /// Only a frame that carries audio may move the floor at all, which is the
-    /// invariant the first version of this meter broke: the frames that arrive
-    /// before `AVAudioEngine` has produced a buffer read as digital silence, and
-    /// seeding the floor from one of them put the bottom of the scale 70 dB
-    /// below the room and pinned the whole recording at full height.
+    /// Only a frame that carries audio may move the floor: the frames that
+    /// arrive before `AVAudioEngine` has produced a buffer read as digital
+    /// silence, and a floor seeded from one sits 70 dB below the room and pins
+    /// the recording at full height.
     private func trackFloor(decibels: Double, dt: Double) {
         guard decibels.isFinite, decibels > LevelScale.silenceDBFS else { return }
         // The floor starts at the shipped one, which is a bound rather than a
@@ -436,11 +429,10 @@ public final class VoiceMeter {
     ///
     /// The map's anchor is read here and kept until the next call or the next
     /// take: a route change mid-take moves the meter to the new device's map,
-    /// as it moves its window today, and nothing else in a take re-reads it.
+    /// as it moves its window, and nothing else in a take re-reads it.
     ///
-    /// - Parameter calibration: what Dot learned about the device, or `nil`
-    ///   for a device with no history. A missing entry keeps the fixed scale,
-    ///   which is what shipped.
+    /// - Parameter calibration: what Dot learned about the device, or `nil` for
+    ///   a device with no history, which keeps the fixed scale.
     public func setCalibration(_ calibration: MicrophoneCalibration?) {
         self.calibration = calibration?.clamped
         voiceAnchorDBFS = VoiceLevelMap.anchor(for: calibration)

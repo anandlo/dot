@@ -70,10 +70,6 @@ public struct RewriteCard: Equatable, Sendable {
     public static let truncationNote = "The rewrite was cut off, so nothing was added."
     /// The sentence the card shows when an inline edit cleared older versions.
     public static let rebaseNote = "The transcript changed, so the earlier versions were cleared."
-    /// The sentence the card shows when the original is not the text that was
-    /// inserted, so replacing it would not be a truthful restore.
-    public static let originalDiffersNote =
-        "The original is not the text that was inserted. It is on the clipboard."
 
     /// The longest reason note the card states, in characters.
     ///

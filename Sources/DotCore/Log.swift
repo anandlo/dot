@@ -76,7 +76,8 @@ public final class Log: @unchecked Sendable {
 
     private let lock = NSLock()
     private var secrets: Set<String> = []
-    private var minimumLevel: LogLevel = .info
+    /// The lowest level that is written.
+    private let minimumLevel: LogLevel = .info
     /// Whether a file is open, readable from any thread without the writer's
     /// queue. It is what keeps a line from being built for a logger with
     /// nowhere to put it.
@@ -128,13 +129,6 @@ public final class Log: @unchecked Sendable {
     /// The file the logger writes to, when it has one.
     public var url: URL? {
         queue.sync { fileURL }
-    }
-
-    /// Sets the lowest level that is written.
-    public func setLevel(_ level: LogLevel) {
-        lock.lock()
-        minimumLevel = level
-        lock.unlock()
     }
 
     /// Starts writing to a file, creating the directory when needed.
@@ -208,11 +202,6 @@ public final class Log: @unchecked Sendable {
             result = result.replacingOccurrences(of: secret, with: "***")
         }
         return result
-    }
-
-    /// Writes a debug line.
-    public func debug(_ event: String, _ fields: [String: LogValue] = [:]) {
-        write(.debug, event, fields)
     }
 
     /// Writes an info line.

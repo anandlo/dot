@@ -35,7 +35,6 @@ public struct Hotkey: Codable, Sendable, Equatable, Hashable {
     /// the layout is changed.
     public var ansiKeyCode: Int?
 
-    /// Creates a hot key.
     public init(keyCode: Int, modifiers: Int, label: String, ansiKeyCode: Int? = nil) {
         self.keyCode = keyCode
         self.modifiers = modifiers
@@ -93,13 +92,6 @@ public struct Hotkey: Codable, Sendable, Equatable, Hashable {
         label: "⌃⌥V"
     )
 
-    /// Whether the combination has one of the "strong" modifiers.
-    public var hasStrongModifier: Bool {
-        HotkeyModifiers.contains(modifiers, .command)
-            || HotkeyModifiers.contains(modifiers, .option)
-            || HotkeyModifiers.contains(modifiers, .control)
-    }
-
     /// Whether the key is a function key, which may stand on its own.
     public var isFunctionKey: Bool {
         HotkeyValidator.isFunctionKey(keyCode)
@@ -112,25 +104,6 @@ public struct Hotkey: Codable, Sendable, Equatable, Hashable {
     /// window showed. It is derived from ``label`` so a rebind moves with it.
     public var keycapLabel: String {
         label.map(String.init).joined(separator: "\u{200A}")
-    }
-
-    /// The combination in words.
-    ///
-    /// Copy that cannot show modifier glyphs — a screen-reader hint, a spoken
-    /// instruction — must still describe the *live* shortcut, so this is derived
-    /// from the same fields as ``label`` rather than written out beside it.
-    public var spelledOut: String {
-        var parts: [String] = []
-        if HotkeyModifiers.contains(modifiers, .control) { parts.append("Control") }
-        if HotkeyModifiers.contains(modifiers, .option) { parts.append("Option") }
-        if HotkeyModifiers.contains(modifiers, .shift) { parts.append("Shift") }
-        if HotkeyModifiers.contains(modifiers, .command) { parts.append("Command") }
-        let glyphs = CharacterSet(charactersIn: "\u{2303}\u{2325}\u{21E7}\u{2318}")
-        let key = String(String.UnicodeScalarView(
-            label.unicodeScalars.filter { !glyphs.contains($0) }
-        ))
-        parts.append(key)
-        return parts.joined(separator: " ")
     }
 
     /// Builds the label of a combination from its parts.
@@ -386,18 +359,6 @@ public final class GlobalHotkeyManager: @unchecked Sendable {
     public static let aliasIdentifier: UInt32 = 3
     /// The identifier the manager gives the palette hot key.
     public static let paletteIdentifier: UInt32 = 4
-
-    /// Every identifier Dot registers.
-    ///
-    /// A value that is not on this list is a key nothing answers: the handler
-    /// in the app switches on these constants, so a registration that used a
-    /// number of its own would be a key that silently does nothing.
-    public static let identifiers: Set<UInt32> = [
-        recordIdentifier,
-        pasteIdentifier,
-        aliasIdentifier,
-        paletteIdentifier,
-    ]
 
     /// Called with the identifier of the hot key that was pressed.
     public typealias Handler = @Sendable (UInt32) -> Void

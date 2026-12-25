@@ -3,21 +3,17 @@ import Foundation
 /// Moves a Mac off the product's old name, once, before anything reads a path.
 ///
 /// The product was called something else before it was called Dot. Everything
-/// that names it on disk — the configuration folder, the transcript history,
-/// the log folder, the Keychain service and the welcome flag — changed with
+/// that names it on disk (the configuration folder, the transcript history,
+/// the log folder, the Keychain service and the welcome flag) changed with
 /// the name, and an existing installation must keep its data. This type is the
 /// only place in the source that knows the old name, so the rest of the app can
 /// be scanned for it.
 ///
-/// The filesystem and defaults halves run synchronously and are the first thing
+/// The folders and the welcome flag move synchronously and are the first thing
 /// the process does: ``DotConfig`` and ``Log`` compute their paths eagerly, so
-/// they must never see the old folders. The Keychain half runs off the main
-/// actor with a deadline (see ``migrateCredentialsAtLaunch(within:)``), because
-/// a Keychain read can raise a system prompt.
-///
-/// Every step is idempotent, so it is safe on every launch, and nothing is ever
-/// deleted from the Keychain: the old items stay behind for the build that
-/// wrote them.
+/// they must never see the old folders. Every step is idempotent, so it is safe
+/// on every launch. Keys stored under the old Keychain service move on their
+/// first use, in ``CredentialBundleStore``.
 public enum DotMigration {
     // MARK: - The old identity
 
@@ -198,105 +194,5 @@ public enum DotMigration {
             return moved
         }
         return moved
-    }
-
-    // MARK: - Keychain
-
-    /// What the Keychain half found and copied.
-    public struct CredentialReport: Equatable, Sendable {
-        /// The providers whose key was copied from the old service name.
-        public let copiedProviderIDs: [String]
-        /// Whether the key of the older Xiaomi tool was copied in.
-        public let copiedFromLegacyTool: Bool
-        /// Whether a Xiaomi key is available under the new service name.
-        public let xiaomiKeyAvailable: Bool
-
-        public init(
-            copiedProviderIDs: [String],
-            copiedFromLegacyTool: Bool,
-            xiaomiKeyAvailable: Bool
-        ) {
-            self.copiedProviderIDs = copiedProviderIDs
-            self.copiedFromLegacyTool = copiedFromLegacyTool
-            self.xiaomiKeyAvailable = xiaomiKeyAvailable
-        }
-    }
-
-    /// The longest the launch waits for the Keychain.
-    ///
-    /// Long enough for an unlocked Keychain that answers at once, short enough
-    /// that a forgotten system prompt cannot keep the app from starting.
-    public static let launchTimeout: Duration = .seconds(2)
-
-    /// Copies the credentials of the old name, off the main actor.
-    ///
-    /// - Parameters:
-    ///   - timeout: how long the launch waits before giving up.
-    ///   - credentials: the blocking body; injected so a test never reads the
-    ///     real Keychain.
-    /// - Returns: the report, or `nil` when the deadline passed first. `nil`
-    ///   means "the provider stays as it is and the migration runs again on the
-    ///   next launch", never a failure.
-    public static func migrateCredentialsAtLaunch(
-        within timeout: Duration = launchTimeout,
-        credentials: @escaping @Sendable () -> CredentialReport = { migrateCredentials() }
-    ) async -> CredentialReport? {
-        await BoundedWork.run(within: timeout, credentials).value
-    }
-
-    /// The synchronous body of the Keychain half, meant for a background queue.
-    ///
-    /// Every probe asks for attributes only, so asking "is there a key?" never
-    /// decrypts one and never raises a prompt. The data is read only for an
-    /// item that exists and only when its new copy does not.
-    ///
-    /// - Parameters:
-    ///   - providerIDs: the providers to copy.
-    ///   - hasSecret: probes a secret without reading it; injected for tests.
-    ///   - read: reads a secret; injected for tests.
-    ///   - write: writes a secret and reports success; injected for tests.
-    ///   - legacyAccount: the account the older Xiaomi tool used.
-    /// - Returns: what was copied.
-    public static func migrateCredentials(
-        providerIDs: [String] = ProviderRegistry.builtInIDs,
-        hasSecret: (String, String) -> Bool = { service, account in
-            CredentialStore.hasSecret(service: service, account: account)
-        },
-        read: (String, String) -> String? = { service, account in
-            try? CredentialStore.readSecret(service: service, account: account)
-        },
-        write: (String, String, String) -> Bool = { secret, service, account in
-            (try? CredentialStore.writeSecret(secret, service: service, account: account)) != nil
-        },
-        legacyAccount: String = NSUserName()
-    ) -> CredentialReport {
-        var copied: [String] = []
-        for providerID in providerIDs {
-            let account = CredentialStore.account(for: providerID)
-            let destination = CredentialStore.serviceName(for: providerID)
-            guard !hasSecret(destination, account) else { continue }
-            let legacy = legacyKeychainPrefix + providerID.uppercased()
-            guard hasSecret(legacy, account) else { continue }
-            guard let secret = read(legacy, account),
-                  !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            else { continue }
-            if write(secret, destination, account) {
-                copied.append(providerID)
-            }
-        }
-
-        let legacyTool = LegacyCredentialMigration.migrateXiaomiKeyIfNeeded(
-            legacyAccount: legacyAccount,
-            hasSecret: hasSecret,
-            read: read,
-            write: write
-        )
-
-        let xiaomiAccount = CredentialStore.account(for: ProviderIdentifier.xiaomi)
-        return CredentialReport(
-            copiedProviderIDs: copied,
-            copiedFromLegacyTool: legacyTool.migrated,
-            xiaomiKeyAvailable: hasSecret(CredentialStore.serviceName(for: ProviderIdentifier.xiaomi), xiaomiAccount)
-        )
     }
 }

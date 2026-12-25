@@ -118,7 +118,7 @@ public enum WaveDynamicsMap {
     public static let contrastGain: Double = 0.5
     /// The fall limit the scaling was fitted to, in decibels per 50 ms bin.
     ///
-    /// Seven is the limit chosen on the owner's AirPods trial calibration,
+    /// Seven is the limit chosen on an AirPods trial calibration,
     /// floor -54.29 dBFS and speech -17.88 dBFS, whose map bottom is -50.29
     /// dBFS and whose span is 36.41 dB. On that map the speech level stands
     /// ``referenceSpeechHeadroomDB``, 22.769 dB, above the level drawn at
@@ -182,7 +182,7 @@ public enum WaveDynamicsMap {
     /// fixes is measured from the speech level: a dip that starts from a bar
     /// already below it, such as the bar just after a pause or the first bar
     /// of a quiet syllable, falls from that lower level and can reach share
-    /// 0.05 sooner. On the owner's built-in microphone calibration, where the
+    /// 0.05 sooner. On a built-in microphone calibration, where the
     /// span clamps to 30 dB, `H` is 10.09 dB and the limit 3.10 dB per bin,
     /// even a dip from the speech level reaches the hairline once it is deep
     /// and long enough: a 15 dB dip of 200 ms or more draws a bar under share

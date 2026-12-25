@@ -6,7 +6,7 @@ final class ElevenLabsProviderTests: XCTestCase {
         let provider = ElevenLabsProvider()
         XCTAssertEqual(provider.id, "elevenlabs")
         XCTAssertEqual(provider.displayName, "ElevenLabs")
-        XCTAssertTrue(provider.requiresCredential)
+        XCTAssertTrue(ProviderPreset.requiresKey(for: provider.id))
         XCTAssertEqual(provider.maxSegmentSeconds, 30)
         XCTAssertEqual(ElevenLabsProvider.defaultModel, "scribe_v2")
         XCTAssertEqual(ElevenLabsProvider.defaultBaseURL, URL(string: "https://api.elevenlabs.io/v1")!)

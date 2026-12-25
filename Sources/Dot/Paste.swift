@@ -82,27 +82,11 @@ enum Paste {
         pasteboard.setString(text, forType: .string)
     }
 
-    /// Sends a ⌘V to the frontmost application.
+    /// Sends a ⌘V to the frontmost application without blocking the calling thread,
+    /// guaranteeing key-up even if the task is cancelled during the key hold.
     ///
     /// - Returns: `false` when the Accessibility permission is missing or the
     ///   event could not be created.
-    @discardableResult
-    static func pasteCommand() -> Bool {
-        guard accessibilityGranted else { return false }
-        guard let source = CGEventSource(stateID: .combinedSessionState) else { return false }
-        guard let down = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: false)
-        else { return false }
-        down.flags = .maskCommand
-        up.flags = .maskCommand
-        down.post(tap: .cghidEventTap)
-        usleep(15_000)
-        up.post(tap: .cghidEventTap)
-        return true
-    }
-
-    /// Sends a ⌘V to the frontmost application without blocking the calling thread,
-    /// guaranteeing key-up even if the task is cancelled during the key hold.
     @discardableResult
     static func pasteCommandAsync() async -> Bool {
         guard accessibilityGranted else { return false }

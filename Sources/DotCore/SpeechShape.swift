@@ -76,11 +76,9 @@ public enum SpeechShape {
 
     /// A lattice value, from a hash of the two coordinates.
     ///
-    /// The value is taken from the **high** bits. An earlier version divided the
-    /// low bits by 100 000, and the low bits of a linear congruential generator
-    /// are correlated: neighbouring cells came out in a smooth ramp, so the
-    /// waveform drew as a dome with a comb's worth of variation and looked
-    /// generated all over again.
+    /// The value is taken from the **high** bits: the low bits of a linear
+    /// congruential generator are correlated, so neighbouring cells come out in
+    /// a smooth ramp and the waveform draws as a dome.
     private static func hash(_ x: Int, _ y: Int) -> Double {
         var value = UInt64(bitPattern: Int64(x &* 73_856_093 ^ y &* 19_349_663))
         value = value &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407

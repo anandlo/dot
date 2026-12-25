@@ -764,21 +764,20 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
     }
 }
 
-/// Draws a live visualizer, the island's or the Settings tile's, on a thread
-/// of its own.
+/// Draws a live visualizer, the island's or the Settings tile's, on a thread of
+/// its own.
 ///
-/// Every other frame of the island is made on the main thread, and a main
-/// thread that is busy for tens of milliseconds at a card transition used to
-/// freeze the visualizer with it. The presenter moves the visualizer's whole
-/// frame off it: the meter and the spectrum are advanced, the frame is drawn
-/// and it is presented on ``VisualizerPresenterWorker``'s thread, at the
-/// display's own rate, into a `CAMetalLayer` placed over the live view.
+/// A main thread busy for tens of milliseconds at a card transition would
+/// freeze a visualizer drawn on it. The presenter moves the whole frame off it:
+/// the meter and the spectrum are advanced, the frame is drawn and it is
+/// presented on ``VisualizerPresenterWorker``'s thread, at the display's own
+/// rate, into a `CAMetalLayer` placed over the live view.
 ///
 /// The main thread only says what to draw (``VisualizerPresenterConfig``, one
 /// value under one lock), where to draw it, and when to stop. It never waits
 /// for the visualizer's thread: every call here returns after copying a few
 /// values. When the thread cannot show frames, ``onFallback`` hands the take
-/// back to the main thread's own path, which is unchanged.
+/// back to the main thread's own path.
 @MainActor
 final class VisualizerPresenter {
     struct Environment {

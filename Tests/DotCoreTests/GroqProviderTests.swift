@@ -6,7 +6,7 @@ final class GroqProviderTests: XCTestCase {
         let provider = GroqProvider(apiKey: "gsk_test123")
         XCTAssertEqual(provider.id, "groq")
         XCTAssertEqual(provider.displayName, "Groq")
-        XCTAssertTrue(provider.requiresCredential)
+        XCTAssertTrue(ProviderPreset.requiresKey(for: provider.id))
         XCTAssertEqual(provider.maxSegmentSeconds, 120)
         XCTAssertEqual(provider.baseURL, GroqProvider.defaultBaseURL)
         XCTAssertEqual(GroqProvider.defaultModel, "whisper-large-v3-turbo")

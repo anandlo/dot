@@ -167,21 +167,9 @@ public struct OpenAIChatProvider: ChatProvider {
         tools: [ChatToolSpec],
         model: String
     ) -> AsyncThrowingStream<ChatEvent, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    let request = try makeRequest(messages: messages, tools: tools, model: model)
-                    try await read(request, into: continuation)
-                    continuation.finish()
-                } catch is CancellationError {
-                    continuation.finish()
-                } catch let error as URLError where error.code == .cancelled {
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
+        chatEventStream { continuation in
+            let request = try makeRequest(messages: messages, tools: tools, model: model)
+            try await read(request, into: continuation)
         }
     }
 

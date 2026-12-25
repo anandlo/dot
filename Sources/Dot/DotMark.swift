@@ -703,9 +703,7 @@ struct DotMenuGlyph: View {
     enum Kind: String, CaseIterable, Sendable {
         /// The dot above its baseline rule. The previous mark's study.
         case dot
-        /// The dot alone, redrawn for the menu bar. What shipped before the
-        /// Clipped mark: still a disc, so it no longer says anything the icon
-        /// says.
+        /// The dot alone, redrawn for the menu bar.
         case disc
         /// The dot with a longer rule under it, as a recording bar.
         case barred

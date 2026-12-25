@@ -6,7 +6,7 @@ final class DeepgramProviderTests: XCTestCase {
         let provider = DeepgramProvider()
         XCTAssertEqual(provider.id, "deepgram")
         XCTAssertEqual(provider.displayName, "Deepgram")
-        XCTAssertTrue(provider.requiresCredential)
+        XCTAssertTrue(ProviderPreset.requiresKey(for: provider.id))
         XCTAssertEqual(provider.maxSegmentSeconds, 30)
         XCTAssertEqual(DeepgramProvider.defaultModel, "nova-3")
         XCTAssertEqual(DeepgramProvider.defaultBaseURL, URL(string: "https://api.deepgram.com/v1")!)
