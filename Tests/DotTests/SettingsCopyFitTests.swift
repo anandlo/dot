@@ -6,7 +6,7 @@ import XCTest
 @testable import Dot
 import DotCore
 
-/// Every subtitle of a General row and of Reduce motion keeps one complete
+/// Every subtitle or help text of a General row and of Reduce motion keeps one complete
 /// line at the window's minimum width.
 ///
 /// The settings window is fixed at 820 points. Its 198 point sidebar and one
@@ -54,7 +54,7 @@ final class SettingsCopyFitTests: XCTestCase {
         MouseTriggerButton.allCases.map(\.title).max { $0.count < $1.count } ?? ""
     }
 
-    /// Every General row with a subtitle, and Reduce motion, with the strings
+    /// Every General row with a subtitle or help text, and Reduce motion, with the strings
     /// the pages draw and the widest value each control can show.
     private static var fixtures: [RowFixture] {
         [

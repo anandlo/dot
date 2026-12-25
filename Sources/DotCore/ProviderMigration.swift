@@ -178,7 +178,7 @@ public enum ProviderMigration {
     ///   - config: the configuration to update.
     ///   - probe: the Keychain seam.
     /// - Returns: whether a key was found. `false` means the zero-key row was
-    ///   selected, so the choice may still change when a key arrives.
+    ///   selected.
     private static func selectBestAvailable(
         in config: inout DotConfig,
         probe: CredentialProbe

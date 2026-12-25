@@ -94,7 +94,7 @@ enum DotType {
     /// app, at the weight each site draws it, 1.01 keeps every one inside -1.23
     /// to +2.92 percent of the width the interface was laid out at with
     /// Switzer, and lifts the drawn x-height from 0.911 to 0.921 of Switzer's.
-    /// The system fallback is not scaled: the layout was measured against it.
+    /// The system fallback is drawn unscaled.
     static let opticalScale: CGFloat = 1.01
 
     /// The tabular digit advance the interface is drawn to, in em.

@@ -10,8 +10,7 @@ import Foundation
 /// the gap between two words. A metronome with a tremolo reads as an animation,
 /// not as a recording.
 ///
-/// Thirty three syllables over twenty six words in five phrases run at a little
-/// under 140 words a minute over 13.5 seconds. Every length, gap, pause and
+/// Thirty three syllables over twenty six words in five phrases. Every length, gap, pause and
 /// peak is drawn from ``SpeechShape``'s field, a hash without state, so the
 /// preview, the Settings tiles and the renders show one demonstration on every
 /// run. The Welcome tour keeps its own schedule (``SpeechSchedule``), because

@@ -2,9 +2,8 @@ import Foundation
 
 /// How long the transcript card stays on screen, and when its countdown stops.
 ///
-/// It stays for ten seconds by default, long enough to read the transcript of a
-/// long recording, and the countdown stops while the pointer is over the card
-/// or the text is being scrolled.
+/// The countdown stops while the pointer is over the card or the text is being
+/// scrolled.
 ///
 /// The numbers live here with the rest of the card's decisions, so the settings
 /// slider, the migration and the countdown cannot disagree about them.

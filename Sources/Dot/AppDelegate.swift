@@ -1083,8 +1083,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // keeps the first date it saw for a sentence, and looking the date up
         // there would file today's rewrite under the day the words first
         // arrived. The history above is written first and either way: a folder
-        // Dot cannot reach is a line in the Settings row, never a lost
-        // transcript.
+        // Dot cannot reach is a line in the log, never a lost transcript.
         RewriteArchiveRequest.file(
             card,
             enabled: config.transcriptArchive.enabled,
