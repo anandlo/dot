@@ -213,6 +213,14 @@ final class RewriteRunner {
         )
     }
 
+    /// The styles the next take's card is expected to offer, before its words exist.
+    func expectedStyles(configuration: RewriteConfiguration) -> [RewriteStyle] {
+        let available = RewriteOffer.isAvailable(
+            rewrite: configuration, assistant: factory.assistant, hasKey: factory.hasKey()
+        )
+        return available ? configuration.choices : []
+    }
+
     /// Captures where the paste is about to go.
     ///
     /// It has to run immediately before the keystroke: the selected range is

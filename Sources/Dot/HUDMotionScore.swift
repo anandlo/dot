@@ -128,11 +128,9 @@ struct HUDMotionScore: Equatable {
     /// How long the score runs, in seconds.
     var duration: Double { end.time }
 
-    /// The times of the samples as fractions of the duration.
-    var keyTimes: [NSNumber] {
-        let total = max(duration, 1e-9)
-        return samples.map { NSNumber(value: $0.time / total) }
-    }
+    /// The times of the samples as fractions of the duration. Every animation
+    /// of the score reads them.
+    let keyTimes: [NSNumber]
 
     /// Bakes the motion from the state of the springs to their rest.
     ///
@@ -158,6 +156,8 @@ struct HUDMotionScore: Equatable {
         }
         self.samples = samples
         end = samples[samples.count - 1]
+        let total = max(end.time, 1e-9)
+        keyTimes = samples.map { NSNumber(value: $0.time / total) }
     }
 
     /// How long a departing card's shape waits for its words to fade.

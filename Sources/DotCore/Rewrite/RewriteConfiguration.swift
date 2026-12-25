@@ -526,6 +526,17 @@ public enum RewriteOffer {
     /// The shortest take that is worth rewriting.
     public static let minimumInputCharacters = 1
 
+    /// Whether anything but the words and their delivery would let a take be
+    /// offered the styles. It is all that is known while a take is transcribed.
+    public static func isAvailable(
+        rewrite: RewriteConfiguration,
+        assistant: AssistantConfiguration,
+        hasKey: Bool
+    ) -> Bool {
+        rewrite.enabled && !rewrite.choices.isEmpty
+            && AssistantAvailability.isUsable(config: assistant, hasKey: hasKey)
+    }
+
     /// Whether the card should carry the chip row.
     ///
     /// - Parameters:
@@ -544,9 +555,8 @@ public enum RewriteOffer {
         text: String,
         delivery: HUDDelivery
     ) -> Bool {
-        guard rewrite.enabled, !rewrite.choices.isEmpty else { return false }
+        guard isAvailable(rewrite: rewrite, assistant: assistant, hasKey: hasKey) else { return false }
         guard delivery != .failed else { return false }
-        guard AssistantAvailability.isUsable(config: assistant, hasKey: hasKey) else { return false }
         let length = text.trimmingCharacters(in: .whitespacesAndNewlines).count
         return (minimumInputCharacters ... maximumInputCharacters).contains(length)
     }

@@ -1051,6 +1051,8 @@ struct RewriteChipRow: View {
     @State private var edges = RewriteRailEdges()
     @State private var focus = RewriteChipFocus()
     @State private var reveal = RewriteChipReveal()
+    /// A row on a card built ahead of its words is disabled until it is shown.
+    @Environment(\.isEnabled) private var isShown
 
     init(
         choices: [RewriteStyle],
@@ -1220,13 +1222,10 @@ struct RewriteChipRow: View {
                 }
                 .onAppear {
                     focus.update(ids: choices.map(\.id))
-                    guard let styleID = selectedVersion?.styleID else { return }
-                    // The selected version may be far down a long row. Opening
-                    // the card on a scroll position that hides it would make the
-                    // review start on the wrong version.
-                    DispatchQueue.main.async {
-                        proxy.scrollTo(styleID, anchor: .center)
-                    }
+                    openOnSelection(proxy)
+                }
+                .onChange(of: isShown) { _, shown in
+                    if shown { openOnSelection(proxy) }
                 }
                 .onChange(of: choices.map(\.id)) { _, ids in focus.update(ids: ids) }
                 .onChange(of: selectedVersionID) { _, newValue in
@@ -1266,6 +1265,16 @@ struct RewriteChipRow: View {
         }
         .frame(height: HUDRewriteLayout.chipHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The selected version may be far down a long row. Opening the card on a
+    /// scroll position that hides it would make the review start on the wrong
+    /// version.
+    private func openOnSelection(_ proxy: ScrollViewProxy) {
+        guard let styleID = selectedVersion?.styleID else { return }
+        DispatchQueue.main.async {
+            proxy.scrollTo(styleID, anchor: .center)
+        }
     }
 
     /// Moves the row's focus by one chip and brings it into view.

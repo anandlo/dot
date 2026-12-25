@@ -1461,7 +1461,10 @@ final class RewriteRunnerTests: XCTestCase {
         // runs it again, always appending. On a26420a the retry was the style
         // chip's action, which selects the version the style already produced.
         local.choose(.concise, configuration: configuration)
-        await expectTrue({ factory.makeCount == 3 }, "the retry did not ask the service again")
+        await expectTrue(
+            { factory.makeCount == 3 && local.card?.versions.count == 3 },
+            "the retry did not ask the service again and append a version"
+        )
         XCTAssertEqual(local.card?.versions.count, 3, "the retry did not append exactly one version")
         XCTAssertEqual(local.card?.versions.last?.styleID, RewriteStyle.concise.id)
         XCTAssertEqual(local.card?.versions.last?.text, formal)
