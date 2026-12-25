@@ -1026,6 +1026,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // stops the stream and forgets the versions, so a late answer can never
         // attach to words nobody can see.
         hud.onTranscriptEnded = { [weak self] in self?.rewrite.reset() }
+        hud.expectedRewriteStyles = { [weak self] in
+            guard let self else { return [] }
+            return self.rewrite.expectedStyles(configuration: self.config.assistant.rewrite)
+        }
         hud.onHide = { [weak self] in
             guard let self else { return }
             self.rewrite.reset()

@@ -17,6 +17,13 @@ struct HUDActionFeedback: Equatable, Sendable {
     let outcome: HUDActionOutcome
 }
 
+/// The transcript card as it is laid out under the transcribing card, before its words exist.
+struct PreparedTranscript: Equatable {
+    /// The row of styles the take is expected to offer, or `nil` for none.
+    let rewrite: RewriteCard?
+    let size: CGSize
+}
+
 /// Everything the card draws.
 ///
 /// The model is pushed by the HUD's display link: the microphone level, the
@@ -151,6 +158,10 @@ final class HUDModel: ObservableObject {
     /// where the card's phase is mirrored into the model, so every way a run can
     /// end -- completion, cancel, failure, a new take -- records it once.
     @Published var rewriteEnding: RewriteEnding?
+
+    /// Set while the transcribing card rests, so that the delivery only fills
+    /// a card that is already built. ``HUDView`` draws nothing of it.
+    @Published var preparedTranscript: PreparedTranscript?
 
     /// Updates the transcript text in place while editing inline on the HUD island.
     func updateTranscriptText(_ newText: String) {

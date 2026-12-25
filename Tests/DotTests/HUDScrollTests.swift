@@ -1257,6 +1257,13 @@ final class HUDScrollTests: XCTestCase {
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
             hud.debugRootView.layoutSubtreeIfNeeded()
         }
+        // The row asks for the follow and scrolls itself in the same turn, and SwiftUI carries the
+        // scroll out in a later layout. It has to land before the reveal's frames are written.
+        for _ in 0 ..< 3 {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+            hud.debugRootView.layoutSubtreeIfNeeded()
+        }
+        XCTAssertTrue(hud.debugRailFollowsWrites, "the card did not follow the rail when the arrow asked for the reveal")
 
         var now = CACurrentMediaTime()
         var frames: [CGFloat] = []

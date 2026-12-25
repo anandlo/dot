@@ -355,8 +355,17 @@ struct HUDView: View {
         case shape
     }
 
-    @ViewBuilder
+    /// The card's content. The transcript card is laid over the others, so that
+    /// the one prepared under the transcribing card is the view the words land in.
     private var content: some View {
+        // The stack holds the layer to one view while the branch under it
+        // changes: an overlay on the `switch` alone is built again with it.
+        ZStack { modeContent }
+            .overlay(alignment: .top) { transcriptLayer }
+    }
+
+    @ViewBuilder
+    private var modeContent: some View {
         switch model.mode {
         case .opening, .recording:
             // One branch, so the layout built while the microphone opens is the
@@ -364,17 +373,58 @@ struct HUDView: View {
             recording(elapsed: recordingElapsed)
         case .working:
             working
-        case .transcript(let text, let delivery, let elapsed, let destination):
-            transcript(
-                text: text,
-                delivery: delivery,
-                elapsed: elapsed,
-                destination: destination
-            )
+        case .transcript:
+            Color.clear
         case .message(let text, let symbol):
             message(text: text, symbol: symbol)
         case .ready(let shortcut):
             ready(shortcut: shortcut)
+        }
+    }
+
+    /// What the transcript layer shows.
+    private struct TranscriptFace {
+        let text: String
+        let delivery: HUDDelivery
+        let elapsed: String?
+        let destination: String?
+        let rewrite: RewriteCard?
+        let size: CGSize
+        /// Whether this is the card built ahead of the words and not yet shown.
+        let isPrepared: Bool
+    }
+
+    private var transcriptFace: TranscriptFace? {
+        if case .transcript(let text, let delivery, let elapsed, let destination) = model.mode {
+            return TranscriptFace(
+                text: text, delivery: delivery, elapsed: elapsed, destination: destination,
+                rewrite: model.rewrite, size: model.cardSize, isPrepared: false
+            )
+        }
+        // The clock is laid out already, so it has a time to hold its place.
+        return model.preparedTranscript.map {
+            TranscriptFace(
+                text: "", delivery: .pasted, elapsed: "0:00", destination: nil,
+                rewrite: $0.rewrite, size: $0.size, isPrepared: true
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var transcriptLayer: some View {
+        if let face = transcriptFace {
+            transcript(face)
+                .frame(
+                    width: face.isPrepared ? face.size.width : nil,
+                    height: face.isPrepared ? face.size.height : nil
+                )
+                .transaction { $0.animation = nil }
+                // Unseen until the words are in it: not drawn, not clicked, not
+                // focused and not read.
+                .opacity(face.isPrepared ? 0 : 1)
+                .disabled(face.isPrepared)
+                .allowsHitTesting(!face.isPrepared)
+                .hiddenWhilePrepared(face.isPrepared)
         }
     }
 
@@ -480,13 +530,9 @@ struct HUDView: View {
 
     // MARK: - Transcript
 
-    private func transcript(
-        text: String,
-        delivery: HUDDelivery,
-        elapsed: String?,
-        destination: String?
-    ) -> some View {
-        let card = model.rewrite
+    private func transcript(_ face: TranscriptFace) -> some View {
+        let (text, delivery, elapsed, destination) = (face.text, face.delivery, face.elapsed, face.destination)
+        let card = face.rewrite
         let failed = card?.phase == .failed
         return VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -568,7 +614,7 @@ struct HUDView: View {
                     .frame(height: transcriptBodyHeight(card))
                     .transition(.identity)
             } else {
-                transcriptBody(text, height: bodyHeight(for: card))
+                transcriptBody(text, face: face)
                     .transition(.identity)
             }
 
@@ -577,7 +623,6 @@ struct HUDView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .transaction { $0.animation = nil }
     }
 
     private func headerTitle(
@@ -635,7 +680,7 @@ struct HUDView: View {
     /// The transcript itself: a body that grows with the words, then scrolls,
     /// and becomes directly editable inline at the clicked character position.
     @ViewBuilder
-    private func transcriptBody(_ text: String, height: CGFloat? = nil) -> some View {
+    private func transcriptBody(_ text: String, face: TranscriptFace) -> some View {
         HUDInlineTranscriptView(
             target: .original(transcript: model.transcriptIdentity),
             text: text,
@@ -648,16 +693,16 @@ struct HUDView: View {
                 actions.updateTranscript?(target, updated)
             },
             stackPool: model.transcriptStacks,
-            destinationWidth: model.cardSize.width
+            destinationWidth: face.size.width,
+            isPrepared: face.isPrepared
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .frame(height: height ?? transcriptBodyHeight)
+        // A transcript that offers the chips keeps the body it would have had
+        // without them and grows by the row, so the words do not lose a line to
+        // a control the person has not chosen yet.
+        .frame(height: face.rewrite.map { transcriptBodyHeight($0, cardHeight: face.size.height) }
+            ?? max(0, face.size.height - HUDTheme.headerHeight - 1))
         .accessibilityLabel(Text("Transcript"))
-    }
-
-    /// The height of the scrollable body inside the card.
-    private var transcriptBodyHeight: CGFloat {
-        max(0, model.cardSize.height - HUDTheme.headerHeight - 1)
     }
 
     /// Whether the body is the draft's view rather than the transcript's.
@@ -679,21 +724,11 @@ struct HUDView: View {
     }
 
     /// The height of the body once the rewrite layer has taken its rows.
-    func transcriptBodyHeight(_ card: RewriteCard) -> CGFloat {
+    func transcriptBodyHeight(_ card: RewriteCard, cardHeight: CGFloat? = nil) -> CGFloat {
         max(
             0,
-            model.cardSize.height - HUDTheme.headerHeight - 1 - HUD.rewriteExtraHeight(card)
+            (cardHeight ?? model.cardSize.height) - HUDTheme.headerHeight - 1 - HUD.rewriteExtraHeight(card)
         )
-    }
-
-    /// The height of an inline-editable body.
-    ///
-    /// A transcript that offers the chips keeps the body it would have had
-    /// without them and grows by the row, so the words do not lose a line to a
-    /// control the person has not chosen yet.
-    private func bodyHeight(for card: RewriteCard?) -> CGFloat {
-        guard let card else { return transcriptBodyHeight }
-        return transcriptBodyHeight(card)
     }
 
     // MARK: - Message
@@ -2152,6 +2187,9 @@ struct HUDInlineTranscriptView: NSViewRepresentable {
     /// The width the body will have once the card's size has settled; `nil`
     /// lays the text out at the width it has now.
     var destinationWidth: CGFloat? = nil
+    /// Whether the card is built ahead of its words and not yet shown. A hidden
+    /// view is not drawn, clicked, read or reached by the key view loop.
+    var isPrepared = false
 
     /// The fixed cream on Black, or AppKit's adaptive label colour on Glass.
     private var inkColor: NSColor {
@@ -2181,6 +2219,7 @@ struct HUDInlineTranscriptView: NSViewRepresentable {
             }
         }
         bind(textView, to: context.coordinator)
+        scrollView.isHidden = isPrepared
         (scrollView as? HUDTranscriptScrollView)?.destinationWidth = destinationWidth
         context.coordinator.applyAttributedText(text, to: textView)
         context.coordinator.hasShownText = !text.isEmpty
@@ -2219,6 +2258,7 @@ struct HUDInlineTranscriptView: NSViewRepresentable {
     /// its last card.
     static func resetForReuse(scrollView: NSScrollView, textView: HUDTranscriptNSTextView) {
         scrollView.removeFromSuperview()
+        scrollView.isHidden = false
         textView.isEditable = true
         textView.isSelectable = true
         scrollView.isFindBarVisible = false
@@ -2307,6 +2347,7 @@ struct HUDInlineTranscriptView: NSViewRepresentable {
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
+        scrollView.isHidden = isPrepared
         (scrollView as? HUDTranscriptScrollView)?.destinationWidth = destinationWidth
         guard let textView = scrollView.documentView as? HUDTranscriptNSTextView else {
             (scrollView as? HUDTranscriptScrollView)?.syncDocumentWidthIfNeeded()
@@ -2523,6 +2564,21 @@ final class HUDTranscriptNSTextView: NSTextView {
 }
 
 private extension View {
+    /// Keeps a card that is built ahead of its words away from VoiceOver.
+    ///
+    /// SwiftUI takes the outermost value of `accessibilityHidden`, so this one
+    /// overrules every view inside while it is on. While it is off it says
+    /// nothing: a `false` would show the delivered card's hidden parts.
+    @ViewBuilder
+    func hiddenWhilePrepared(_ isPrepared: Bool) -> some View {
+        if #available(macOS 15.0, *) {
+            accessibilityHidden(true, isEnabled: isPrepared)
+        } else {
+            // Nothing is prepared before macOS 15.
+            self
+        }
+    }
+
     /// Keeps a part of the recording card out of sight, out of reach and out of
     /// VoiceOver until the microphone runs. Its place in the layout is kept.
     func shownWhenLive(_ isLive: Bool, motion: Bool) -> some View {

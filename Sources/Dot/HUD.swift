@@ -41,9 +41,44 @@ class HUDPanel: NSPanel {
 /// clicks. Accepting the first mouse event keeps the panel nonactivating and
 /// still delivers the click to SwiftUI's buttons.
 final class HUDHostingView: NSHostingView<AnyView> {
+    /// Whether the card is there to be read. A card that is leaving keeps its
+    /// picture and is not. It is decided here and not by a SwiftUI modifier: an
+    /// `accessibilityHidden(false)` around the card would show again everything
+    /// inside it that hides itself.
+    var isReadable = true
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         true
     }
+
+#if DEBUG
+    /// How often AppKit has asked whether the card takes the keyboard, which is
+    /// SwiftUI walking the whole card. The headless test reads it.
+    private(set) var debugFirstResponderAsks = 0
+
+    override var acceptsFirstResponder: Bool {
+        debugFirstResponderAsks += 1
+        return super.acceptsFirstResponder
+    }
+#endif
+
+    override func accessibilityChildren() -> [Any]? {
+        isReadable ? super.accessibilityChildren() : []
+    }
+
+    override func accessibilityChildrenInNavigationOrder() -> [any NSAccessibilityElementProtocol]? {
+        isReadable ? super.accessibilityChildrenInNavigationOrder() : []
+    }
+
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        isReadable ? super.accessibilityHitTest(point) : self
+    }
+}
+
+/// Holds the first responder while the panel is ordered in.
+private final class HUDFocusPlaceholder: NSView {
+    override var acceptsFirstResponder: Bool { true }
+    override var canBecomeKeyView: Bool { false }
 }
 
 /// The heads-up display: the card at the top of the screen.
@@ -77,6 +112,7 @@ final class HUD {
     private static let linkFallbackDelay: TimeInterval = 0.35
 
     private let panel: HUDPanel
+    private let focusPlaceholder = HUDFocusPlaceholder()
     var panelScreen: NSScreen? { panel.screen }
     /// Whether the native text view is editing a finished rewrite.
     var isEditingRewriteVersion: Bool { model.isEditingVersion }
@@ -132,6 +168,9 @@ final class HUD {
     var onTranscriptEnded: (() -> Void)?
     /// Called when the card is hidden for any reason, including the countdown.
     var onHide: (() -> Void)?
+    /// The styles the next take's card is expected to offer. It is asked while
+    /// the take is transcribed, to build the row ahead of the words.
+    var expectedRewriteStyles: (() -> [RewriteStyle])?
     /// Called when a version edit ends, so the runner can write its batch.
     var onVersionEditEnded: (() -> Void)?
     /// Called when an original inline edit ends, so its batch can be written.
@@ -199,6 +238,8 @@ final class HUD {
     private(set) var debugPointerTrackingInstallCount = 0
     private var hasLoggedScroll = false
     private var hideTask: Task<Void, Never>?
+    /// Whether the card that is leaving still holds what it showed.
+    private var keepsClosingContent = false
     private var actionFeedbackTask: Task<Void, Never>?
     private var levelProvider: (() -> Double)?
     private var spectrumProvider: (() -> AudioSpectrumFrame)?
@@ -507,6 +548,7 @@ final class HUD {
         shellMotion.holder.addSubview(hostingView)
         container.addSubview(shellMotion.shell)
         container.addSubview(shellMotion.holder)
+        container.addSubview(focusPlaceholder)
         panel.contentView = container
 
         frameModel.visualizerSink.onPresentationViewChange = { [weak self] view, attached in
@@ -855,6 +897,7 @@ final class HUD {
     func showLiveText(_ text: String) {
         FrameDropMonitor.shared.mark("partial")
         guard case .recording = model.mode else { return }
+        if keepsClosingContent { emptyCard() }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if frameModel.liveText != trimmed {
             frameModel.liveText = trimmed
@@ -1272,7 +1315,12 @@ final class HUD {
     }
 
     /// Hides the card.
+    ///
+    /// The card leaves with everything it showed. What would let it be read or
+    /// used is taken here, and the rest once it is gone.
     func hide() {
+        if model.isVisible { keepsClosingContent = true }
+        hostingView.isReadable = false
         leadDeparture()
         // A take that is hidden settles on this thread, from the frame the
         // visualizer's thread drew last.
@@ -1280,16 +1328,11 @@ final class HUD {
         endInlineEditing()
         pendingDraft = nil
         model.transcriptIdentity += 1
-        clearLiveText()
-        model.grammar = nil
-        model.grammarWasLong = false
-        model.rewrite = nil
         model.isEditingTranscript = false
         model.isEditingVersion = false
         model.inlineEditTarget = nil
-        model.hoveredAction = nil
+        model.preparedTranscript = nil
         clearActionFeedback()
-        model.messageAction = nil
         panel.allowsKey = false
         dismissTimer?.invalidate()
         dismissTimer = nil
@@ -1302,6 +1345,7 @@ final class HUD {
         // a stream that would otherwise finish into a card nobody can see.
         onHide?()
         guard model.isVisible else {
+            if !keepsClosingContent { emptyCard() }
             isPreviewingVisualizer = false
             isPreviewingMaterial = false
             return
@@ -1353,10 +1397,23 @@ final class HUD {
         guard !model.isVisible else { return }
         isPreviewingVisualizer = false
         isPreviewingMaterial = false
-        clearActionFeedback()
         panel.orderOut(nil)
         if shellDraws { shellMotion.putAway(in: placement?.scene) }
         stopRendering()
+        emptyCard()
+    }
+
+    /// Takes off the card what only the card that showed it may show. A closing
+    /// card holds it until it is gone or another card takes its place.
+    private func emptyCard() {
+        keepsClosingContent = false
+        clearLiveText()
+        model.grammar = nil
+        model.grammarWasLong = false
+        model.rewrite = nil
+        model.hoveredAction = nil
+        clearActionFeedback()
+        model.messageAction = nil
     }
 
     /// Whether the card is on screen.
@@ -1686,6 +1743,11 @@ final class HUD {
     /// SwiftUI's; the app never asks for it.
     var debugRootView: NSView { hostingView }
 
+#if DEBUG
+    /// How often the card has been asked for a first responder.
+    var debugFirstResponderAsks: Int { hostingView.debugFirstResponderAsks }
+#endif
+
     /// Whether the pointer monitors are installed. The headless test reads it
     /// to prove that a countdown reset leaves them alone; the app never asks
     /// for it.
@@ -1837,6 +1899,8 @@ final class HUD {
     ///   - mode: the card that is about to be shown.
     ///   - size: its size.
     private func leadCard(to mode: HUDMode, size: CGSize) {
+        // After the commit below, so that emptying cannot delay the shape.
+        defer { if keepsClosingContent { emptyCard() } }
         guard model.material == .black, shellAllowed, !model.isVisible || !Self.sameKind(mode, model.mode) else { return }
         let now = CACurrentMediaTime()
         catchUp(to: now)
@@ -1850,7 +1914,7 @@ final class HUD {
         contentSpring.snap(to: 0)
         contentSpring.to(target: 1, duration: 0.34, bounce: 0.10)
         panel.rejoinDesktops("hud")
-        if !panel.isVisible { panel.orderFrontRegardless() }
+        if !panel.isVisible { orderPanelIn() }
         shellMotion.lead(shellAppearance(), to: size, in: scene, now: now)
         ledAt = now
         CATransaction.flush()
@@ -1933,7 +1997,7 @@ final class HUD {
         // Each card gets its own countdown: the dwell of the transcript that was
         // replaced must not dismiss the message or recording that replaced it.
         dwellClock = nil
-        stopPointerTracking()
+        forgetPointerState()
 
         let now = CACurrentMediaTime()
         // A new display goes on with the motion from the moment it was led.
@@ -1949,9 +2013,10 @@ final class HUD {
         // once the first move is seen.
         panel.ignoresMouseEvents = true
         if ledAt == nil { panel.rejoinDesktops("hud") }
-        panel.orderFrontRegardless()
+        orderPanelIn()
         verifyPanelVisibility()
         model.isVisible = true
+        hostingView.isReadable = true
         if ledAt == nil, !shellDraws, !continuing { lastTick = nil }
         lastWakeTimestamp = nil
         presentedAt = now
@@ -2127,6 +2192,11 @@ final class HUD {
         }
         pointerMonitor = nil
         scrollMonitor = nil
+        forgetPointerState()
+    }
+
+    /// Drops what was known of the pointer and of the gesture in flight.
+    private func forgetPointerState() {
         isPointerInside = false
         lastScrollAt = nil
         wheelGesture.cancel()
@@ -2653,6 +2723,11 @@ final class HUD {
     /// shape is still coming out of the notch there is no card to click, and the
     /// strip the panel covers above it belongs to whatever is under it.
     private func updatePointer(at screenPoint: CGPoint) {
+        // An event queued before the card was hidden may still arrive, and a
+        // closing card must not take the mouse back. `hide()` marks the card
+        // unreadable until the next one is presented; a card that was never
+        // hidden still answers for where it is.
+        guard hostingView.isReadable else { return }
         let card = cardFrame
         let inside = card.contains(screenPoint)
         // The panel takes the mouse only over the card, and only once the card
@@ -2915,6 +2990,20 @@ final class HUD {
         ])
     }
 
+    /// Orders the panel front without AppKit looking for a first responder.
+    ///
+    /// A window that comes in with no first responder asks its views for one,
+    /// and SwiftUI answers by walking the whole card, which on the first press
+    /// after a pause has to be paged back in. Nothing on a card takes the
+    /// keyboard until its words are clicked, so a view that only holds the
+    /// place has the focus while the panel comes in.
+    private func orderPanelIn() {
+        let holds = !panel.isVisible && panel.firstResponder === panel
+        if holds { panel.makeFirstResponder(focusPlaceholder) }
+        panel.orderFrontRegardless()
+        if holds { panel.makeFirstResponder(nil) }
+    }
+
     /// Checks that ordering the panel front actually made it visible.
     ///
     /// `orderFrontRegardless` can be missed while the window server is
@@ -3157,6 +3246,10 @@ final class HUD {
             // changes; this catches a geometry the view did not report.
             reconcileVisualizerPresenter()
         }
+        if case .working = model.mode, model.isVisible, model.preparedTranscript == nil,
+           dismissal == nil, debugAppearanceAtRest, !shellDraws || shellMotion.isSettled {
+            prepareTranscriptCard()
+        }
         updateDwell(now: now)
         frameStats.record(
             intervalMS: dt * 1000,
@@ -3195,6 +3288,19 @@ final class HUD {
             model: model
         )
 #endif
+    }
+
+    /// Builds the transcript card under the resting transcribing card, unseen,
+    /// so that the turn that delivers the words has only to fill it in.
+    private func prepareTranscriptCard() {
+        // An older system cannot keep the card from VoiceOver without also
+        // showing what hides itself in the delivered one.
+        guard #available(macOS 15.0, *) else { return }
+        let styles = expectedRewriteStyles?() ?? []
+        let rewrite = styles.isEmpty ? nil : RewriteCard(original: "", choices: styles)
+        model.preparedTranscript = PreparedTranscript(
+            rewrite: rewrite, size: Self.transcriptSize(text: "", rewrite: rewrite)
+        )
     }
 
     /// Reads the pointer once the shape has arrived.
@@ -4221,6 +4327,8 @@ final class HUD {
         model.cardSize = size
         ensureRenderingActive()
         if changed {
+            // A prepared card has become the transcript card, or is not needed.
+            model.preparedTranscript = nil
             // A chip belongs to the transcript card that carried it.
             if case .transcript = mode {} else {
                 model.grammar = nil
@@ -4532,6 +4640,7 @@ final class HUD {
     ///
     /// - Parameter card: the layer, or `nil` when the take carries no rewrite.
     func setRewrite(_ card: RewriteCard?) {
+        guard !keepsClosingContent else { return }
         if let card, canHoldDraft(card) {
             pendingDraft = PendingDraft(card: card, transcript: model.transcriptIdentity)
             ensureRenderingActive()
