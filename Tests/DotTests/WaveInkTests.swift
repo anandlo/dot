@@ -131,7 +131,7 @@ final class WaveInkTests: XCTestCase {
         let red = full.map { $0.0 }.reduce(0, +) / Double(full.count) / 255
         let green = full.map { $0.1 }.reduce(0, +) / Double(full.count) / 255
         let blue = full.map { $0.2 }.reduce(0, +) / Double(full.count) / 255
-        let stop = WaveInk.blackSpeech
+        let stop = WaveInk.stops(for: .black).speech
         let tolerance = 2.0 / 255
         XCTAssertEqual(red, stop.red, accuracy: tolerance, "rendered red is not the speech stop")
         XCTAssertEqual(green, stop.green, accuracy: tolerance, "rendered green is not the speech stop")

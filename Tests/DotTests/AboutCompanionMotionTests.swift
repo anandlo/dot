@@ -335,12 +335,18 @@ final class AboutCompanionMotionTests: XCTestCase {
     func testTheRippleTravelsAtItsSpeedAndCrestsBehindItsFront() {
         let elapsed = 300.0
         let front = AboutMotion.Matrix.rippleSpeed * elapsed
-        let ahead = AboutMotion.Matrix.rippleWave(distance: front + 30, elapsed: elapsed)
-        let atFront = AboutMotion.Matrix.rippleWave(distance: front, elapsed: elapsed)
-        XCTAssertGreaterThan(atFront.height, 20 * abs(ahead.height), "the leading edge is not sharp")
-        let wavelet = AboutMotion.Matrix.rippleWave(distance: front - AboutMotion.Matrix.rippleWavelength, elapsed: elapsed)
-        XCTAssertGreaterThan(wavelet.height, 0, "no wavelet trails the front a wavelength behind")
-        XCTAssertLessThan(wavelet.height, atFront.height)
+        let click = CGPoint(x: 40, y: 60)
+        let input = AboutMotionInput(ripples: [AboutRipple(origin: click, elapsed: elapsed)])
+        // How much the ring grows a dot this far from the click.
+        func lift(_ distance: Double) -> Double {
+            let point = CGPoint(x: click.x + distance, y: click.y)
+            return AboutMotion.Matrix.sample(at: point, input: input, plateSize: plate)?.radiusDelta ?? 0
+        }
+        let atFront = lift(front)
+        XCTAssertGreaterThan(atFront, 20 * abs(lift(front + 30)), "the leading edge is not sharp")
+        let wavelet = lift(front - AboutMotion.Matrix.rippleWavelength)
+        XCTAssertGreaterThan(wavelet, 0, "no wavelet trails the front a wavelength behind")
+        XCTAssertLessThan(wavelet, atFront)
     }
     /// The opacity of the brightest dot on the lattice row through the click,
     /// at each lattice column to the right of it.

@@ -1268,17 +1268,6 @@ struct HUDWaveform: View {
             return profile
         }
 
-        /// One pass of the wire's own conduction.
-        static func conduct(_ profile: [Double]) -> [Double] {
-            guard profile.count > 1 else { return profile }
-            let last = profile.count - 1
-            return profile.indices.map { index in
-                let left = profile[max(0, index - 1)]
-                let right = profile[min(last, index + 1)]
-                return conduction[0] * left + conduction[1] * profile[index] + conduction[2] * right
-            }
-        }
-
         /// The temperature of the wire at a position along it.
         static func heat(at u: Double, in profile: [Double]) -> Double {
             guard let first = profile.first else { return 0 }
@@ -1643,29 +1632,6 @@ struct HUDWaveform: View {
         /// about a pixel that a halo could have brightened.
         static func corePieces(_ coil: Coil) -> [Piece] {
             coil.pieces.filter { $0.heat > coreOnset }
-        }
-
-        /// The shine points of the near half: the turnarounds of every front run.
-        ///
-        /// A loop of the wire turns back at its top and at its bottom, and that is
-        /// where the reference photograph shows a point of specular light rather than
-        /// a length of wire.
-        static func glints(_ coil: Coil) -> [Node] {
-            var points: [Node] = []
-            for nodes in coil.nodes {
-                guard nodes.count > 2 else { continue }
-                for index in 1..<(nodes.count - 1) {
-                    let node = nodes[index]
-                    guard node.depth > glintDepth else { continue }
-                    let before = nodes[index - 1].sine
-                    let after = nodes[index + 1].sine
-                    let isPeak = node.sine > before && node.sine > after
-                    let isTrough = node.sine < before && node.sine < after
-                    guard isPeak || isTrough else { continue }
-                    points.append(node)
-                }
-            }
-            return points
         }
 
         /// The transform that turns a circle of a box's width into the box's own

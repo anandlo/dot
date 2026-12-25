@@ -113,11 +113,9 @@ enum HUDPlacement {
     ///
     /// The card pours out of the display's top edge, so the panel has to reach
     /// it: the frame spans from the top of the screen down to the bottom of the
-    /// card's shadow margin. It is the frame ``frame(visibleFrame:panelSize:topInset:)``
-    /// would give, widened upwards by the distance between the screen's top edge
-    /// and the top of its usable frame, plus the inset the card used to keep
-    /// below it. Everything below the top edge stays where it was, so the card's
-    /// rest rectangle on the screen does not move.
+    /// card's shadow margin. It is ``frame(visibleFrame:panelSize:topInset:)``
+    /// widened upwards to the screen's top edge, so the card's rest rectangle
+    /// on the screen is the same.
     ///
     /// - Parameters:
     ///   - screenFrame: the whole frame of the screen, in screen coordinates.
@@ -190,8 +188,7 @@ enum HUDPlacement {
     /// - Parameters:
     ///   - screenMaxY: the top edge of the screen.
     ///   - visibleMaxY: the top edge of the usable frame.
-    ///   - topInset: the inset the card's panel used to keep below the usable
-    ///     frame.
+    ///   - topInset: the inset of the plain placement below the usable frame.
     /// - Returns: the distance the usable frame starts below the screen, plus
     ///   the inset.
     private static func emergenceGrowth(

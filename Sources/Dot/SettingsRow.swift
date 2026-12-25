@@ -207,14 +207,12 @@ enum SettingsExplanation {
         "Clicking the icon starts and stops recording instead of opening the menu."
     static let launchSubtitle = "Starts Dot when you log in to your Mac."
     static let logTranscriptsSubtitle = "Writes transcript text to Dot.log for troubleshooting."
-    static let historySubtitle = "How many recent transcripts Dot keeps in History."
     static let microphoneSubtitle = "The input Dot records from."
     static let calibrationSubtitle = "Sets the meter floor and the threshold for trimming silent ends."
     static let formatSubtitle = "Adapts pasted text to the app where you start dictating."
     static let wordsSubtitle = "Capitals are ignored and only whole words change."
     static let calibrationNone = "Not learned yet."
     static let calibrationOne = "Learned from 1 recording."
-    static let dwellSubtitle = "How long results stay on the island."
     static let dwellHelp =
         "Pasted results close after at most 3.5 seconds. Hovering, scrolling or editing the card pauses the countdown, and a rewrite card stays at least 60 seconds."
     static let historyHelp =
@@ -223,8 +221,6 @@ enum SettingsExplanation {
         "Dot formats pasted text for the app where you started dictating. History keeps the transcript before formatting."
     static let wordsHelp =
         "Separate the phrases Dot hears with commas. The corrected text is what Dot pastes, keeps in History and rewrites."
-    static let segmentSubtitle =
-        "Longer recordings are sent in parts of this length."
     static let segmentHelp =
         "Service default uses the longest stretch the service accepts, and a longer choice is capped at that limit."
     static let temperatureHelp =
@@ -255,13 +251,9 @@ struct SettingsDivider: View {
 
 /// A titled group of rows.
 ///
-/// The title sits above the card rather than inside it: a header inside the card
-/// competes with the first row for the same weight, and it has to be repeated in
-/// every card. It is set in the page title's serif one rank down and aligned
-/// with the card's own leading edge, so a page reads as a sequence of titled
-/// cards rather than a field of labels. The card supplies the inset, so the
-/// header stays outside it: the title belongs to the whole card, not to the
-/// column of words inside it.
+/// The title sits above the card: inside it, it would compete with the first
+/// row and repeat in every card. It is set in the title face one rank down and
+/// aligned with the card's leading edge.
 struct SettingsSection<Content: View>: View {
     let title: String
     @ViewBuilder var content: Content

@@ -49,7 +49,6 @@ public struct HUDCardSpec: Equatable, Sendable {
     /// The height of the card, in points.
     public var height: CGFloat
 
-    /// Creates a card.
     public init(width: CGFloat, height: CGFloat) {
         self.width = width
         self.height = height
@@ -100,11 +99,6 @@ public enum HUDState {
     public static let waveformHeight: CGFloat = 26
     /// The gap between the label and the clock, in points.
     public static let labelGap: CGFloat = 10
-
-    /// How long the card takes to open into another shape, in seconds.
-    public static let openDuration: Double = 0.34
-    /// How much the card overshoots when it opens.
-    public static let openBounce: Double = 0.14
 
     /// The card of the recording state.
     public static var recordingCard: HUDCardSpec {

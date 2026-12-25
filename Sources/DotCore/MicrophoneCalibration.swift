@@ -44,7 +44,6 @@ public struct MicrophoneCalibration: Codable, Sendable, Equatable {
     /// can read, and so the update weight can never round to zero.
     public static let maximumObservedSamples = 999
 
-    /// Creates an entry.
     public init(
         noiseFloorDBFS: Double,
         peakDBFS: Double,
@@ -96,7 +95,6 @@ public struct MicrophoneObservation: Sendable, Equatable {
     /// held too little voice to say.
     public let speechDBFS: Double?
 
-    /// Creates an observation.
     public init(noiseFloorDBFS: Double, peakDBFS: Double, speechDBFS: Double? = nil) {
         self.noiseFloorDBFS = noiseFloorDBFS
         self.peakDBFS = peakDBFS
@@ -146,14 +144,11 @@ public enum MicrophoneCalibrationBook {
     /// The smallest share a single take keeps once the book is settled.
     ///
     /// The update is a bounded exponential average: early takes move an entry
-    /// by up to a half, and from ``settledSamples`` on every take moves it by
+    /// by up to a half, and from the fourth take on every take moves it by
     /// this much. The bound is the point — a device that is moved to another
     /// room, or a filter that is switched on, has to be able to replace what
     /// was learned, so old observations must decay instead of being permanent.
     public static let learningRate: Double = 0.25
-
-    /// How many takes a new entry takes to reach the settled weight.
-    static var settledSamples: Int { Int((1 / learningRate).rounded()) }
 
     /// The shortest take that can teach anything, in samples.
     ///

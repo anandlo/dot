@@ -25,15 +25,12 @@ public enum ProviderMigration {
         public let retiredIDs: [String]
         /// The live provider the configuration selects after the correction.
         public let selectedID: String
-        /// Whether the replacement was chosen while no key was known to exist,
-        /// so the background credential migration may still move it to a
-        /// service whose key it is copying later in the same launch.
+        /// Whether the replacement was chosen while no key was known to exist.
         public let awaitingKey: Bool
         /// Providers whose settings named a service but carried no endpoint, and
         /// whose preset's endpoint was written in.
         public let filledEndpoints: [String]
 
-        /// Creates a correction.
         public init(
             retiredIDs: [String],
             selectedID: String,
@@ -127,12 +124,7 @@ public enum ProviderMigration {
     /// Retires every provider Dot cannot build, and nothing else.
     ///
     /// This is the launch step and the only corrector of the selected id. It
-    /// runs unconditionally, before the first provider is built, and it is
-    /// deliberately independent of
-    /// ``DotMigration/migrateCredentialsAtLaunch(within:credentials:)``:
-    /// retiring a provider has nothing to do with secrets, so it must not wait
-    /// for one to be read. When the Keychain prompt behind that copy times out,
-    /// the app still comes up on a provider that exists.
+    /// runs unconditionally, before the first provider is built.
     ///
     /// The Keychain questions it asks — "is there a key for this provider?" — are
     /// answered from the item's attributes (``CredentialProbe/hasKey``), one per
@@ -178,40 +170,6 @@ public enum ProviderMigration {
         )
     }
 
-    /// The upgrade a late credential copy may still make.
-    ///
-    /// ``retireDeadProviders(in:probe:)`` has to answer "which keys exist?"
-    /// before the background copy of an older build's key has run, so its answer
-    /// can go stale within the same launch. A replacement that was chosen for
-    /// want of a key becomes the service whose key now exists. A provider the
-    /// user chose is never touched: only the id this correction selected is
-    /// upgraded, and only while it is still selected.
-    ///
-    /// A user who picks the same provider this correction picked cannot be told
-    /// apart from it, and does not have to be: the id is the same either way, so
-    /// the later key is the only thing that changes.
-    ///
-    /// - Parameters:
-    ///   - config: the configuration to upgrade.
-    ///   - correction: what the launch corrected, if anything.
-    ///   - probe: the Keychain seam, asked attributes-only questions.
-    /// - Returns: whether the configuration changed and has to be saved.
-    @discardableResult
-    public static func upgrade(
-        _ config: inout DotConfig,
-        after correction: Correction?,
-        probe: CredentialProbe = CredentialProbe()
-    ) -> Bool {
-        guard let correction,
-              correction.awaitingKey,
-              config.provider == correction.selectedID,
-              let id = bestAvailable(probe: probe),
-              id != config.provider
-        else { return false }
-        select(id, in: &config)
-        return true
-    }
-
     // MARK: - The choice
 
     /// Selects the best provider that is usable right now.
@@ -220,7 +178,7 @@ public enum ProviderMigration {
     ///   - config: the configuration to update.
     ///   - probe: the Keychain seam.
     /// - Returns: whether a key was found. `false` means the zero-key row was
-    ///   selected, so the choice may still change when a key arrives.
+    ///   selected.
     private static func selectBestAvailable(
         in config: inout DotConfig,
         probe: CredentialProbe

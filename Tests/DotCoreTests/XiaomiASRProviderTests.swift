@@ -241,7 +241,7 @@ final class XiaomiASRProviderTests: XCTestCase {
         let provider = XiaomiASRProvider(apiKey: "test-key")
         let ready = await provider.isAvailable()
         XCTAssertTrue(ready)
-        XCTAssertTrue(provider.requiresCredential)
+        XCTAssertTrue(ProviderPreset.requiresKey(for: provider.id))
         XCTAssertEqual(provider.maxSegmentSeconds, 60)
 
         let withoutKey = XiaomiASRProvider()

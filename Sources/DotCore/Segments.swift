@@ -59,7 +59,6 @@ public struct TranscriptReport: Sendable, Equatable {
     /// How many segments there were in total.
     public let total: Int
 
-    /// Creates a report.
     public init(text: String, succeeded: Int, failed: Int, total: Int) {
         self.text = text
         self.succeeded = succeeded

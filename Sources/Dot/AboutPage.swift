@@ -2025,27 +2025,21 @@ struct AboutPage: View {
     }
 }
 
-/// One matrix leaf: dots, packet and disc, evaluated at a frame time.
-///
-/// This is the only view that runs the lattice on a clock. It is paused as
-/// soon as every anchored effect has finished, including a pointer spring that
-/// has settled; the store re-arms it on an event. While it runs, the
-/// `TimelineView` evaluates the monotonic clock at each frame, not the display
-/// link's wall-clock date. A sampled frame or a preview clock draws a supplied
-/// input instead and starts no loop.
-private struct AboutMatrixLeaf: View {
-    let store: AboutMotionStore?
-    let entranceTime: Double?
-    let probe: AboutLiveProbe?
-    let preview: AboutMotionInput?
-    let previewClock: AboutMotionClock?
-    let previewTime: Double?
-    let frames: [String: CGRect]
-    let now: @MainActor @Sendable () -> Double
-    let onCanvasDraw: ((Double) -> Void)?
-    /// The dot buckets this leaf refills every frame.
-    @State private var buckets = AboutDotBuckets()
+/// A leaf of the plate that draws one frame of the About motion, from an
+/// injected input or from the live store.
+@MainActor
+private protocol AboutFrameLeaf: View {
+    associatedtype Frame: View
+    var store: AboutMotionStore? { get }
+    var entranceTime: Double? { get }
+    var preview: AboutMotionInput? { get }
+    var previewClock: AboutMotionClock? { get }
+    var previewTime: Double? { get }
+    var now: @MainActor @Sendable () -> Double { get }
+    func canvas(input: AboutMotionInput) -> Frame
+}
 
+extension AboutFrameLeaf {
     var body: some View {
         Group {
             if let preview {
@@ -2053,11 +2047,11 @@ private struct AboutMatrixLeaf: View {
             } else if let previewClock, let previewTime {
                 canvas(input: previewClock.input(at: previewTime))
             } else if let entranceTime, let store {
-                // The matrix alone derives the full frame at the plate's one
-                // shared entrance timestamp. The root closure never reads the
-                // pointer, update, focus or revision state for this frame, so
-                // a move cannot invalidate the whole page; the revision read
-                // here redraws only this leaf.
+                // Each leaf derives the frame at the plate's one shared
+                // entrance timestamp. The root closure never reads the pointer,
+                // update, focus or revision state for it, so a move cannot
+                // invalidate the whole page; the revision read here redraws
+                // only this leaf.
                 let _ = store.revision
                 canvas(input: store.input(at: entranceTime))
             } else if let store {
@@ -2088,8 +2082,29 @@ private struct AboutMatrixLeaf: View {
         let _ = store.tick
         return canvas(input: store.frameInput())
     }
+}
 
-    private func canvas(input: AboutMotionInput) -> some View {
+/// One matrix leaf: dots, packet and disc, evaluated at a frame time.
+///
+/// This is the only view that runs the lattice on a clock. It is paused as
+/// soon as every anchored effect has finished, including a pointer spring that
+/// has settled; the store re-arms it on an event. While it runs it draws the
+/// plate's shared tick. A sampled frame or a preview clock draws a supplied
+/// input instead and starts no loop.
+private struct AboutMatrixLeaf: AboutFrameLeaf {
+    let store: AboutMotionStore?
+    let entranceTime: Double?
+    let probe: AboutLiveProbe?
+    let preview: AboutMotionInput?
+    let previewClock: AboutMotionClock?
+    let previewTime: Double?
+    let frames: [String: CGRect]
+    let now: @MainActor @Sendable () -> Double
+    let onCanvasDraw: ((Double) -> Void)?
+    /// The dot buckets this leaf refills every frame.
+    @State private var buckets = AboutDotBuckets()
+
+    fileprivate func canvas(input: AboutMotionInput) -> some View {
         probe?.matrixSamples += 1
         let titleOffset = AboutMotion.contentMotion(input).title.offset.y
         if probe?.matrixTitleOffset != titleOffset {
@@ -2434,7 +2449,7 @@ private struct AboutCompanionOverlay: View {
 /// its lattice, sheen and packet out of it, so the dot and the hole are one
 /// shape drawn at one instant. Parked, the leaf draws nothing and the
 /// porcelain disc in the matrix leaf is the whole mark.
-private struct AboutCompanionLeaf: View {
+private struct AboutCompanionLeaf: AboutFrameLeaf {
     let store: AboutMotionStore?
     let entranceTime: Double?
     let probe: AboutLiveProbe?
@@ -2443,36 +2458,6 @@ private struct AboutCompanionLeaf: View {
     let previewTime: Double?
     let now: @MainActor @Sendable () -> Double
 
-    var body: some View {
-        Group {
-            if let preview {
-                canvas(input: preview)
-            } else if let previewClock, let previewTime {
-                canvas(input: previewClock.input(at: previewTime))
-            } else if let entranceTime, let store {
-                let _ = store.revision
-                canvas(input: store.input(at: entranceTime))
-            } else if let store {
-                let _ = store.revision
-                if store.paused {
-                    canvas(input: store.input(at: now()))
-                } else {
-                    running(store)
-                }
-            } else {
-                canvas(input: AboutMotionInput())
-            }
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    private func running(_ store: AboutMotionStore) -> some View {
-        let _ = now()
-        let _ = store.tick
-        return canvas(input: store.frameInput())
-    }
-
     /// The white dot at full strength under the porcelain face, which fades
     /// out over the first 24 points alone. Crossfading two half-opaque layers,
     /// one of them a difference, would pass through a grey disc.
@@ -2480,7 +2465,7 @@ private struct AboutCompanionLeaf: View {
     /// The leaf reads the frame's pose once, from the plate's size, and both
     /// canvases and the porcelain dome take that one pose: the white dot and
     /// the disc drawn over it cannot disagree.
-    private func canvas(input: AboutMotionInput) -> some View {
+    fileprivate func canvas(input: AboutMotionInput) -> some View {
         probe?.companionSamples += 1
         return GeometryReader { geometry in
             let pose = AboutMotion.companionPose(input: input, plateSize: geometry.size)

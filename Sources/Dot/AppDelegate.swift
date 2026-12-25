@@ -219,8 +219,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// work of reading a day file, changing it and replacing it never sits
     /// between the stop key and the paste.
     private let transcriptArchive = TranscriptArchive(now: { Date() })
-    /// What the last archive write did, for the Settings row to read.
-    private(set) var archiveStatus: TranscriptArchiveStatus = .idle
     /// The archive writes that are still in flight, so a quit can wait for them.
     ///
     /// A day file is replaced whole, so a write cut off by the process ending is
@@ -444,9 +442,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         endpointPressBusy || endpoints.control.hasPendingQuestion
     }
     private var credentialReadObserver: NotificationObserverBox?
-    /// What the launch correction did, so a key that arrives later in the same
-    /// launch can still move the app onto the service that key belongs to.
-    private var launchCorrection: ProviderMigration.Correction?
     /// Whether the launch card is the visible card. Its hide is the point at
     /// which a first-use warm-up may start.
     private var launchCardShown = false
@@ -489,6 +484,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The device list is enumerated once, on the catalog's own queue, so the
         // launch card, the menu and the press only ever read the answer.
         MicrophoneCatalog.warm()
+        DirectCaptureRuntime.warm(configuredUID: config.microphoneDeviceUID)
         heartbeat.start()
         busyTracker.start()
         FrameDropMonitor.shared.start()
@@ -525,6 +521,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 loadConfiguration()
             }
         }
+        // The configured microphone is what the press will record from, so the
+        // standby is warmed for it once the configuration is known.
+        DirectCaptureRuntime.warm(configuredUID: config.microphoneDeviceUID)
         applyAppearance()
         // The material the app already has is not a change: only a pick shows a
         // preview, or every unrelated setting would flash the island.
@@ -845,7 +844,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ])
         }
         if let correction = loaded.correction {
-            launchCorrection = correction
             if !correction.filledEndpoints.isEmpty {
                 // A service was named but its endpoint was missing, which builds
                 // no provider at all: the app came up able to do nothing and
@@ -1085,8 +1083,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // keeps the first date it saw for a sentence, and looking the date up
         // there would file today's rewrite under the day the words first
         // arrived. The history above is written first and either way: a folder
-        // Dot cannot reach is a line in the Settings row, never a lost
-        // transcript.
+        // Dot cannot reach is a line in the log, never a lost transcript.
         RewriteArchiveRequest.file(
             card,
             enabled: config.transcriptArchive.enabled,
@@ -1101,8 +1098,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// One path serves both hooks: a delivered take is a change with no
     /// versions, and a rewrite is the same take with its version list. The disk
     /// work belongs to the ``TranscriptArchive`` actor, so nothing here touches
-    /// a day file on the thread that delivers a transcript, and setting
-    /// ``archiveStatus`` is the only thing that comes back.
+    /// a day file on the thread that delivers a transcript. A failed write is
+    /// reported in the log.
     ///
     /// - Parameters:
     ///   - text: the transcript the change is about.
@@ -1130,7 +1127,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.saveConfiguration()
                 }
             }
-            let outcome: TranscriptArchiveStatus
             do {
                 if let versions {
                     try await archive.recordVersions(
@@ -1146,24 +1142,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     "characters": .int(text.count),
                     "versions": .int(versions?.count ?? 0),
                 ])
-                outcome = .saved(Date())
             } catch {
                 // The text is never in the log: the words are the one thing a
                 // failed write must not put anywhere else. A refusal names its
-                // own reason as one word, so the log can be counted; the row
-                // gets the sentence.
+                // own reason as one word, so the log can be counted.
                 let reason = (error as? TranscriptArchiveError)?.logReason
                     ?? error.localizedDescription
                 Log.shared.error("archive.write.failed", [
                     "folder": .string(folder.url.path),
                     "reason": .string(reason),
                 ])
-                outcome = .failed(error.localizedDescription)
             }
             await MainActor.run {
                 guard let self else { return }
                 self.archiveTasks[id] = nil
-                self.archiveStatus = outcome
             }
         }
         archiveTasks[id] = task
@@ -2044,7 +2036,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         state = .starting
         cancelWatcher.watch(keyCode: Self.escapeKeyCode, reportsUnannouncedPresses: true)
-        recorder.start(deviceUID: config.microphoneDeviceUID) { [weak self] report in
+        recorder.start(deviceUID: config.microphoneDeviceUID, pressedAt: pressedAt) { [weak self] report in
             guard let self else { return }
             // The answer can arrive after the quit began, and a microphone that
             // opened while the answer was in flight is one the quit could not
@@ -2137,7 +2129,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 "queue_wait": .int(timing.queueWaitMilliseconds),
                 "engine": .int(timing.engineMilliseconds),
                 "total": .int(Int(((CACurrentMediaTime() - pressedAt) * 1000).rounded())),
+                "backend": .string(timing.backend.rawValue),
+                "standby": .string(timing.standby.rawValue),
             ]
+            fields["first_callback"] = timing.firstCallbackMilliseconds.map { .int($0) } ?? .null
             if let islandShownAt {
                 fields["island"] = .int(Int(((islandShownAt - pressedAt) * 1000).rounded()))
             }
@@ -2812,29 +2807,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ])
         }
         return TranscriptLedger.join([prefix, report.text])
-    }
-
-    /// A WAV of one range of the take, with the room tone at its edges cut.
-    ///
-    /// The live loop sends from the start of the take on its first request, and
-    /// a take begins with the tone of the room, not with the first word: that
-    /// quiet lead-in is what the model answers with a list number. The same
-    /// trimmer and the same floor as the stop are used here, so both paths hand
-    /// the provider audio that starts on speech.
-    ///
-    /// The trim is not logged here. One take makes several live requests, and
-    /// the one event that describes a take's trim is written by the stop.
-    ///
-    /// - Parameter range: the samples to send, as offsets from the start of the
-    ///   recording.
-    /// - Returns: `nil` when the range holds nothing that has arrived yet.
-    private func uploadWAV(range: Range<Int>) -> Data? {
-        let samples = recorder.samples(in: range)
-        guard !samples.isEmpty else { return nil }
-        guard let floor = silenceFloorDBFS else { return WAVWriter.encode(samples: samples) }
-        let trim = SilenceTrim.trim(samples, noiseFloorDBFS: floor)
-        guard trim.range != 0..<samples.count else { return WAVWriter.encode(samples: samples) }
-        return WAVWriter.encode(samples: Array(samples[trim.range]))
     }
 
     /// The longest segment one request may carry, in seconds.
@@ -3673,6 +3645,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         config.microphoneDeviceUID = id
         saveConfiguration()
+        DirectCaptureRuntime.warm(configuredUID: id)
         refreshMenu()
         let name = MicrophoneDirectory.options(
             devices: MicrophoneCatalog.devices(),
@@ -4130,6 +4103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let status = Self.describe(AVCaptureDevice.authorizationStatus(for: .audio))
         Log.shared.info("microphone.status", ["status": .string(status)])
+        DirectCaptureRuntime.warm(configuredUID: config.microphoneDeviceUID)
         return status
     }
 
@@ -4244,6 +4218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.applyCalibration(for: MicrophoneCatalog.recordingDeviceUID(
                         configured: self.config.microphoneDeviceUID
                     ))
+                    DirectCaptureRuntime.warm(configuredUID: self.config.microphoneDeviceUID)
                 }
                 // Asking for a material or visualizer is asking to see it; defer by
                 // one runloop turn so the Settings click completes before HUD creation.
@@ -4615,8 +4590,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Only the three active shortcuts are in the set. The assistant's saved
     /// chord is no longer registered, so it must not refuse a dictation
     /// shortcut: a person who recorded it once would otherwise be unable to use
-    /// that combination for anything. The chord stays in the configuration and
-    /// in the Keychain-adjacent settings untouched.
+    /// that combination for anything.
     static func otherHotkeys(
         than role: ShortcutRole,
         config: DotConfig

@@ -15,7 +15,6 @@ public final class ArchiveSequence: @unchecked Sendable {
     private let lock = NSLock()
     private var tail: Task<Void, Never>?
 
-    /// Creates an empty sequence.
     public init() {}
 
     /// Adds `work` to the end of the sequence.

@@ -22,7 +22,6 @@ public struct ProviderConnectionResult: Equatable, Sendable {
     /// The row the user chose, e.g. "OpenAI".
     public let providerName: String
 
-    /// Creates a result.
     public init(status: Status, message: String, providerName: String) {
         self.status = status
         self.message = message
@@ -32,22 +31,6 @@ public struct ProviderConnectionResult: Equatable, Sendable {
     /// Whether the provider can transcribe now.
     public var isConnected: Bool {
         status == .connected
-    }
-
-    /// The short label for a status row.
-    ///
-    /// It states the state and nothing else. The row above the label already
-    /// names the service, and ``message`` already says what happened, so a
-    /// label carrying the name as well made one card say the same thing twice.
-    public var statusLabel: String {
-        switch status {
-        case .connected:
-            return "Connected"
-        case .stored:
-            return "Not ready"
-        case .failed:
-            return "Not connected"
-        }
     }
 
     /// A failed connection that never touched the Keychain.

@@ -136,11 +136,9 @@ struct WelcomeView: View {
         VStack(spacing: 0) {
             Spacer(minLength: 36)
 
-            // The shipped mark, drawn from the same dial the icon and the About
-            // window are drawn from. The bitmap path this used to take fell
-            // back to the running application's icon, which in a bare binary is
-            // the generic macOS application icon: a blue folder on the first
-            // screen of a paid app.
+            // The shipped mark, drawn from the same dial as the icon and the
+            // About page. A bitmap lookup falls back to the generic application
+            // icon in a bare binary.
             DotMarkDialPresentation(dial: DotMark.chosenDial ?? .clipped, size: 56)
                 .accessibilityHidden(true)
 
@@ -201,9 +199,8 @@ struct WelcomeView: View {
     ) -> some View {
         HStack(spacing: 12) {
             // A finished row is marked with a filled check in the same neutral
-            // ink as the symbol it replaces: the step is complete, it is not a
-            // success message, and the pale mint check read as a disabled
-            // button next to the black labels.
+            // ink as the symbol it replaces: the step is complete, not a
+            // success message, and a pale check reads as a disabled button.
             Image(systemName: done ? "checkmark.circle.fill" : symbol)
                 .font(DotType.font(15, .semibold))
                 .foregroundStyle(done ? DotTheme.ink : DotTheme.ink2)

@@ -172,10 +172,10 @@ private struct DotSelectTrigger: View {
     let rows: [DotSelectRow]
     /// The row the selection points at, read when the list opens.
     ///
-    /// The trigger is drawn from the body the page last evaluated, and a binding
-    /// can change without this view being handed the new value. The row the list
-    /// opens on is read here, at the click, so the list can never open on the row
-    /// the selection used to hold.
+    /// The trigger is drawn from the body the page last evaluated, and a
+    /// binding can change without this view being handed the new value. The row
+    /// is read here, at the click, so the list never opens on a stale
+    /// selection.
     let selectedIndex: () -> Int?
     let width: CGFloat
     let fillsWidth: Bool

@@ -11,27 +11,13 @@ import SwiftUI
 /// the rounded corners that the window server normally draws, so the PNG reads
 /// like the window without teaching the real views any fake chrome.
 @MainActor
-enum UIPreview {
+enum UIPreview: DirectoryRender {
     /// The argument that renders the light windows and exits.
     static let argument = "--render-ui"
     /// The environment variable that does the same, named without the product
     /// prefix that ``DotMigration/environment(_:in:)`` adds. That reader accepts
     /// the pre-rename spelling of the prefix as well.
     static let environmentKey = "RENDER_UI"
-
-    /// The directory the render was asked for, if any.
-    static func requestedDirectory(
-        environment: [String: String] = ProcessInfo.processInfo.environment,
-        arguments: [String] = CommandLine.arguments
-    ) -> URL? {
-        if let index = arguments.firstIndex(of: argument), index + 1 < arguments.count {
-            return URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
-        }
-        if let value = DotMigration.environment(Self.environmentKey, in: environment) {
-            return URL(fileURLWithPath: value, isDirectory: true)
-        }
-        return nil
-    }
 
     /// Renders the key UI windows (Welcome, Tour, Settings, Palette) and exits.
     static func renderAll(to directory: URL) throws {
@@ -840,12 +826,10 @@ enum UIPreview {
             ),
         ]
 
-        // What each service would answer with. The catalogue no longer ships a
-        // model list, so the samples are handed to the page the way a live read
-        // would: the ids a picker shows, and what the service published about
-        // them. `assistant-connected` carries no reasoning support and
-        // `assistant-rewrite` does, which is what puts both states of the
-        // Reasoning row in front of the reviewer.
+        // Sample answers from each service, handed to the page the way a live
+        // read would. `assistant-connected` carries no reasoning support and
+        // `assistant-rewrite` does, so both states of the Reasoning row are
+        // rendered.
         let plainModels = [
             DiscoveredModel(id: "gpt-4o", name: "GPT-4o"),
             DiscoveredModel(id: "gpt-4o-mini", name: "GPT-4o mini"),
@@ -885,9 +869,8 @@ enum UIPreview {
             config.assistant.chat = AssistantSettings(providerID: providerID, model: model)
         }
 
-        // The status row's four states, and the two rows added after the first
-        // release. The first picture is the bug's own: a key the speech page
-        // stored, and no assistant chosen.
+        // The status row's states. The first picture is a key the speech page
+        // stored with no assistant chosen.
         try render("assistant", tab: 5, keys: [AssistantSettings.defaultProviderID], connection: .notSetUp) { config in
             config.assistant.chat = AssistantSettings(
                 providerID: AssistantSettings.defaultProviderID,

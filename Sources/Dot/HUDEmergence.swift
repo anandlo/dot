@@ -191,8 +191,8 @@ enum HUDEmergence {
     /// - Parameters:
     ///   - screen: the display.
     ///   - panelSize: the fixed size of the panel.
-    ///   - topInset: how far below the top of the usable screen the card's own
-    ///     panel used to sit.
+    ///   - topInset: how far below the top of the usable screen the plain
+    ///     placement puts the panel.
     ///   - shadowPadding: the room the card keeps above it for its shadow.
     /// - Returns: the placement, in screen coordinates.
     static func placement(
