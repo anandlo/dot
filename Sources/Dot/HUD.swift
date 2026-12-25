@@ -2694,8 +2694,10 @@ final class HUD {
     /// strip the panel covers above it belongs to whatever is under it.
     private func updatePointer(at screenPoint: CGPoint) {
         // An event queued before the card was hidden may still arrive, and a
-        // closing card must not take the mouse back.
-        guard model.isVisible else { return }
+        // closing card must not take the mouse back. `hide()` marks the card
+        // unreadable until the next one is presented; a card that was never
+        // hidden still answers for where it is.
+        guard hostingView.isReadable else { return }
         let card = cardFrame
         let inside = card.contains(screenPoint)
         // The panel takes the mouse only over the card, and only once the card

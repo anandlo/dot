@@ -167,6 +167,11 @@ final class HUDWorkingMotionTests: XCTestCase {
         XCTAssertGreaterThan(FrameLeafProbe.pulseBodies, 0)
         XCTAssertGreaterThan(FrameLeafProbe.spinnerBodies, 0)
         let views = try marks(in: hud)
+        // The resting card builds the transcript card once. The rest that is
+        // measured starts after that.
+        if #available(macOS 15.0, *) {
+            XCTAssertTrue(spin(within: 5) { hud.debugModel.preparedTranscript != nil }, "nothing was prepared")
+        }
         var now = hud.debugTakeTheClock()
         WindowCapture.spin(0.3)
         let writes = views.map(\.debugLayerWrites)
