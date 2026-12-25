@@ -150,6 +150,9 @@ final class HUD {
     var onTranscriptEnded: (() -> Void)?
     /// Called when the card is hidden for any reason, including the countdown.
     var onHide: (() -> Void)?
+    /// The styles the next take's card is expected to offer. It is asked while
+    /// the take is transcribed, to build the row ahead of the words.
+    var expectedRewriteStyles: (() -> [RewriteStyle])?
     /// Called when a version edit ends, so the runner can write its batch.
     var onVersionEditEnded: (() -> Void)?
     /// Called when an original inline edit ends, so its batch can be written.
@@ -1303,6 +1306,7 @@ final class HUD {
         model.isEditingTranscript = false
         model.isEditingVersion = false
         model.inlineEditTarget = nil
+        model.preparedTranscript = nil
         clearActionFeedback()
         panel.allowsKey = false
         dismissTimer?.invalidate()
@@ -3196,6 +3200,10 @@ final class HUD {
             // changes; this catches a geometry the view did not report.
             reconcileVisualizerPresenter()
         }
+        if case .working = model.mode, model.isVisible, model.preparedTranscript == nil,
+           dismissal == nil, debugAppearanceAtRest, !shellDraws || shellMotion.isSettled {
+            prepareTranscriptCard()
+        }
         updateDwell(now: now)
         frameStats.record(
             intervalMS: dt * 1000,
@@ -3234,6 +3242,19 @@ final class HUD {
             model: model
         )
 #endif
+    }
+
+    /// Builds the transcript card under the resting transcribing card, unseen,
+    /// so that the turn that delivers the words has only to fill it in.
+    private func prepareTranscriptCard() {
+        // An older system cannot keep the card from VoiceOver without also
+        // showing what hides itself in the delivered one.
+        guard #available(macOS 15.0, *) else { return }
+        let styles = expectedRewriteStyles?() ?? []
+        let rewrite = styles.isEmpty ? nil : RewriteCard(original: "", choices: styles)
+        model.preparedTranscript = PreparedTranscript(
+            rewrite: rewrite, size: Self.transcriptSize(text: "", rewrite: rewrite)
+        )
     }
 
     /// Reads the pointer once the shape has arrived.
@@ -4260,6 +4281,8 @@ final class HUD {
         model.cardSize = size
         ensureRenderingActive()
         if changed {
+            // A prepared card has become the transcript card, or is not needed.
+            model.preparedTranscript = nil
             // A chip belongs to the transcript card that carried it.
             if case .transcript = mode {} else {
                 model.grammar = nil
