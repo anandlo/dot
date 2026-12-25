@@ -3416,7 +3416,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             hardware.emitRunning([Float](repeating: 0, count: 4_800))
             guard await waitFor({ self.fence.didEnter }, timeout: 3) else {
                 fence.disarm()
-                await delivery.releaseHeld()
+                delivery.releaseHeld()
                 delivery.setHolding(false)
                 await settle()
                 return
@@ -3426,7 +3426,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             let reached = await waitFor(
                 { self.hardware.stopAttempts > beforeFence }, timeout: 2
             )
-            await delivery.releaseHeld()
+            delivery.releaseHeld()
             delivery.setHolding(false)
             fence.allow()
             if reached {
