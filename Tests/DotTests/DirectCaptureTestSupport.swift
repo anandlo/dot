@@ -1081,8 +1081,11 @@ final class DirectCaptureHarness {
             MainThreadTick.run($0)
         },
         now: @escaping @Sendable () -> TimeInterval = { CACurrentMediaTime() },
+        scheduleRecovery: (@Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void)? = nil,
         afterAdmission: (@Sendable () -> Void)? = nil,
-        afterHandle: (@Sendable () -> Void)? = nil
+        afterHandle: (@Sendable () -> Void)? = nil,
+        beforeMove: (@Sendable () -> Void)? = nil,
+        makeEngine: (@Sendable () -> CaptureEngine)? = nil
     ) {
         let wakeCenter = NotificationCenter()
         let previousCatalog = MicrophoneCatalog.cache
@@ -1109,16 +1112,18 @@ final class DirectCaptureHarness {
         self.counter = counter
         self.previousCatalog = previousCatalog
         self.recorder = Recorder(environment: Recorder.Environment(
-            makeEngine: { fallback },
+            makeEngine: makeEngine ?? { fallback },
             isAuthorized: authorized,
             deliver: deliver,
             logWarning: { event, fields in log.record(event, fields) },
             now: now,
+            scheduleRecovery: scheduleRecovery,
             afterAdmission: afterAdmission,
             afterHandle: {
                 counter.increment()
                 afterHandle?()
             },
+            beforeMove: beforeMove,
             directCapture: standby
         ))
     }

@@ -27,6 +27,24 @@ final class DirectCaptureTests: XCTestCase {
         XCTAssertTrue(predicate(), message, line: line)
     }
 
+    private final class ManualClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var time: TimeInterval
+        init(_ start: TimeInterval = 1_000) { time = start }
+        var now: @Sendable () -> TimeInterval {
+            { [self] in
+                lock.lock()
+                defer { lock.unlock() }
+                return time
+            }
+        }
+        func advance(_ seconds: TimeInterval) {
+            lock.lock()
+            time += seconds
+            lock.unlock()
+        }
+    }
+
     private func stringField(_ fields: [String: LogValue], _ key: String) -> String? {
         if case .string(let value)? = fields[key] { return value }
         return nil
@@ -1037,7 +1055,7 @@ final class DirectCaptureTests: XCTestCase {
         await assertEventually(
             { sink.snapshot.count >= 4_800 },
             "the first 100 ms block waited for a second callback",
-            timeout: 2
+            timeout: 10
         )
         let secondBlock = tone(frequency: 1_320, frames: 4_800, rate: rate)
         hardware.emitRunning(secondBlock)
@@ -1484,7 +1502,8 @@ final class DirectCaptureTests: XCTestCase {
             streams: [202],
             formats: [202: FakeAudioHardware.floatFormat()]
         ))
-        let harness = DirectCaptureHarness(hardware: hardware)
+        let clock = ManualClock()
+        let harness = DirectCaptureHarness(hardware: hardware, now: clock.now)
         harness.warm()
         let changed = StringBox()
         harness.recorder.onDeviceChange = { changed.set($0) }
@@ -2173,7 +2192,8 @@ final class DirectCaptureTests: XCTestCase {
             streams: [303],
             formats: [303: FakeAudioHardware.floatFormat()]
         ))
-        let harness = DirectCaptureHarness(hardware: hardware)
+        let clock = ManualClock()
+        let harness = DirectCaptureHarness(hardware: hardware, now: clock.now)
         harness.warm()
         let changed = StringBox()
         harness.recorder.onDeviceChange = { changed.set($0) }

@@ -3,277 +3,463 @@ import DotCore
 import Foundation
 
 /// The inputs of the take that is open now, and the handover between them.
-/// Made with the take, so its locks and a hanging chosen input belong to that
-/// take alone. `moveGuard` serializes the chosen input's device work with the
-/// move; no main-actor call takes it, so a stop never waits for a device.
+/// Its state is decided here under one lock, and every answer and event is
+/// decided by these rules and nowhere else.
 final class TakeInputs: @unchecked Sendable {
     typealias Schedule = @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void
     typealias WarningLog = @Sendable (String, [String: LogValue]) -> Void
     typealias Match = (AVAudioFormat, String) -> Bool
     typealias StopPlan = (current: CaptureSession?, next: CaptureSession?, report: HandoverReport?)
+    typealias IsBuiltInDevice = @Sendable (String?) -> Bool
     enum SessionRole { case own, chosen, gone }
-    private enum Handover {
-        case none, opening(HandoverContext), ready(HandoverContext), rejected(HandoverContext), moving(HandoverContext), over, ending
-    }
+    enum SystemEvent { case defaultInputChanged, deviceListChanged }
+
+    /// What a chosen input needs to open, and what a failed one remembers.
     struct ChosenOpening: Sendable {
         let context: HandoverContext
         var deviceUID: String?
     }
+
+    private enum OwnState {
+        case live(CaptureSession)
+        case lost(CaptureSession, episode: Int, message: String)
+    }
+    private enum ChosenStage: Equatable {
+        case opening, ready, rejected, moving, carryingOut, failed
+    }
+    private struct Chosen {
+        var stage: ChosenStage
+        var opening: ChosenOpening
+    }
+    private enum Phase {
+        case running, ending
+        case switchingBack(from: CaptureSession)
+    }
+
+    /// What the table decided for one answer of the take's own input.
+    enum OwnDecision {
+        case ignore, settle, recover, openDefaultChosen
+        case settleAndRetry(ChosenOpening)
+        case retry(ChosenOpening)
+        case waitForChosen(episode: Int, message: String, offerMove: CaptureSession?)
+        case switchBack(from: CaptureSession, message: String)
+        case end(String)
+    }
+    private struct ChosenFailure {
+        let report: HandoverReport
+        let switchBack: (from: CaptureSession, message: String)?
+    }
+
     let publication = ActivePublication()
     private let now: @Sendable () -> TimeInterval
     private let recoverySeconds: TimeInterval
+    private let isBuiltInDevice: IsBuiltInDevice
     private let lock = NSLock()
     private let moveGuard = NSLock()
-    private var currentSession: CaptureSession?
+    private var own: OwnState?
+    private var chosen: Chosen?
     private var nextSession: CaptureSession?
-    private var handover: Handover = .none
-    private var currentLost = false
-    private var movedSession: CaptureSession?
-    private var openingAttempt: ChosenOpening?
-    private var failedOpen: ChosenOpening?
+    private var phase: Phase = .running
+    /// The chosen input this take's own input was when it started directly on
+    /// one or moved to it, recalled when the take switches back from it.
+    private var ownOpening: ChosenOpening?
+    private var episodeCounter = 0
 
     var onReport: (@Sendable (HandoverReport) -> Void)?
-    init(now: @escaping @Sendable () -> TimeInterval = { CACurrentMediaTime() }, recoverySeconds: TimeInterval) {
+    /// A switch back the table decided off the main actor, such as a chosen
+    /// input that vanished while the own input was already lost.
+    var onSwitchBack: (@Sendable (CaptureSession, String) -> Void)?
+
+    init(
+        now: @escaping @Sendable () -> TimeInterval = { CACurrentMediaTime() },
+        recoverySeconds: TimeInterval,
+        isBuiltInDevice: @escaping IsBuiltInDevice = { _ in false }
+    ) {
         self.now = now
         self.recoverySeconds = recoverySeconds
+        self.isBuiltInDevice = isBuiltInDevice
     }
-    var current: CaptureSession? { lock.withLock { currentSession } }
-    var next: CaptureSession? { lock.withLock { nextSession } }
+    var current: CaptureSession? { lock.withLock { ownSessionLocked } }
+    private var isRunningPhase: Bool {
+        if case .running = phase { return true }
+        return false
+    }
+    private var ownSessionLocked: CaptureSession? {
+        switch own {
+        case .live(let session), .lost(let session, _, _): return session
+        case nil: return nil
+        }
+    }
+    private var chosenOpeningLocked: ChosenOpening? {
+        chosen.flatMap { $0.stage == .failed ? nil : $0.opening }
+    }
+
     func install(_ session: CaptureSession) {
         lock.withLock {
-            currentSession = session
+            own = .live(session)
+            chosen = nil
             nextSession = nil
-            handover = .none
-            currentLost = false
-            movedSession = nil
-            openingAttempt = nil
-            failedOpen = nil
+            phase = .running
+            ownOpening = nil
+            episodeCounter = 0
         }
         session.inputs = self
         publication.publish(session.publication)
     }
-    @discardableResult func attachNext(_ session: CaptureSession, context: HandoverContext) -> Bool {
+
+    func setOwnOpening(_ opening: ChosenOpening?) {
+        lock.withLock { ownOpening = opening }
+    }
+
+    @discardableResult func attachNext(_ session: CaptureSession, opening: ChosenOpening) -> Bool {
         let attached = lock.withLock { () -> Bool in
-            guard currentSession != nil, nextSession == nil else { return false }
-            switch handover {
-            case .none, .over: break
-            default: return false
-            }
+            guard isRunningPhase, ownSessionLocked != nil, nextSession == nil,
+                  chosen == nil || chosen?.stage == .failed
+            else { return false }
             nextSession = session
-            handover = .opening(context)
-            openingAttempt = ChosenOpening(context: context, deviceUID: nil)
-            failedOpen = nil
+            chosen = Chosen(stage: .opening, opening: opening)
             return true
         }
         if attached { session.inputs = self }
         return attached
     }
-    /// What a failed opening of the chosen input needs to try again on the
-    /// next default-input or configuration event.
-    func failedOpening() -> ChosenOpening? {
-        lock.withLock { failedOpen }
-    }
-    func isActiveNext(_ session: CaptureSession) -> Bool {
+
+    func updateOpening(_ next: CaptureSession, opening: ChosenOpening) {
         lock.withLock {
-            guard nextSession === session else { return false }
-            switch handover {
-            case .opening, .ready, .rejected: return true
-            default: return false
-            }
-        }
-    }
-    func markNextReady(_ session: CaptureSession) {
-        lock.withLock {
-            guard nextSession === session else { return }
-            switch handover {
-            case .opening(let context), .rejected(let context):
-                handover = .ready(context)
-                openingAttempt = nil
-                failedOpen = nil
-            default: break
-            }
+            guard nextSession === next, chosen?.stage == .opening else { return }
+            chosen?.opening = opening
         }
     }
 
+    /// The ChosenOpening of a failed chosen input, when it waits for an event.
+    func failedOpening() -> ChosenOpening? {
+        lock.withLock { chosen?.stage == .failed ? chosen?.opening : nil }
+    }
+
     /// Which input a notification names, decided for the take under one lock.
-    func notifyingSession(
-        matching identity: ObjectIdentifier
-    ) -> (session: CaptureSession, role: SessionRole)? {
+    func notifyingSession(matching identity: ObjectIdentifier)
+        -> (session: CaptureSession, role: SessionRole)? {
         lock.withLock {
-            if let current = currentSession, current.acceptsNotification(identity) {
-                return (current, .own)
+            guard isRunningPhase else { return nil }
+            if let own = ownSessionLocked, own.acceptsNotification(identity) {
+                return (own, .own)
             }
-            if let next = nextSession, next.hasNotificationIdentity,
-               next.acceptsNotification(identity) {
+            if let next = nextSession, isChosenSessionLocked(next),
+               next.hasNotificationIdentity, next.acceptsNotification(identity) {
                 return (next, .chosen)
             }
             return nil
         }
     }
 
-    private func role(of session: CaptureSession) -> SessionRole {
+    private func isChosenSessionLocked(_ session: CaptureSession) -> Bool {
+        guard nextSession === session, let stage = chosen?.stage else { return false }
+        return stage != .failed
+    }
+
+    private func roleLocked(of session: CaptureSession) -> SessionRole {
+        guard isRunningPhase else { return .gone }
+        if ownSessionLocked === session { return .own }
+        return isChosenSessionLocked(session) ? .chosen : .gone
+    }
+
+    func ownAnswer(session: CaptureSession, outcome: CaptureSession.RouteOutcome,
+                   deviceAvailable: Bool) -> OwnDecision {
         lock.withLock {
-            if currentSession === session { return .own }
-            guard nextSession === session else { return .gone }
-            switch handover {
-            case .opening, .ready, .rejected: return .chosen
-            default: return .gone
-            }
+            ownAnswerLocked(session: session, outcome: outcome, deviceAvailable: deviceAvailable)
         }
     }
 
-    /// The input that carried the take has gone; the chosen input may still
-    /// take over inside the recovery deadline.
-    func beginWaitingForChosen(after session: CaptureSession) -> Bool {
-        lock.withLock {
-            guard currentSession === session, nextSession != nil else { return false }
-            switch handover {
-            case .opening, .ready, .rejected: currentLost = true; return true
-            default: return false
+    private func ownAnswerLocked(session: CaptureSession, outcome: CaptureSession.RouteOutcome,
+                                 deviceAvailable: Bool) -> OwnDecision {
+        guard isRunningPhase, let ownSession = ownSessionLocked, ownSession === session else {
+            return .ignore
+        }
+        switch outcome {
+        case .unchanged, .restarted, .reinstalled, .formatChanged:
+            if case .lost(let lostSession, _, _) = own {
+                own = .live(lostSession)
+                if chosen?.stage == .moving { chosen?.stage = .ready }
             }
+            if chosen?.stage == .failed, let attempt = chosen?.opening, deviceAvailable {
+                return .settleAndRetry(attempt)
+            }
+            return .settle
+        case .chosenInputChanged:
+            if chosen?.stage == .failed, let attempt = chosen?.opening, deviceAvailable {
+                return .retry(attempt)
+            }
+            if chosen == nil, session.followsSystemDefault { return .openDefaultChosen }
+            return .ignore
+        case .rejected, .ended:
+            let message: String
+            if case .ended(let text) = outcome {
+                message = text
+            } else {
+                message = session.unavailableMessage
+            }
+            // A second notification of an own input already lost does nothing.
+            guard case .live = own else { return .ignore }
+            if let stage = chosen?.stage, stage != .failed {
+                episodeCounter += 1
+                own = .lost(session, episode: episodeCounter, message: message)
+                var offer: CaptureSession?
+                if stage == .ready, let next = nextSession {
+                    let reading = next.quietReading()
+                    if reading.hasSound, reading.hasRecentBlock(now: now()) { offer = next }
+                }
+                return .waitForChosen(episode: episodeCounter, message: message, offerMove: offer)
+            }
+            if session.isBuiltInMicrophone {
+                guard case .rejected = outcome else {
+                    phase = .ending
+                    return .end(message)
+                }
+                episodeCounter += 1
+                own = .lost(session, episode: episodeCounter, message: message)
+                return .recover
+            }
+            phase = .switchingBack(from: session)
+            own = .live(session)
+            if let ownOpen = ownOpening { chosen = Chosen(stage: .failed, opening: ownOpen) }
+            return .switchBack(from: session, message: message)
         }
     }
-    func isWaitingForChosen(after session: CaptureSession) -> Bool {
-        lock.withLock { currentLost && currentSession === session }
-    }
-    func isMovedChosen(_ session: CaptureSession) -> Bool {
-        lock.withLock { currentSession === session && movedSession === session }
+
+    /// The deadline of a lost own episode, while that session is still its own.
+    func lostExpired(session: CaptureSession, episode: Int) -> String? {
+        lock.withLock {
+            guard isRunningPhase, case .lost(let ownSession, let current, let message) = own,
+                  ownSession === session, current == episode
+            else { return nil }
+            phase = .ending
+            return message
+        }
     }
 
-    /// Claims the move when the take is due. With the current input lost, a
-    /// chosen input with sound moves the take without waiting for a pause, and
-    /// the chosen input's own block may ask for it.
-    func claimPartner(
-        from session: CaptureSession,
-        when due: (QuietRun, QuietRun) -> Bool
-    ) -> (from: CaptureSession, to: CaptureSession)? {
+    func ownsForRecovery(_ session: CaptureSession) -> Bool {
+        lock.withLock { isRunningPhase && ownSessionLocked === session }
+    }
+
+    /// The failed chosen input an event may try again, if any.
+    func systemEvent(_ event: SystemEvent, deviceAvailable: Bool) -> ChosenOpening? {
         lock.withLock {
-            guard let next = nextSession else { return nil }
-            if currentSession === session {
-                guard case .ready(let context) = handover else { return nil }
-                let currentReading = session.quietReading()
-                let nextReading = next.quietReading()
-                let recent = nextReading.hasRecentBlock(now: now())
-                let dueNow = currentLost
-                    ? nextReading.hasSound && recent
-                    : recent && due(currentReading.run, nextReading.run)
-                guard dueNow else { return nil }
-                handover = .moving(context)
-                return (session, next)
+            guard isRunningPhase, deviceAvailable, chosen?.stage == .failed,
+                  let attempt = chosen?.opening
+            else { return nil }
+            if event == .defaultInputChanged, let own = ownSessionLocked,
+               own.followsSystemDefault {
+                return nil
             }
-            if next === session, currentLost, let current = currentSession {
-                guard case .ready(let context) = handover else { return nil }
-                let reading = session.quietReading()
+            return attempt
+        }
+    }
+
+    /// Claims the move when the take is due. With the own input lost, a chosen
+    /// input with sound moves the take without waiting for a pause.
+    func claimPartner(from session: CaptureSession, when due: (QuietRun, QuietRun) -> Bool)
+        -> (from: CaptureSession, to: CaptureSession)? {
+        lock.withLock {
+            guard isRunningPhase, let next = nextSession, chosen?.stage == .ready
+            else { return nil }
+            let ownSession: CaptureSession
+            switch own {
+            case .lost(let found, _, _):
+                guard session === found || session === next else { return nil }
+                let reading = next.quietReading()
                 guard reading.hasSound, reading.hasRecentBlock(now: now()) else { return nil }
-                handover = .moving(context)
-                return (current, next)
+                ownSession = found
+            case .live(let found):
+                guard session === found else { return nil }
+                let current = found.quietReading()
+                let nextReading = next.quietReading()
+                guard nextReading.hasRecentBlock(now: now()),
+                      due(current.run, nextReading.run) else { return nil }
+                ownSession = found
+            case nil:
+                return nil
             }
-            return nil
+            chosen?.stage = .moving
+            return (ownSession, next)
         }
     }
 
-    /// A chosen input that became ready while the take's own input was lost
-    /// and already has sound takes over at once.
+    /// A chosen input that became ready while the own input was lost and
+    /// already has sound takes over at once.
     func offerLostMove(afterReady next: CaptureSession) {
         let current = lock.withLock { () -> CaptureSession? in
-            guard currentLost, let current = currentSession, nextSession === next,
-                  case .ready(let context) = handover
+            guard isRunningPhase, case .lost(let ownSession, _, _) = own,
+                  nextSession === next, chosen?.stage == .ready
             else { return nil }
             let reading = next.quietReading()
             guard reading.hasSound, reading.hasRecentBlock(now: now()) else { return nil }
-            handover = .moving(context)
-            return current
+            chosen?.stage = .moving
+            return ownSession
         }
         guard let current else { return }
         current.queue.async { self.performHandover(from: current, to: next) }
     }
 
-    func openNext(
-        _ next: CaptureSession, isAbandoned: @escaping @Sendable () -> Bool, deviceUID: String?,
-        matches: @escaping Match, logWarning: @escaping WarningLog
-    ) {
-        moveGuard.lock()
-        var becameReady = false
-        defer {
-            moveGuard.unlock()
-            if becameReady { offerLostMove(afterReady: next) }
-        }
-        lock.withLock {
-            if nextSession === next, case .opening = handover {
-                openingAttempt?.deviceUID = deviceUID
+    func performHandover(from: CaptureSession, to next: CaptureSession) {
+        guard moveGuard.try() else {
+            lock.withLock {
+                if isRunningPhase, ownSessionLocked === from, nextSession === next,
+                   chosen?.stage == .moving {
+                    chosen?.stage = .ready
+                }
             }
-        }
-        guard !isAbandoned(), isActiveNext(next) else { return stop(next, logWarning) }
-        do {
-            try next.open(deviceUID: deviceUID, matchesDevice: matches)
-        } catch {
-            stop(next, logWarning)
-            if !isAbandoned() { failNext(next) }
             return
         }
-        guard !isAbandoned(), isActiveNext(next) else { return stop(next, logWarning) }
-        let moved = MicrophoneCatalog.recordingDeviceUID(configured: deviceUID) != deviceUID
-        let readiness = next.reconcileForStart(
-            deviceChanged: moved, deviceUID: deviceUID, matchesDevice: matches
-        )
-        guard readiness != .unusable, next.deviceMismatch == nil else {
-            stop(next, logWarning)
-            failNext(next)
-            return
-        }
-        guard !isAbandoned(), isActiveNext(next) else { return stop(next, logWarning) }
-        markNextReady(next)
-        becameReady = true
+        let report = performHandoverLocked(from: from, to: next)
+        moveGuard.unlock()
+        if let report { onReport?(report) }
     }
 
-    /// A rejected chosen input stays open for the two seconds the take's own
-    /// input gets. Returns true when the notifying session has become the
-    /// take's own input and the caller must run its own-input path.
-    func reconcileNext(
-        _ next: CaptureSession, schedule: Schedule?, logWarning: @escaping WarningLog
-    ) -> Bool {
-        moveGuard.lock()
-        switch role(of: next) {
-        case .own:
-            moveGuard.unlock()
-            return true
-        case .gone:
-            moveGuard.unlock()
-            return false
-        case .chosen:
-            break
+    private func performHandoverLocked(from: CaptureSession, to next: CaptureSession)
+        -> HandoverReport? {
+        guard let opening = lock.withLock({ () -> ChosenOpening? in
+            guard isRunningPhase, ownSessionLocked === from, nextSession === next,
+                  chosen?.stage == .moving
+            else { return nil }
+            guard next.engineIsRunning, next.canAdoptHandover else {
+                chosen?.stage = .ready
+                return nil
+            }
+            chosen?.stage = .carryingOut
+            return chosen?.opening
+        }) else { return nil }
+        let collected = from.prepareHandover()
+        let report = lock.withLock { () -> HandoverReport? in
+            guard isRunningPhase, ownSessionLocked === from, nextSession === next,
+                  chosen?.stage == .carryingOut, let current = chosen?.opening
+            else { return nil }
+            guard next.adoptHandover(take: collected) else {
+                // Adoption was checked before the fence; the fenced input can
+                // never take the take back.
+                phase = .ending
+                return nil
+            }
+            let report = HandoverReport(
+                outcome: .moved, context: current.context,
+                current: from.quietReading(), next: next.quietReading(),
+                movedAt: now(), deviceUID: next.acceptedDeviceUID
+            )
+            own = .live(next)
+            nextSession = nil
+            chosen = nil
+            ownOpening = opening
+            publication.publish(next.publication)
+            return report
         }
-        let outcome = next.reconcile()
-        next.logDeviceMismatch(logWarning)
-        var becameReady = false
-        switch outcome {
-        case .rejected:
-            armNextRecovery(next, schedule: schedule)
-        case .ended:
-            stop(next)
-            failNext(next)
-        case .unchanged, .restarted, .reinstalled, .formatChanged, .chosenInputChanged:
-            if next.deviceMismatch != nil {
-                stop(next)
-                failNext(next)
-            } else {
-                markNextReady(next)
-                becameReady = true
+        guard let report else { return nil }
+        next.resetQuiet()
+        stop(from)
+        return report
+    }
+
+    func openNext(
+        _ next: CaptureSession,
+        isAbandoned: @escaping @Sendable () -> Bool,
+        deviceUID: String?,
+        matches: @escaping Match,
+        logWarning: @escaping WarningLog
+    ) {
+        moveGuard.lock()
+        var offerNext: CaptureSession?
+        var failure: ChosenFailure?
+        if !isAbandoned(), isOpening(next) {
+            do {
+                try next.open(
+                    deviceUID: deviceUID, matchesDevice: matches,
+                    isBuiltInMicrophone: isBuiltInDevice(deviceUID)
+                )
+            } catch {
+                stop(next, logWarning)
+                if !isAbandoned() { failure = recordChosenFailure(next) }
+            }
+        } else {
+            stop(next, logWarning)
+        }
+        if failure == nil, !isAbandoned(), isOpening(next) {
+            let moved = MicrophoneCatalog.recordingDeviceUID(configured: deviceUID) != deviceUID
+            let readiness = next.reconcileForStart(
+                deviceChanged: moved, deviceUID: deviceUID, matchesDevice: matches
+            )
+            if readiness == .unusable || next.deviceMismatch != nil {
+                stop(next, logWarning)
+                if !isAbandoned() { failure = recordChosenFailure(next) }
+            } else if isAbandoned() || !isOpening(next) {
+                stop(next, logWarning)
+            } else if let ready = markNextReady(next) {
+                offerNext = ready
             }
         }
         moveGuard.unlock()
-        if becameReady { offerLostMove(afterReady: next) }
+        if let failure { publish(failure) }
+        if let offerNext { offerLostMove(afterReady: offerNext) }
+    }
+
+    private func isOpening(_ next: CaptureSession) -> Bool {
+        lock.withLock { isRunningPhase && nextSession === next && chosen?.stage == .opening }
+    }
+
+    @discardableResult
+    private func markNextReady(_ next: CaptureSession) -> CaptureSession? {
+        lock.withLock {
+            guard isRunningPhase, nextSession === next else { return nil }
+            guard chosen?.stage == .opening || chosen?.stage == .rejected else { return nil }
+            chosen?.stage = .ready
+            return next
+        }
+    }
+
+    /// Reconciles a notification that named the chosen input, and answers
+    /// whether it named the take's own input instead. A moving chosen input
+    /// counts as chosen: this holds `moveGuard`, so the move cannot run.
+    func reconcileNext(_ next: CaptureSession, schedule: Schedule?,
+                       logWarning: @escaping WarningLog) -> Bool {
+        moveGuard.lock()
+        let (role, wasMoving) = lock.withLock {
+            (roleLocked(of: next), chosen?.stage == .moving)
+        }
+        guard role == .chosen else {
+            moveGuard.unlock()
+            return role == .own
+        }
+        let outcome = next.reconcile()
+        next.logDeviceMismatch(logWarning)
+        var becameReady: CaptureSession?
+        var failure: ChosenFailure?
+        lock.withLock {
+            guard isRunningPhase, nextSession === next, let current = chosen,
+                  current.stage != .carryingOut
+            else { return }
+            let opening = current.opening
+            let movingNow = current.stage == .moving
+            switch outcome {
+            case .rejected:
+                chosen?.stage = .rejected
+            case .ended:
+                failure = takeChosenFailure(opening: opening, next: next)
+            case .unchanged, .restarted, .reinstalled, .formatChanged, .chosenInputChanged:
+                if next.deviceMismatch != nil {
+                    failure = takeChosenFailure(opening: opening, next: next)
+                } else if !(wasMoving && movingNow && outcome == .unchanged) {
+                    chosen?.stage = .ready
+                    becameReady = next
+                }
+            }
+        }
+        if failure != nil { stop(next) }
+        if case .rejected = outcome { armNextRecovery(next, schedule: schedule) }
+        moveGuard.unlock()
+        if let failure { publish(failure) }
+        if let becameReady { offerLostMove(afterReady: becameReady) }
         return false
     }
+
     private func armNextRecovery(_ next: CaptureSession, schedule: Schedule?) {
-        let armed = lock.withLock { () -> Bool in
-            guard nextSession === next else { return false }
-            switch handover {
-            case .opening(let c), .ready(let c), .rejected(let c): handover = .rejected(c)
-            default: return false
-            }
-            return true
-        }
+        let armed = lock.withLock { nextSession === next && chosen?.stage == .rejected }
         guard armed, let episode = next.rejectionEpisode, let startedAt = next.rejectionStartedAt
         else { return }
         let remaining = max(0, startedAt + recoverySeconds - now())
@@ -287,37 +473,68 @@ final class TakeInputs: @unchecked Sendable {
             next.queue.asyncAfter(deadline: .now() + remaining, execute: work)
         }
     }
+
     private func expireNext(_ next: CaptureSession, episode: Int) {
         moveGuard.lock()
-        defer { moveGuard.unlock() }
-        let waiting = lock.withLock { () -> Bool in
-            guard nextSession === next, case .rejected = handover else { return false }
+        var failure: ChosenFailure?
+        let expired = lock.withLock { () -> Bool in
+            guard isRunningPhase, nextSession === next, chosen?.stage == .rejected,
+                  let opening = chosen?.opening,
+                  next.inputRejected, next.rejectionEpisode == episode
+            else { return false }
+            failure = takeChosenFailure(opening: opening, next: next)
             return true
         }
-        guard waiting, next.inputRejected, next.rejectionEpisode == episode else { return }
-        stop(next)
-        failNext(next)
-    }
-    func closeSession(_ session: CaptureSession) {
-        moveGuard.lock()
-        defer { moveGuard.unlock() }
-        stop(session)
+        if expired { stop(next) }
+        moveGuard.unlock()
+        if let failure { publish(failure) }
     }
 
-    /// Makes a replacement the take's own input at once, for an input that
-    /// disappeared while the built-in microphone is alive.
-    func replace(_ old: CaptureSession, with replacement: CaptureSession) -> Bool {
+    /// Records a chosen input that failed as `failed(opening)`, switching back
+    /// once when the own input was already lost and is not the built-in one.
+    private func recordChosenFailure(_ next: CaptureSession) -> ChosenFailure? {
+        lock.withLock {
+            guard nextSession === next, let opening = chosenOpeningLocked else { return nil }
+            return takeChosenFailure(opening: opening, next: next)
+        }
+    }
+
+    /// Caller holds `lock`.
+    private func takeChosenFailure(opening: ChosenOpening, next: CaptureSession)
+        -> ChosenFailure? {
+        guard nextSession === next else { return nil }
+        let report = HandoverReport(
+            outcome: .failed, context: opening.context,
+            current: ownSessionLocked?.quietReading() ?? .empty, next: next.quietReading()
+        )
+        chosen = Chosen(stage: .failed, opening: opening)
+        nextSession = nil
+        var switchBack: (from: CaptureSession, message: String)?
+        if case .lost(let ownSession, _, let message) = own, isRunningPhase,
+           !ownSession.isBuiltInMicrophone {
+            phase = .switchingBack(from: ownSession)
+            own = .live(ownSession)
+            if let ownOpen = ownOpening { chosen = Chosen(stage: .failed, opening: ownOpen) }
+            switchBack = (ownSession, message)
+        }
+        return ChosenFailure(report: report, switchBack: switchBack)
+    }
+
+    private func publish(_ failure: ChosenFailure) {
+        onReport?(failure.report)
+        if let switchBack = failure.switchBack {
+            onSwitchBack?(switchBack.from, switchBack.message)
+        }
+    }
+
+    /// Makes a replacement the take's own input, only for the switch back asking.
+    func completeSwitchBack(from old: CaptureSession, to replacement: CaptureSession) -> Bool {
         let swapped = lock.withLock { () -> Bool in
-            guard currentSession === old, nextSession == nil else { return false }
-            switch handover {
-            case .ending, .moving: return false
-            default: handover = .over
-            }
-            currentSession = replacement
-            currentLost = false
-            failedOpen = nil
-            openingAttempt = nil
-            if movedSession === old { movedSession = nil }
+            guard case .switchingBack(let from) = phase, from === old, ownSessionLocked === old
+            else { return false }
+            own = .live(replacement)
+            phase = .running
+            ownOpening = nil
             return true
         }
         guard swapped else { return false }
@@ -325,31 +542,23 @@ final class TakeInputs: @unchecked Sendable {
         publication.publish(replacement.publication)
         return true
     }
-    private func failNext(_ session: CaptureSession) {
-        let (context, currentReading, nextReading) = lock.withLock {
-            var context: HandoverContext?
-            if nextSession === session {
-                switch handover {
-                case .opening(let value), .ready(let value), .rejected(let value): context = value
-                default: break
-                }
-                if case .opening = handover, let attempt = openingAttempt {
-                    failedOpen = attempt
-                } else {
-                    failedOpen = nil
-                }
-                openingAttempt = nil
-                nextSession = nil
-                handover = .none
-            }
-            return (context, currentSession?.quietReading() ?? .empty, session.quietReading())
+
+    /// Whether a failed switch back may end the take: only while it owns the take.
+    func switchBackFailed(from old: CaptureSession) -> Bool {
+        lock.withLock {
+            guard case .switchingBack(let from) = phase, from === old, ownSessionLocked === old
+            else { return false }
+            phase = .ending
+            return true
         }
-        guard let context else { return }
-        onReport?(HandoverReport(
-            outcome: .failed, context: context,
-            current: currentReading, next: nextReading
-        ))
     }
+
+    func closeSession(_ session: CaptureSession) {
+        moveGuard.lock()
+        defer { moveGuard.unlock() }
+        stop(session)
+    }
+
     func abandonHandover() -> CaptureSession? {
         lock.withLock { detachNextLocked(ending: false).next }
     }
@@ -359,93 +568,31 @@ final class TakeInputs: @unchecked Sendable {
     }
 
     private func detachNextLocked(ending: Bool) -> StopPlan {
-        let current = currentSession
+        let current = ownSessionLocked
         let next = nextSession
         var report: HandoverReport?
-        switch handover {
-        case .opening(let c), .ready(let c), .rejected(let c), .moving(let c):
-            if ending {
-                report = HandoverReport(
-                    outcome: (next?.quietReading().hasSound ?? false) ? .stopped : .silent,
-                    context: c,
-                    current: current?.quietReading() ?? .empty,
-                    next: next?.quietReading() ?? .empty
-                )
-            } else {
-                handover = .over
-            }
-        default:
-            break
+        if ending, let opening = chosenOpeningLocked {
+            report = HandoverReport(
+                outcome: (next?.quietReading().hasSound ?? false) ? .stopped : .silent,
+                context: opening.context,
+                current: current?.quietReading() ?? .empty,
+                next: next?.quietReading() ?? .empty
+            )
         }
-        if ending { handover = .ending }
+        if ending { phase = .ending }
         nextSession = nil
-        currentLost = false
-        openingAttempt = nil
-        failedOpen = nil
+        chosen = nil
+        if ending { ownOpening = nil }
+        if case .lost(let session, _, _) = own { own = .live(session) }
         return (current, next, report)
     }
 
-    /// Runs the move after `from` delivered a quiet block. A chosen input busy
-    /// with device work skips this attempt; the next block asks again.
-    func performHandover(from: CaptureSession, to next: CaptureSession) {
-        guard moveGuard.try() else {
-            lock.withLock {
-                if currentSession === from, nextSession === next, case .moving(let c) = handover {
-                    handover = .ready(c)
-                }
-            }
-            return
-        }
-        let report = performHandoverLocked(from: from, to: next)
-        moveGuard.unlock()
-        if let report { onReport?(report) }
-    }
-    private func performHandoverLocked(from: CaptureSession, to next: CaptureSession) -> HandoverReport? {
-        let ready = lock.withLock { () -> Bool in
-            guard currentSession === from, nextSession === next else { return false }
-            if case .moving = handover { return true }
-            return false
-        }
-        guard ready else { return nil }
-        guard next.engineIsRunning else {
-            lock.withLock {
-                if currentSession === from, nextSession === next, case .moving(let context) = handover {
-                    handover = .ready(context)
-                }
-            }
-            return nil
-        }
-        let collected = from.prepareHandover()
-        let report = lock.withLock { () -> HandoverReport? in
-            guard currentSession === from, nextSession === next, case .moving(let c) = handover
-            else { return nil }
-            guard next.adoptHandover(take: collected) else {
-                handover = .ready(c)
-                return nil
-            }
-            currentSession = next
-            nextSession = nil
-            movedSession = next
-            currentLost = false
-            handover = .over
-            let report = HandoverReport(
-                outcome: .moved, context: c,
-                current: from.quietReading(), next: next.quietReading(),
-                movedAt: now(), deviceUID: next.acceptedDeviceUID
-            )
-            publication.publish(next.publication)
-            return report
-        }
-        guard let report else { return nil }
-        next.resetQuiet()
-        stop(from)
-        return report
-    }
     func drainForTesting() {
-        let (current, next) = lock.withLock { (currentSession, nextSession) }
+        let (current, next) = lock.withLock { (ownSessionLocked, nextSession) }
         current?.queue.sync {}
         next?.queue.sync {}
     }
+
     private func stop(_ session: CaptureSession, _ logWarning: WarningLog? = nil) {
         if let logWarning { session.logDeviceMismatch(logWarning) }
         _ = session.stopCapture(deliveringInput: false)

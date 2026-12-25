@@ -38,6 +38,7 @@ final class StandbyMicrophone: @unchecked Sendable {
     /// Once per object ID and never removed.
     private var registeredProperties: Set<AudioHardwareProperty> = []
     private var routeHandler: (@Sendable () -> Void)?
+    private var systemEventHandler: (@Sendable (TakeInputs.SystemEvent) -> Void)?
     private var borrowIsDefaultRoute = false
 
     init(
@@ -142,12 +143,23 @@ final class StandbyMicrophone: @unchecked Sendable {
     }
 
     /// The borrowed engine hears only events its route depends on; other events
-    /// discard and warm again.
+    /// discard and warm again. The recorder hears every default or device list
+    /// change, whatever the borrow's route is.
     private func routeEvent(_ property: AudioHardwareProperty) {
-        let (shut, handler, borrowedTarget, onDefaultRoute) = lock.withLock {
-            (closed, routeHandler, borrowed?.target, borrowIsDefaultRoute)
+        let (shut, handler, borrowedTarget, onDefaultRoute, systemHandler) = lock.withLock {
+            (closed, routeHandler, borrowed?.target, borrowIsDefaultRoute, systemEventHandler)
         }
         guard !shut else { return }
+        if let systemHandler {
+            switch property {
+            case .defaultInputDevice:
+                systemHandler(.defaultInputChanged)
+            case .deviceList:
+                systemHandler(.deviceListChanged)
+            default:
+                break
+            }
+        }
         if let handler {
             let concernsEngine: Bool
             switch property {
@@ -474,6 +486,53 @@ final class StandbyMicrophone: @unchecked Sendable {
         return take.engine
     }
 
+    /// Tells the recorder which system route events happen, regardless of the
+    /// borrowed engine's route.
+    func setSystemEventHandler(
+        _ handler: (@Sendable (TakeInputs.SystemEvent) -> Void)?
+    ) {
+        lock.withLock { systemEventHandler = handler }
+    }
+
+    /// The device `uid` names, or the system default when nil.
+    private func device(uid: String?) -> AudioDeviceID? {
+        do {
+            if let uid { return try hardware.deviceID(forUID: uid) }
+            return try hardware.defaultInputDevice()
+        } catch {
+            return nil
+        }
+    }
+
+    /// Whether the device `uid` names, or the system default when nil, is in
+    /// the HAL device list and alive.
+    func isListedAndAlive(uid: String?) -> Bool {
+        guard let device = device(uid: uid) else { return false }
+        do {
+            guard try hardware.deviceList().contains(device) else { return false }
+            return try hardware.isAlive(device)
+        } catch {
+            return false
+        }
+    }
+
+    /// Whether the device `uid` names, or the system default when nil, is on
+    /// the built-in transport.
+    func isBuiltInDevice(uid: String?) -> Bool {
+        guard let device = device(uid: uid) else { return false }
+        return (try? hardware.transportType(device)) == kAudioDeviceTransportTypeBuiltIn
+    }
+
+    /// The catalog's transport name of a device, read off the main thread.
+    func transportName(uid: String?) -> String {
+        guard let device = device(uid: uid),
+              let transport = try? hardware.transportType(device)
+        else {
+            return MicrophoneCatalog.transportName(kAudioDeviceTransportTypeUnknown)
+        }
+        return MicrophoneCatalog.transportName(transport)
+    }
+
     /// The UID of the device the HAL reports as the system default input.
     func defaultInputUID() -> String? {
         guard let id = try? hardware.defaultInputDevice() else { return nil }
@@ -483,10 +542,7 @@ final class StandbyMicrophone: @unchecked Sendable {
     /// The catalog's transport name of the system's default input, read on the
     /// caller's queue for a handover that starts mid-take.
     func defaultInputTransportName() -> String {
-        guard let id = try? hardware.defaultInputDevice(),
-              let transport = try? hardware.transportType(id)
-        else { return MicrophoneCatalog.transportName(kAudioDeviceTransportTypeUnknown) }
-        return MicrophoneCatalog.transportName(transport)
+        transportName(uid: nil)
     }
 
     private func makeEngine(entry: Entry, isDefaultRoute: Bool) -> DirectCaptureEngine {
