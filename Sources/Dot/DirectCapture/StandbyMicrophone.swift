@@ -516,11 +516,27 @@ final class StandbyMicrophone: @unchecked Sendable {
         }
     }
 
-    /// Whether the device `uid` names, or the system default when nil, is on
-    /// the built-in transport.
-    func isBuiltInDevice(uid: String?) -> Bool {
-        guard let device = device(uid: uid) else { return false }
-        return (try? hardware.transportType(device)) == kAudioDeviceTransportTypeBuiltIn
+    /// Whether a listed, alive built-in microphone other than `excludedUID`
+    /// exists, read on the caller's queue and never the main actor.
+    func hasBuiltInFallback(excludingUID excludedUID: String?) -> Bool {
+        guard let devices = try? hardware.deviceList() else { return false }
+        for id in devices {
+            if let excludedUID, (try? hardware.deviceUID(id)) == excludedUID { continue }
+            guard (try? hardware.isAlive(id)) == true,
+                  (try? hardware.transportType(id)) == kAudioDeviceTransportTypeBuiltIn,
+                  let streams = try? hardware.inputStreams(id), !streams.isEmpty
+            else { continue }
+            return true
+        }
+        return false
+    }
+
+    /// What a chosen attempt saw when it started, for the retry rule.
+    func chosenEnvironment(uid: String?) -> ChosenEnvironment {
+        ChosenEnvironment(
+            defaultInputUID: defaultInputUID(),
+            listedAndAlive: isListedAndAlive(uid: uid)
+        )
     }
 
     /// The catalog's transport name of a device, read off the main thread.

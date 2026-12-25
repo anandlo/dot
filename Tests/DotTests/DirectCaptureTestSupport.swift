@@ -173,6 +173,25 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         stopGate = nil
         lock.unlock()
     }
+    /// When set, the next `AudioDeviceStart` blocks on this gate until the test
+    /// signals it. `startAttempts` counts starts that reached the gate.
+    private var startGate: DispatchSemaphore?
+    private var startAttemptsStorage = 0
+    func holdStart(on gate: DispatchSemaphore) {
+        lock.lock()
+        startGate = gate
+        lock.unlock()
+    }
+    func clearStartHold() {
+        lock.lock()
+        startGate = nil
+        lock.unlock()
+    }
+    var startAttempts: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return startAttemptsStorage
+    }
 
     init(
         uid: String = "builtin-mic",
@@ -271,6 +290,12 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         return devices[defaultDevice]?.uid
     }
 
+    var defaultDeviceIDForTesting: AudioDeviceID? {
+        lock.lock()
+        defer { lock.unlock() }
+        return defaultDevice
+    }
+
     var deviceSnapshots: [MicrophoneDevice] {
         lock.lock()
         defer { lock.unlock() }
@@ -287,6 +312,31 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         lock.lock()
         devices[device.id] = device
         lock.unlock()
+    }
+
+    /// Takes a device out of the HAL's list; a default that named it moves to
+    /// the lowest ID still listed.
+    func removeDevice(_ id: AudioDeviceID) {
+        lock.lock()
+        devices.removeValue(forKey: id)
+        if defaultDevice == id {
+            defaultDevice = devices.keys.sorted().first
+        }
+        lock.unlock()
+    }
+
+    func deviceForTesting(_ id: AudioDeviceID) -> FakeAudioDevice? {
+        lock.lock()
+        defer { lock.unlock() }
+        return devices[id]
+    }
+
+    func hasBuiltInInputForTesting() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return devices.values.contains {
+            $0.alive && $0.transport == kAudioDeviceTransportTypeBuiltIn && !$0.streams.isEmpty
+        }
     }
 
     func updateDevice(_ id: AudioDeviceID, _ change: (inout FakeAudioDevice) -> Void) {
@@ -639,6 +689,9 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         lock.lock()
         let error = failStart
         let delay = startDelay
+        let gate = startGate
+        startGate = nil
+        startAttemptsStorage += 1
         let exists = procs[proc.serial] != nil
         if !exists {
             violationsStorage.append("start destroyed IOProc")
@@ -653,6 +706,7 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
             // returns, the way a waking device does.
             Thread.sleep(forTimeInterval: delay)
         }
+        gate?.wait()
         lock.lock()
         guard var record = procs[proc.serial] else {
             lock.unlock()
@@ -777,6 +831,10 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
     private var followsSelection = true
     private var isRunningDelay: TimeInterval = 0
     private var isRunningCalls = 0
+    /// Called after a successful start, for the fake aggregate device events.
+    var onStart: (@Sendable () -> Void)?
+    /// Called when a running engine stops or resets.
+    var onClose: (@Sendable () -> Void)?
 
     var startCount: Int {
         lock.lock()
@@ -964,19 +1022,24 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
         startCountStorage += 1
         running = true
         lock.unlock()
+        onStart?()
     }
 
     func stop() {
         lock.lock()
         stopCountStorage += 1
+        let wasRunning = running
         running = false
         lock.unlock()
+        if wasRunning { onClose?() }
     }
 
     func reset() {
         lock.lock()
+        let wasRunning = running
         running = false
         lock.unlock()
+        if wasRunning { onClose?() }
     }
 
     /// Makes `isRunning` block for one rebuild, standing in for `AVAudioEngine`

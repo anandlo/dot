@@ -646,7 +646,21 @@ final class CaptureSession: @unchecked Sendable {
     let publication = CapturePublication()
     private let notificationIdentity = EngineIdentity()
     weak var inputs: TakeInputs?
+    private struct IdentityFacts {
+        var requestedUID: String?
+        var deviceUID: String?
+        var standbyInput = false
+    }
     private let quietLock = NSLock()
+    /// Guards the identity facts another input's queue may ask for while this
+    /// session is opening or closing.
+    private let identityLock = NSLock()
+    private var identityFacts = IdentityFacts()
+    private func withIdentity<T>(_ body: (inout IdentityFacts) -> T) -> T {
+        identityLock.lock()
+        defer { identityLock.unlock() }
+        return body(&identityFacts)
+    }
     private var quiet = QuietRun()
     private var quietSoundAt: TimeInterval?
     private var lastBlockAt: TimeInterval?
@@ -665,22 +679,13 @@ final class CaptureSession: @unchecked Sendable {
     /// default. Kept for the life of the take so a restart or a rebuild opens the
     /// same device again.
     private var requestedDeviceUID: String?
-    /// The built-in microphone this session runs on: none, the chosen input
-    /// itself, or the microphone a take starts on beside another input.
-    private enum BuiltInInput: Equatable {
-        case none
-        case chosen
-        case standby
-    }
-    private var builtInInput: BuiltInInput = .none
-    /// Whether this session's own input is on the built-in transport. The
-    /// handover table uses it for the built-in rules 4 and 5.
-    var isBuiltInMicrophone: Bool { builtInInput != .none }
     /// Whether this session follows the system default input.
-    var followsSystemDefault: Bool { requestedDeviceUID == nil }
+    var followsSystemDefault: Bool { withIdentity { $0.requestedUID == nil } }
+    /// The device this input's audio came from, for the fallback question.
+    var deviceIdentityUID: String? { withIdentity { $0.deviceUID } }
     /// What the person is told when this input is gone.
     var unavailableMessage: String {
-        builtInInput == .standby
+        withIdentity { $0.standbyInput }
             ? "The microphone was disconnected."
             : "The chosen microphone is no longer available."
     }
@@ -854,8 +859,7 @@ final class CaptureSession: @unchecked Sendable {
         deviceUID: String?,
         matchesDevice: (AVAudioFormat, String) -> Bool,
         engine override: CaptureEngine? = nil,
-        builtInStandby: Bool = false,
-        isBuiltInMicrophone: Bool = false
+        standbyInput: Bool = false
     ) throws {
         openingSteps = []
         let openingAt = CACurrentMediaTime()
@@ -863,9 +867,11 @@ final class CaptureSession: @unchecked Sendable {
             openingSteps.append((step, Int(((CACurrentMediaTime() - openingAt) * 1000).rounded())))
         }
         requestedDeviceUID = deviceUID
-        builtInInput = isBuiltInMicrophone
-            ? (builtInStandby ? .standby : .chosen)
-            : .none
+        withIdentity {
+            $0 = IdentityFacts(
+                requestedUID: deviceUID, deviceUID: deviceUID, standbyInput: standbyInput
+            )
+        }
         deviceMismatch = nil
         acceptedDeviceUID = nil
         openedDeviceUID = nil
@@ -1021,6 +1027,7 @@ final class CaptureSession: @unchecked Sendable {
         }
         openedDeviceUID = accepted
         acceptedDeviceUID = accepted
+        withIdentity { $0.deviceUID = accepted }
         deviceMismatch = nil
         inputRejected = false
         rejectionEpisode = nil
@@ -1526,6 +1533,7 @@ final class CaptureSession: @unchecked Sendable {
         openedDeviceUID = nil
         acceptedDeviceUID = nil
         requestedDeviceUID = nil
+        withIdentity { $0 = IdentityFacts() }
         deviceMismatch = nil
         inputRejected = false
         rejectionEpisode = nil
@@ -2258,7 +2266,13 @@ final class Recorder {
         let inputs = TakeInputs(
             now: startEnvironment.now,
             recoverySeconds: Self.recoverySeconds,
-            isBuiltInDevice: { directService?.isBuiltInDevice(uid: $0) ?? false }
+            environment: { uid in
+                directService?.chosenEnvironment(uid: uid)
+                    ?? ChosenEnvironment(defaultInputUID: nil, listedAndAlive: false)
+            },
+            builtInFallback: { excluded in
+                directService?.hasBuiltInFallback(excludingUID: excluded) ?? false
+            }
         )
         self.inputs = inputs
         publicationSlot.set(inputs.publication)
@@ -2267,6 +2281,25 @@ final class Recorder {
             deliver { [weak self] in
                 guard let self, let inputs, self.inputs === inputs else { return }
                 self.handoverReported(report)
+            }
+        }
+        inputs.onRetry = { [weak self, weak inputs] attempt in
+            deliver { [weak self] in
+                guard let self, let inputs, self.inputs === inputs,
+                      self.state == .recording, self.startGeneration == generation
+                else { return }
+                self.openChosen(
+                    inputs, opening: attempt,
+                    logWarning: self.environment.logWarning, take: generation
+                )
+            }
+        }
+        inputs.onMoveFailed = { [weak self, weak inputs] message in
+            deliver { [weak self] in
+                guard let self, let inputs, self.inputs === inputs,
+                      self.state == .recording, self.startGeneration == generation
+                else { return }
+                self.fail(message)
             }
         }
         inputs.onSwitchBack = { [weak self, weak inputs] from, message in
@@ -2336,18 +2369,16 @@ final class Recorder {
             var reconcileDeviceUID: String? = deviceUID
             var reconcilePlannedDeviceUID = plannedDeviceUID
             var directTargetUID: String?
-            let ownAttempt: () -> (builtIn: Bool, opening: TakeInputs.ChosenOpening?) = {
-                let builtIn = directService?.isBuiltInDevice(uid: deviceUID) ?? true
-                guard !builtIn else { return (true, nil) }
+            let ownAttempt: () -> TakeInputs.ChosenOpening = {
                 let transport = directService?.transportName(uid: deviceUID)
                     ?? MicrophoneCatalog.transportName(kAudioDeviceTransportTypeUnknown)
-                return (
-                    false,
-                    TakeInputs.ChosenOpening(
-                        context: HandoverContext(pressedAt: pressReference, deviceName: transport),
-                        deviceUID: deviceUID
-                    )
+                var opening = TakeInputs.ChosenOpening(
+                    context: HandoverContext(pressedAt: pressReference, deviceName: transport),
+                    deviceUID: deviceUID
                 )
+                opening.seen = directService?.chosenEnvironment(uid: deviceUID)
+                    ?? ChosenEnvironment(defaultInputUID: nil, listedAndAlive: false)
+                return opening
             }
             do {
                 let attempt = directService?.beginTake(requestedDeviceUID: deviceUID) ?? .notApplicable
@@ -2356,10 +2387,9 @@ final class Recorder {
                     let own = ownAttempt()
                     try session.open(
                         deviceUID: deviceUID,
-                        matchesDevice: matches,
-                        isBuiltInMicrophone: own.builtIn
+                        matchesDevice: matches
                     )
-                    inputs.setOwnOpening(own.opening)
+                    inputs.setOwnOpening(own)
                     opened = true
                 case .fallback(let reason, let status, let outcome):
                     standby = outcome
@@ -2370,10 +2400,9 @@ final class Recorder {
                     let own = ownAttempt()
                     try session.open(
                         deviceUID: deviceUID,
-                        matchesDevice: matches,
-                        isBuiltInMicrophone: own.builtIn
+                        matchesDevice: matches
                     )
-                    inputs.setOwnOpening(own.opening)
+                    inputs.setOwnOpening(own)
                     opened = true
                 case .direct(let take):
                     standby = take.standby
@@ -2421,8 +2450,7 @@ final class Recorder {
                             deviceUID: reconcileDeviceUID,
                             matchesDevice: directMatches,
                             engine: take.engine,
-                            builtInStandby: !take.isChosenInput,
-                            isBuiltInMicrophone: true
+                            standbyInput: !take.isChosenInput
                         )
                         opened = true
                     } catch {
@@ -2445,10 +2473,9 @@ final class Recorder {
                             let own = ownAttempt()
                             try session.open(
                                 deviceUID: deviceUID,
-                                matchesDevice: matches,
-                                isBuiltInMicrophone: own.builtIn
+                                matchesDevice: matches
                             )
-                            inputs.setOwnOpening(own.opening)
+                            inputs.setOwnOpening(own)
                             opened = true
                         }
                     }
@@ -3002,18 +3029,12 @@ final class Recorder {
         let logWarning = environment.logWarning
         let standby = environment.directCapture
         session.queue.async { [weak self] in
-            let outcome = session.reconcile()
-            let deviceUID = session.acceptedDeviceUID
-            session.logDeviceMismatch(logWarning)
-            let available = Self.chosenAvailable(inputs: inputs, standby: standby)
             // The answer goes through the same delivery as a start's, so the one
             // seam covers every hop the recorder makes to the main actor.
-            deliver { [weak self] in
-                self?.apply(
-                    outcome, deviceUID: deviceUID, take: take, session: session,
-                    deviceAvailable: available
-                )
-            }
+            Self.answerOwn(
+                recorder: self, session: session, take: take, inputs: inputs,
+                standby: standby, logWarning: logWarning, deliver: deliver
+            )
         }
     }
 
@@ -3031,11 +3052,13 @@ final class Recorder {
         deviceUID: String?,
         take: Int,
         session: CaptureSession,
-        deviceAvailable: Bool = false
+        fallbackAvailable: Bool,
+        environment: ChosenEnvironment
     ) {
         guard state == .recording, take == startGeneration, let inputs = self.inputs else { return }
         let decision = inputs.ownAnswer(
-            session: session, outcome: outcome, deviceAvailable: deviceAvailable
+            session: session, outcome: outcome,
+            fallbackAvailable: fallbackAvailable, environment: environment
         )
         if case .ignore = decision { return }
         switch outcome {
@@ -3187,12 +3210,17 @@ final class Recorder {
         let deliverSettled: @Sendable (String?) -> Void = { [weak self] device in
             deliver { [weak self] in self?.switchBackSettled(device, take: take) }
         }
-        old.queue.async {
+        let logWarning = environment.logWarning
+        old.queue.async { [weak self] in
+            let recorder = self
             _ = MicrophoneCatalog.awaitSnapshot(timeout: Self.catalogWaitSeconds)
             let matches: (AVAudioFormat, String) -> Bool = { format, uid in
                 Self.formatMatchesDevice(format, deviceUID: uid)
             }
             let collected = old.prepareHandover()
+            // The old input is closed before the borrow: an input that itself
+            // used the borrowed engine has to release it to the internal one.
+            _ = old.stopCapture(deliveringInput: false)
             guard let engine = standby.borrowBuiltIn() else {
                 deliverFailure()
                 return
@@ -3204,8 +3232,7 @@ final class Recorder {
                     deviceUID: uid,
                     matchesDevice: matches,
                     engine: engine,
-                    builtInStandby: true,
-                    isBuiltInMicrophone: true
+                    standbyInput: true
                 )
                 let readiness = replacement.reconcileForStart(
                     deviceChanged: false, deviceUID: uid, matchesDevice: matches
@@ -3223,10 +3250,18 @@ final class Recorder {
                   inputs.completeSwitchBack(from: old, to: replacement)
             else {
                 _ = replacement.stopCapture(deliveringInput: false)
+                deliverFailure()
                 return
             }
-            _ = old.stopCapture(deliveringInput: false)
             deliverSettled(replacement.acceptedDeviceUID)
+            // The replacement became the take's own input; reconcile it once so
+            // a change that arrived during the switch back is not lost.
+            replacement.queue.async {
+                Self.answerOwn(
+                    recorder: recorder, session: replacement, take: take, inputs: inputs,
+                    standby: standby, logWarning: logWarning, deliver: deliver
+                )
+            }
         }
     }
 
@@ -3552,16 +3587,10 @@ final class Recorder {
             guard inputs.reconcileNext(next, schedule: schedule, logWarning: logWarning) else {
                 return
             }
-            let outcome = next.reconcile()
-            let deviceUID = next.acceptedDeviceUID
-            next.logDeviceMismatch(logWarning)
-            let available = Self.chosenAvailable(inputs: inputs, standby: standby)
-            deliver { [weak self] in
-                self?.apply(
-                    outcome, deviceUID: deviceUID, take: take, session: next,
-                    deviceAvailable: available
-                )
-            }
+            Self.answerOwn(
+                recorder: self, session: next, take: take, inputs: inputs,
+                standby: standby, logWarning: logWarning, deliver: deliver
+            )
         }
     }
 
@@ -3573,31 +3602,25 @@ final class Recorder {
         onDeviceChange?(report.deviceUID)
     }
 
-    /// Tells the table which system route events happen, and delivers them to
-    /// the main actor with the availability of the failed chosen device read
-    /// off the main actor.
+    /// Tells the table which system route events happen. The environment of a
+    /// failed chosen attempt is read on the standby queue, never on the main
+    /// actor, and the table decides whether that event is a real change.
     private func installStandbyEventHandler(inputs: TakeInputs, generation: Int) {
         guard let standby = environment.directCapture else { return }
         let deliver = environment.deliver
         standbyHandlerGeneration = generation
-        standby.setSystemEventHandler { [weak self, weak inputs] event in
-            guard let inputs else { return }
-            let available: Bool
-            if let failed = inputs.failedOpening() {
-                available = standby.isListedAndAlive(uid: failed.deviceUID)
-            } else {
-                available = false
-            }
+        standby.setSystemEventHandler { [weak self, weak inputs, weak standby] event in
+            guard let inputs, let standby, let failed = inputs.failedOpening() else { return }
+            let environment = standby.chosenEnvironment(uid: failed.deviceUID)
+            guard let attempt = inputs.systemEvent(event, environment: environment) else { return }
             deliver { [weak self] in
                 guard let self, self.inputs === inputs, self.state == .recording,
                       self.startGeneration == generation
                 else { return }
-                if let attempt = inputs.systemEvent(event, deviceAvailable: available) {
-                    self.openChosen(
-                        inputs, opening: attempt,
-                        logWarning: self.environment.logWarning, take: generation
-                    )
-                }
+                self.openChosen(
+                    inputs, opening: attempt,
+                    logWarning: self.environment.logWarning, take: generation
+                )
             }
         }
     }
@@ -3608,14 +3631,55 @@ final class Recorder {
         environment.directCapture?.setSystemEventHandler(nil)
     }
 
-    /// Whether the device a failed chosen opening names is listed and alive,
-    /// asked on a session or standby queue, never on the main actor.
-    private nonisolated static func chosenAvailable(
-        inputs: TakeInputs?,
+    /// Reconciles a session's route and delivers its own answer to the main
+    /// actor with the fallback fact and environment read on the session's own
+    /// queue, never on the main actor.
+    private nonisolated static func answerOwn(
+        recorder: Recorder?,
+        session: CaptureSession,
+        take: Int,
+        inputs: TakeInputs,
+        standby: StandbyMicrophone?,
+        logWarning: @escaping @Sendable (String, [String: LogValue]) -> Void,
+        deliver: @escaping @Sendable (@escaping @MainActor @Sendable () -> Void) -> Void
+    ) {
+        let outcome = session.reconcile()
+        let deviceUID = session.acceptedDeviceUID
+        session.logDeviceMismatch(logWarning)
+        let fallback = fallbackAvailable(session: session, standby: standby)
+        let environmentNow = chosenEnvironment(
+            inputs: inputs, session: session, standby: standby
+        )
+        deliver { [weak recorder] in
+            recorder?.apply(
+                outcome, deviceUID: deviceUID, take: take, session: session,
+                fallbackAvailable: fallback, environment: environmentNow
+            )
+        }
+    }
+
+    /// Whether a listed, alive built-in microphone other than the own input's
+    /// device can replace it, asked on a session queue, never on the main actor.
+    private nonisolated static func fallbackAvailable(
+        session: CaptureSession,
         standby: StandbyMicrophone?
     ) -> Bool {
-        guard let inputs, let standby, let failed = inputs.failedOpening() else { return false }
-        return standby.isListedAndAlive(uid: failed.deviceUID)
+        guard let standby else { return false }
+        return standby.hasBuiltInFallback(excludingUID: session.deviceIdentityUID)
+    }
+
+    /// What a failed chosen attempt, or the own input, sees in the environment
+    /// now, asked on a session queue, never on the main actor.
+    private nonisolated static func chosenEnvironment(
+        inputs: TakeInputs,
+        session: CaptureSession,
+        standby: StandbyMicrophone?
+    ) -> ChosenEnvironment {
+        guard let standby else {
+            return ChosenEnvironment(defaultInputUID: nil, listedAndAlive: false)
+        }
+        let uid = inputs.failedOpening()?.deviceUID ?? session.deviceIdentityUID
+        return standby.chosenEnvironment(uid: uid)
     }
 
     private func logHandoverReport(_ report: HandoverReport?) {
