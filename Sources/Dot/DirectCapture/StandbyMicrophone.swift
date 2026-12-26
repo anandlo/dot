@@ -471,18 +471,25 @@ final class StandbyMicrophone: @unchecked Sendable {
         ))
     }
 
-    /// Borrows the built-in microphone whatever input is chosen, for a take
-    /// whose own input disappeared while the built-in microphone is alive.
-    func borrowBuiltIn() -> DirectCaptureEngine? {
-        guard case .eligible(let target) = DirectDeviceEligibility.resolveBuiltIn(hardware: hardware),
-              case .direct(let take) = take(
-                  target: target,
-                  isDefaultRoute: false,
-                  isChosenInput: false,
-                  chosenTransport: MicrophoneCatalog.transportName(kAudioDeviceTransportTypeBuiltIn),
-                  chosenUID: nil
-              )
-        else { return nil }
+    /// The built-in microphone this owner would lend, other than those
+    /// `excludedUIDs` names. Read on the caller's queue, never the main actor.
+    func lendableBuiltIn(excluding excludedUIDs: Set<String>) -> DirectDeviceTarget? {
+        guard case .eligible(let target) = DirectDeviceEligibility.resolveBuiltIn(
+            hardware: hardware, excluding: excludedUIDs
+        ) else { return nil }
+        return target
+    }
+
+    /// Borrows that microphone whatever input is chosen, for a take whose own
+    /// input is lost.
+    func borrow(_ target: DirectDeviceTarget) -> DirectCaptureEngine? {
+        guard case .direct(let take) = take(
+            target: target,
+            isDefaultRoute: false,
+            isChosenInput: false,
+            chosenTransport: MicrophoneCatalog.transportName(kAudioDeviceTransportTypeBuiltIn),
+            chosenUID: nil
+        ) else { return nil }
         return take.engine
     }
 
@@ -514,21 +521,6 @@ final class StandbyMicrophone: @unchecked Sendable {
         } catch {
             return false
         }
-    }
-
-    /// Whether a listed, alive built-in microphone other than `excludedUID`
-    /// exists, read on the caller's queue and never the main actor.
-    func hasBuiltInFallback(excludingUID excludedUID: String?) -> Bool {
-        guard let devices = try? hardware.deviceList() else { return false }
-        for id in devices {
-            if let excludedUID, (try? hardware.deviceUID(id)) == excludedUID { continue }
-            guard (try? hardware.isAlive(id)) == true,
-                  (try? hardware.transportType(id)) == kAudioDeviceTransportTypeBuiltIn,
-                  let streams = try? hardware.inputStreams(id), !streams.isEmpty
-            else { continue }
-            return true
-        }
-        return false
     }
 
     /// What a chosen attempt saw when it started, for the retry rule.

@@ -1072,8 +1072,7 @@ final class CaptureSession: @unchecked Sendable {
     /// What a rejected restart means for the take.
     ///
     /// The candidate's frames are discarded and the accepted take waits for the
-    /// requested device to come back. The recorder puts a deadline on that wait
-    /// and ends the take visibly when it passes.
+    /// requested device to come back. The take's deadline bounds that wait.
     private func rejectionOutcome() -> RouteOutcome {
         .rejected
     }
@@ -1112,7 +1111,10 @@ final class CaptureSession: @unchecked Sendable {
         reconcilePassLock.lock()
         reconcilePasses += 1
         reconcilePassLock.unlock()
-        guard let engine, let processor, let store else { return .unchanged }
+        guard let engine, let processor, let store else {
+            // A stopped input never reads as recovered.
+            return stoppedCapture == nil ? .unchanged : .ended(unavailableMessage)
+        }
         let directEngine = engine as? DirectCaptureEngine
         if let direct = directEngine {
             let route = direct.routeForReconcile()
@@ -1452,6 +1454,7 @@ final class CaptureSession: @unchecked Sendable {
     /// Fences this input and returns the take it collected; the engine's last
     /// frames reach the store and nothing here waits for another device.
     func prepareHandover() -> [Int16] {
+        if engine == nil, let stoppedCapture { return stoppedCapture.samples }
         engine?.finishInput()
         gate?.suspend()
         if let processor {
@@ -1491,10 +1494,11 @@ final class CaptureSession: @unchecked Sendable {
     /// buffer adding audio after the snapshot.
     ///
     /// The result is kept for a second caller that arrives before the next
-    /// open. A claimed stop that lands after a recovery deadline already cut
+    /// open. A claimed stop that lands after the deadline of a lost input already cut
     /// the take off gets the same audio instead of an empty take.
     func stopCapture(deliveringInput: Bool = true) -> StoppedCapture {
         if let stoppedCapture, engine == nil, processor == nil, store == nil {
+            publication.publish(processor: nil, store: nil)
             return stoppedCapture
         }
         // The engine is still pointed at its gate here: a direct IOProc hands
@@ -1542,6 +1546,14 @@ final class CaptureSession: @unchecked Sendable {
         stoppedCapture = result
         publication.publish(processor: nil, store: nil)
         return result
+    }
+
+    /// Stops a lost input to release its engine, while the take still reads the
+    /// samples it collected.
+    func releaseEngine() {
+        let kept = store
+        _ = stopCapture()
+        publication.publish(processor: nil, store: kept)
     }
 
     /// What a take that has just opened found waiting for it.
@@ -1776,9 +1788,9 @@ final class Recorder {
         var logWarning: @Sendable (String, [String: LogValue]) -> Void = {
             Log.shared.warn($0, $1)
         }
-        /// Reads the clock a rejected route's recovery deadline runs on.
+        /// Reads the clock a lost input's deadline runs on.
         var now: @Sendable () -> TimeInterval = { CACurrentMediaTime() }
-        /// Schedules the recovery deadline check.
+        /// Schedules the check at that deadline.
         ///
         /// The app's schedule runs it on the audio queue, where the take's state
         /// lives. A test supplies one it can fire from its own clock.
@@ -2027,80 +2039,11 @@ final class Recorder {
     }
 
     /// How long the start path waits for the device cache, off the main thread.
-    private nonisolated static let catalogWaitSeconds: TimeInterval = 2
-
-    /// The deadline a rejected route has to recover within.
-    ///
-    /// A rejection leaves the accepted take recording over a stopped engine: the
-    /// requested input has to come back or the take ends where the person sees
-    /// it. The state is a lock and a token because the timer runs on the audio
-    /// queue while the recorder that armed it lives on the main actor. Each
-    /// deadline belongs to the episode that armed it, so a deadline left over
-    /// from an older rejection can never end the episode that runs now.
-    private final class RecoveryState: @unchecked Sendable {
-        private let lock = NSLock()
-        private var deadline: TimeInterval?
-        private var episode: Int?
-        private var token = 0
-
-        /// Arms the one deadline of a rejection episode.
-        ///
-        /// - Returns: the token that owns the deadline, or `nil` when this
-        ///   episode already has one. A repeated `.rejected` of the same episode
-        ///   does not reset the clock: the take ends when that episode said it
-        ///   would. A newer episode gets a deadline of its own.
-        func arm(episode: Int, startedAt: TimeInterval, seconds: TimeInterval) -> Int? {
-            lock.lock()
-            defer { lock.unlock() }
-            guard self.episode != episode else { return nil }
-            token += 1
-            self.episode = episode
-            deadline = startedAt + seconds
-            return token
-        }
-
-        /// Clears the deadline when `token` still owns it.
-        ///
-        /// A newer arm or a teardown has a newer token, and this call must not
-        /// clear the state that belongs to it.
-        @discardableResult
-        func cancel(token: Int) -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            guard self.token == token else { return false }
-            deadline = nil
-            episode = nil
-            self.token += 1
-            return true
-        }
-
-        /// Clears whatever deadline the take has.
-        func cancel() {
-            lock.lock()
-            deadline = nil
-            episode = nil
-            token += 1
-            lock.unlock()
-        }
-
-        /// The deadline and the episode that own `token`, or `nil` when a newer
-        /// arm or a teardown has taken the state.
-        func state(for token: Int) -> (deadline: TimeInterval, episode: Int)? {
-            lock.lock()
-            defer { lock.unlock() }
-            guard self.token == token, let deadline, let episode else { return nil }
-            return (deadline, episode)
-        }
-    }
+    nonisolated static let catalogWaitSeconds: TimeInterval = 2
 
     private let environment: Environment
-    /// How long a rejected route has to recover before the take ends visibly.
+    /// How long a lost input has before the take ends visibly.
     private nonisolated static let recoverySeconds: TimeInterval = 2.0
-    /// The deadline a rejected route has to recover within.
-    ///
-    /// It is a lock and a token because the timer runs on a session's queue
-    /// while the recorder that armed it lives on the main actor.
-    private let recovery = RecoveryState()
     private var inputs: TakeInputs?
     private nonisolated let publicationSlot = PublicationSlot()
     private var current: CaptureSession? { inputs?.current }
@@ -2263,50 +2206,22 @@ final class Recorder {
         let pressReference = pressedAt ?? requestedAt
         let startEnvironment = environment
         let directService = startEnvironment.directCapture
+        let logWarning = startEnvironment.logWarning
         let inputs = TakeInputs(
+            standby: directService,
+            makeSession: { Self.makeSession(environment: startEnvironment) },
             now: startEnvironment.now,
             recoverySeconds: Self.recoverySeconds,
-            environment: { uid in
-                directService?.chosenEnvironment(uid: uid)
-                    ?? ChosenEnvironment(defaultInputUID: nil, listedAndAlive: false)
-            },
-            builtInFallback: { excluded in
-                directService?.hasBuiltInFallback(excludingUID: excluded) ?? false
-            }
+            schedule: startEnvironment.scheduleRecovery,
+            logWarning: logWarning
         )
         self.inputs = inputs
         publicationSlot.set(inputs.publication)
         let deliver = startEnvironment.deliver
-        inputs.onReport = { [weak self, weak inputs] report in
+        inputs.onEvent = { [weak self, weak inputs] event in
             deliver { [weak self] in
                 guard let self, let inputs, self.inputs === inputs else { return }
-                self.handoverReported(report)
-            }
-        }
-        inputs.onRetry = { [weak self, weak inputs] attempt in
-            deliver { [weak self] in
-                guard let self, let inputs, self.inputs === inputs,
-                      self.state == .recording, self.startGeneration == generation
-                else { return }
-                self.openChosen(
-                    inputs, opening: attempt,
-                    logWarning: self.environment.logWarning, take: generation
-                )
-            }
-        }
-        inputs.onMoveFailed = { [weak self, weak inputs] message in
-            deliver { [weak self] in
-                guard let self, let inputs, self.inputs === inputs,
-                      self.state == .recording, self.startGeneration == generation
-                else { return }
-                self.fail(message)
-            }
-        }
-        inputs.onSwitchBack = { [weak self, weak inputs] from, message in
-            deliver { [weak self] in
-                guard let self, let inputs, self.inputs === inputs, self.state == .recording
-                else { return }
-                self.switchBackOrFail(take: generation, from: from, message: message)
+                self.handle(event, of: inputs, take: generation)
             }
         }
         let session = Self.makeSession(environment: startEnvironment)
@@ -2321,7 +2236,6 @@ final class Recorder {
         // noted here and run once the take is published.
         observeConfigurationChanges(generation: generation)
         installStandbyEventHandler(inputs: inputs, generation: generation)
-        let logWarning = startEnvironment.logWarning
         session.queue.async { [weak self] in
             let queuedAt = CACurrentMediaTime()
             // The device cache is enumerated on its own queue. Waiting for it is
@@ -2439,8 +2353,7 @@ final class Recorder {
                                     nextSession,
                                     isAbandoned: { request.isAbandoned },
                                     deviceUID: take.chosenUID,
-                                    matches: chosenMatches,
-                                    logWarning: logWarning
+                                    matches: chosenMatches
                                 )
                             }
                         }
@@ -2964,8 +2877,8 @@ final class Recorder {
     }
 
     /// The take's samples, for work that runs off the main actor. The source
-    /// is the take's publication, which follows it across a move and a switch
-    /// back, so indices stay valid and a holder never reads a closed input.
+    /// is the take's publication, which follows it across a move and a borrow,
+    /// so indices stay valid and a holder never reads a closed input.
     var takeSampleSource: (any AppleLiveSampleSource)? { inputs?.publication }
 
     /// How many reconciliation passes the audio queue has run.
@@ -2981,6 +2894,8 @@ final class Recorder {
     func drainAudioQueueForTesting() {
         inputs?.drainForTesting()
     }
+
+    var hasOverdueLossForTesting: Bool { inputs?.hasOverdueLoss ?? false }
     #endif
 
     /// How many takes ended through the synchronous `audioQueue.sync` path.
@@ -3005,70 +2920,58 @@ final class Recorder {
         return WAVWriter.encode(samples: slice)
     }
 
-    /// Whether the microphone's format still matches the converter.
+    /// Answers a route change of the take's own input.
     ///
-    /// A device that is unplugged ends the take. One that comes back with
-    /// another sample rate gets a new converter, and the recording continues
-    /// over the samples already collected: the take's store is the same, so
-    /// every offset the live loop used still names the same audio. A route
-    /// change that leaves the format alone but stops the engine restarts it on
-    /// the same converter instead of rebuilding a take that is still valid.
-    ///
-    /// The engine is read on the audio queue, where nothing else may be holding
-    /// it, and the outcome comes back to the main actor to be logged or to end
-    /// the take.
+    /// One that comes back with another sample rate gets a new converter, and
+    /// the recording continues over the samples already collected, so every
+    /// offset the live loop used still names the same audio. The engine is read
+    /// on the input's queue.
     func checkForFormatChange() {
         guard state == .recording else { return }
-        // The take that asks is part of the question. An answer that has been
-        // held on its way to the main actor can arrive after this take was
-        // claimed and after the next one started, and the phase alone would
-        // apply the old microphone's rebuild to the new take.
-        let take = startGeneration
         guard let session = current, let inputs = self.inputs else { return }
-        let deliver = environment.deliver
-        let logWarning = environment.logWarning
-        let standby = environment.directCapture
-        session.queue.async { [weak self] in
-            // The answer goes through the same delivery as a start's, so the one
-            // seam covers every hop the recorder makes to the main actor.
-            Self.answerOwn(
-                recorder: self, session: session, take: take, inputs: inputs,
-                standby: standby, logWarning: logWarning, deliver: deliver
-            )
+        session.queue.async { inputs.answer(session) }
+    }
+
+    /// Applies what the handover table asks for; the table decides everything
+    /// about the take's inputs.
+    ///
+    /// - Parameter take: the start the inputs belong to. An event of a take
+    ///   that has been claimed or replaced cannot touch the one that runs now.
+    private func handle(_ event: TakeInputs.Event, of inputs: TakeInputs, take: Int) {
+        if case .report(let report) = event { return handoverReported(report) }
+        guard state == .recording, take == startGeneration else { return }
+        switch event {
+        case .report:
+            break
+        case .open(let opening):
+            openChosen(inputs, opening: opening, take: take)
+        case .answered(let answer):
+            let decision = inputs.apply(answer)
+            if case .ignore = decision { return }
+            switch answer.outcome {
+            case .unchanged, .restarted, .reinstalled, .formatChanged, .ended:
+                follow(answer.deviceUID)
+            case .rejected, .chosenInputChanged:
+                break
+            }
+            logOwnOutcome(answer.outcome)
+            switch decision {
+            case .openDefaultChosen: openChosen(inputs, opening: nil, take: take)
+            case .settle(let retry?): openChosen(inputs, opening: retry, take: take)
+            case .ignore, .settle, .lost: break
+            }
+        case .borrowed(let deviceUID):
+            follow(deviceUID)
+        case .ended(let stopped, let peakDBFS, let report, let message):
+            fail(message, stopped: stopped, peakDBFS: peakDBFS, report: report)
         }
     }
 
-    /// Reports what a route change did, and ends the take when it could not
-    /// continue.
-    ///
-    /// The handover table decides everything about the take's state; this only
-    /// applies what it decided.
-    ///
-    /// - Parameter take: the start that asked for the reconciliation. It is the
-    ///   take's identity: a delivery from a take that has been claimed or
-    ///   replaced cannot touch the one that runs now.
-    private func apply(
-        _ outcome: CaptureSession.RouteOutcome,
-        deviceUID: String?,
-        take: Int,
-        session: CaptureSession,
-        fallbackAvailable: Bool,
-        environment: ChosenEnvironment
-    ) {
-        guard state == .recording, take == startGeneration, let inputs = self.inputs else { return }
-        let decision = inputs.ownAnswer(
-            session: session, outcome: outcome,
-            fallbackAvailable: fallbackAvailable, environment: environment
-        )
-        if case .ignore = decision { return }
-        switch outcome {
-        case .unchanged, .restarted, .reinstalled, .formatChanged, .ended:
-            settleOutcome(deviceUID: deviceUID)
-        case .rejected, .chosenInputChanged:
-            break
-        }
-        logOwnOutcome(outcome)
-        performOwnDecision(decision, inputs: inputs, take: take, session: session)
+    /// The identity follows the engine, so the app's calibration does too.
+    private func follow(_ deviceUID: String?) {
+        guard deviceUID != publishedDeviceUID else { return }
+        publishedDeviceUID = deviceUID
+        onDeviceChange?(deviceUID)
     }
 
     private func logOwnOutcome(_ outcome: CaptureSession.RouteOutcome) {
@@ -3087,69 +2990,11 @@ final class Recorder {
         }
     }
 
-    private func performOwnDecision(
-        _ decision: TakeInputs.OwnDecision,
-        inputs: TakeInputs,
-        take: Int,
-        session: CaptureSession
-    ) {
-        switch decision {
-        case .ignore, .settle:
-            break
-        case .settleAndRetry(let attempt), .retry(let attempt):
-            openChosen(
-                inputs, opening: attempt, logWarning: environment.logWarning, take: take
-            )
-        case .waitForChosen(let episode, let message, let ready):
-            armLostCurrentDeadline(take: take, session: session, episode: episode, message: message)
-            if let ready { inputs.offerLostMove(afterReady: ready) }
-        case .recover:
-            armRecoveryDeadline(take: take)
-        case .switchBack(let from, let message):
-            switchBackOrFail(take: take, from: from, message: message)
-        case .end(let message):
-            fail(message)
-        case .openDefaultChosen:
-            openChosen(inputs, opening: nil, logWarning: environment.logWarning, take: take)
-        }
-    }
-
-    /// The take's own input went while a chosen input was alive: the lost
-    /// episode has its own deadline.
-    private func armLostCurrentDeadline(
-        take: Int,
-        session: CaptureSession,
-        episode: Int,
-        message: String
-    ) {
-        let deliver = environment.deliver
-        let work: @Sendable () -> Void = { [weak self] in
-            deliver { [weak self] in
-                self?.lostCurrentExpired(
-                    take: take, session: session, episode: episode
-                )
-            }
-        }
-        if let scheduled = environment.scheduleRecovery {
-            scheduled(Self.recoverySeconds, work)
-        } else {
-            session.queue.asyncAfter(deadline: .now() + Self.recoverySeconds, execute: work)
-        }
-    }
-
-    private func lostCurrentExpired(take: Int, session: CaptureSession, episode: Int) {
-        guard state == .recording, take == startGeneration, let inputs = self.inputs,
-              let message = inputs.lostExpired(session: session, episode: episode)
-        else { return }
-        fail(message)
-    }
-
     /// Opens a chosen input beside the take's own input. Without an opening,
     /// the system default is read on the chosen input's queue, never on main.
     private func openChosen(
         _ inputs: TakeInputs,
         opening: TakeInputs.ChosenOpening?,
-        logWarning: @escaping TakeInputs.WarningLog,
         take: Int
     ) {
         guard state == .recording, take == startGeneration else { return }
@@ -3184,225 +3029,26 @@ final class Recorder {
                 matches: { format, deviceUID in
                     if let uid = resolved.deviceUID { return deviceUID == uid }
                     return Recorder.formatMatchesDevice(format, deviceUID: deviceUID)
-                },
-                logWarning: logWarning
+                }
             )
         }
     }
 
-    /// Switches a take whose own input disappeared back to the built-in
-    /// microphone at once, or ends it when none is left.
-    private func switchBackOrFail(take: Int, from old: CaptureSession, message: String) {
-        guard state == .recording, take == startGeneration, let inputs = self.inputs,
-              let standby = environment.directCapture
-        else {
-            fail(message)
-            return
-        }
-        recovery.cancel()
-        let environment = self.environment
-        let deliver = environment.deliver
-        let deliverFailure: @Sendable () -> Void = { [weak self] in
-            deliver { [weak self] in
-                self?.failAfterSwitchBack(from: old, take: take, message: message)
-            }
-        }
-        let deliverSettled: @Sendable (String?) -> Void = { [weak self] device in
-            deliver { [weak self] in self?.switchBackSettled(device, take: take) }
-        }
-        let logWarning = environment.logWarning
-        old.queue.async { [weak self] in
-            let recorder = self
-            _ = MicrophoneCatalog.awaitSnapshot(timeout: Self.catalogWaitSeconds)
-            let matches: (AVAudioFormat, String) -> Bool = { format, uid in
-                Self.formatMatchesDevice(format, deviceUID: uid)
-            }
-            let collected = old.prepareHandover()
-            // The old input is closed before the borrow: an input that itself
-            // used the borrowed engine has to release it to the internal one.
-            _ = old.stopCapture(deliveringInput: false)
-            guard let engine = standby.borrowBuiltIn() else {
-                deliverFailure()
-                return
-            }
-            let replacement = Self.makeSession(environment: environment)
-            let uid = engine.currentDeviceUID() ?? ""
-            do {
-                try replacement.open(
-                    deviceUID: uid,
-                    matchesDevice: matches,
-                    engine: engine,
-                    standbyInput: true
-                )
-                let readiness = replacement.reconcileForStart(
-                    deviceChanged: false, deviceUID: uid, matchesDevice: matches
-                )
-                if readiness == .unusable || replacement.deviceMismatch != nil {
-                    _ = replacement.stopCapture(deliveringInput: false)
-                    throw RecorderError.noInputDevice
-                }
-            } catch {
-                engine.abandon()
-                deliverFailure()
-                return
-            }
-            guard replacement.adoptHandover(take: collected),
-                  inputs.completeSwitchBack(from: old, to: replacement)
-            else {
-                _ = replacement.stopCapture(deliveringInput: false)
-                deliverFailure()
-                return
-            }
-            deliverSettled(replacement.acceptedDeviceUID)
-            // The replacement became the take's own input; reconcile it once so
-            // a change that arrived during the switch back is not lost.
-            replacement.queue.async {
-                Self.answerOwn(
-                    recorder: recorder, session: replacement, take: take, inputs: inputs,
-                    standby: standby, logWarning: logWarning, deliver: deliver
-                )
-            }
-        }
-    }
-
-    private func failAfterSwitchBack(from old: CaptureSession, take: Int, message: String) {
-        guard state == .recording, take == startGeneration, let inputs = self.inputs else { return }
-        if inputs.switchBackFailed(from: old) {
-            fail(message)
-        }
-    }
-
-    private func switchBackSettled(_ deviceUID: String?, take: Int) {
-        guard state == .recording, take == startGeneration else { return }
-        publishedDeviceUID = deviceUID
-        onDeviceChange?(deviceUID)
-    }
-    /// Ends a rejection episode and follows the device the take now uses.
-    private func settleOutcome(deviceUID: String?) {
-        recovery.cancel()
-        // The identity follows the engine, so the app's calibration does too.
-        if deviceUID != publishedDeviceUID {
-            publishedDeviceUID = deviceUID
-            onDeviceChange?(deviceUID)
-        }
-    }
-
-    /// Starts the deadline a rejected route has to recover within.
+    /// Ends the take because no input is left to record it.
     ///
-    /// One episode has one deadline, and the audio queue owns the episode. Main
-    /// asks the queue to arm whatever episode is live, because by the time a
-    /// held `.rejected` answer lands here the take may have recovered and
-    /// rejected again. A stale answer then arms the episode that runs now, and
-    /// the episode it belonged to cannot end it.
-    private func armRecoveryDeadline(take: Int) {
-        guard state == .recording, let session = current else { return }
-        let recovery = self.recovery
-        let deliver = environment.deliver
-        session.queue.async { [weak self] in
-            guard let episode = session.rejectionEpisode,
-                  let startedAt = session.rejectionStartedAt else { return }
-            guard let token = recovery.arm(
-                episode: episode,
-                startedAt: startedAt,
-                seconds: Self.recoverySeconds
-            ) else { return }
-            deliver { [weak self] in
-                self?.scheduleRecovery(
-                    token: token,
-                    take: take,
-                    session: session
-                )
-            }
-        }
-    }
-
-    /// Schedules the check that ends a take no route recovered.
+    /// The lost input's queue already stopped it, so nothing here reaches for
+    /// an engine. The audio waits in `endedTake` for the stop or the cancel
+    /// that follows; the failure is reported once.
     ///
-    /// The expiry runs on the audio queue, serialized with the recovery it is
-    /// racing. If the rejection is gone by the time the clock reaches the
-    /// deadline, the take is left alone. If it is still there, the queue
-    /// performs the terminal stop itself and hands the preserved capture to the
-    /// main actor, which never reaches back for the queue.
-    private func scheduleRecovery(token: Int, take: Int, session: CaptureSession) {
-        guard let state = recovery.state(for: token) else { return }
-        let remaining = max(0, state.deadline - environment.now())
-        let episode = state.episode
-        let message = session.unavailableMessage
-        let now = environment.now
-        let deliver = environment.deliver
-        let recovery = self.recovery
-        guard let inputs = self.inputs else { return }
-        let scheduled = environment.scheduleRecovery
-        let run: @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void = { delay, work in
-            if let scheduled {
-                scheduled(delay, work)
-            } else {
-                session.queue.asyncAfter(deadline: .now() + delay, execute: work)
-            }
-        }
-        run(remaining) { [weak self] in
-            session.queue.async { [weak self] in
-                guard let deadline = recovery.state(for: token)?.deadline else { return }
-                guard now() >= deadline else {
-                    // The clock has not reached the deadline yet: wait out the
-                    // rest instead of ending the take early.
-                    deliver { [weak self] in
-                        self?.scheduleRecovery(token: token, take: take, session: session)
-                    }
-                    return
-                }
-                // Recovery and expiry both run on this queue, and the episode
-                // is the queue's. A take that recovered and rejected again is a
-                // new episode: this deadline belonged to the older one and
-                // never ends the newer one.
-                guard session.rejectionEpisode == episode, session.inputRejected else {
-                    _ = recovery.cancel(token: token)
-                    return
-                }
-                // A newer arm or a teardown owns the deadline now. Clearing it
-                // here would take the take from that owner.
-                guard recovery.cancel(token: token) else { return }
-                guard inputs.ownsForRecovery(session) else { return }
-                let plan = inputs.beginStop()
-                if let next = plan.next {
-                    next.queue.async { inputs.closeSession(next) }
-                }
-                let stopped = session.stopCapture()
-                let peakDBFS = AudioLevel.peakDBFS(samples: stopped.samples)
-                deliver { [weak self] in
-                    self?.finishExpiredCapture(
-                        stopped,
-                        peakDBFS: peakDBFS,
-                        take: take,
-                        report: plan.report,
-                        message: message
-                    )
-                }
-            }
-        }
-    }
-
-    /// Applies the capture the audio queue already stopped at the deadline.
-    ///
-    /// It is the claimed-stop answer without the claim: the samples, the span
-    /// and the device are the ones the queue snapshotted. The take is preserved
-    /// for the stop that follows, and the engine is not touched again.
-    private func finishExpiredCapture(
-        _ stopped: CaptureSession.StoppedCapture,
+    /// - Parameter message: what the person is told.
+    private func fail(
+        _ message: String,
+        stopped: CaptureSession.StoppedCapture,
         peakDBFS: Double,
-        take: Int,
-        report: HandoverReport?,
-        message: String
+        report: HandoverReport?
     ) {
-        guard state == .recording, take == startGeneration else { return }
-        // The audio queue already released the engine and flushed the
-        // converter. Nothing here may reach for it.
         beginTeardown(next: .idle)
         logHandoverReport(report)
-        // A claim queued before this message arrived would drain a session that
-        // is already stopped. Its delivery is dropped; the capture is kept for
-        // the stop that follows.
-        activeStop?.abandon()
         let duration = elapsed
         startedAt = nil
         endedTake = Recording(
@@ -3411,27 +3057,6 @@ final class Recorder {
             peakDBFS: peakDBFS,
             deviceRange: stopped.deviceRange,
             deviceUID: stopped.deviceUID
-        )
-        onFailure?(message)
-    }
-
-    /// Ends the take because its audio can no longer be converted.
-    ///
-    /// The engine is stopped and the clock is stopped with it, so the card can
-    /// never show a live meter over a microphone nothing is reading. The
-    /// samples that already arrived wait in `endedTake` for the stop or the
-    /// cancel that follows; the failure is reported once.
-    ///
-    /// - Parameter message: what the person is told.
-    private func fail(_ message: String) {
-        guard isRecording else { return }
-        let ended = endCapture()
-        endedTake = Recording(
-            samples: ended.samples,
-            duration: ended.duration,
-            peakDBFS: AudioLevel.peakDBFS(samples: ended.samples),
-            deviceRange: ended.deviceRange,
-            deviceUID: ended.deviceUID
         )
         onFailure?(message)
     }
@@ -3475,7 +3100,6 @@ final class Recorder {
     ///
     /// - Parameter next: the state the recorder is left in.
     private func beginTeardown(next: State) {
-        recovery.cancel()
         state = next
         ticker?.cancel()
         ticker = nil
@@ -3529,7 +3153,7 @@ final class Recorder {
                 case .own:
                     self.noteConfigurationChange(for: generation)
                 case .chosen:
-                    self.checkHandoverNext(target.session, take: generation)
+                    self.checkHandoverNext(target.session)
                 case .gone:
                     break
                 }
@@ -3577,109 +3201,32 @@ final class Recorder {
             pendingRouteCheck = true
         }
     }
-    private func checkHandoverNext(_ next: CaptureSession, take: Int) {
+    private func checkHandoverNext(_ next: CaptureSession) {
         guard let inputs = self.inputs else { return }
-        let schedule = environment.scheduleRecovery
-        let logWarning = environment.logWarning
-        let deliver = environment.deliver
-        let standby = environment.directCapture
-        next.queue.async { [weak self] in
-            guard inputs.reconcileNext(next, schedule: schedule, logWarning: logWarning) else {
-                return
-            }
-            Self.answerOwn(
-                recorder: self, session: next, take: take, inputs: inputs,
-                standby: standby, logWarning: logWarning, deliver: deliver
-            )
+        next.queue.async {
+            // A move made this input the take's own: the answer is its own.
+            if inputs.reconcileNext(next) { inputs.answer(next) }
         }
     }
 
     private func handoverReported(_ report: HandoverReport) {
         logHandoverReport(report)
         guard report.outcome == .moved, state == .recording else { return }
-        recovery.cancel()
         publishedDeviceUID = report.deviceUID
         onDeviceChange?(report.deviceUID)
     }
 
-    /// Tells the table which system route events happen. The environment of a
-    /// failed chosen attempt is read on the standby queue, never on the main
-    /// actor, and the table decides whether that event is a real change.
+    /// Tells the table which system route events happen, on the standby queue.
     private func installStandbyEventHandler(inputs: TakeInputs, generation: Int) {
         guard let standby = environment.directCapture else { return }
-        let deliver = environment.deliver
         standbyHandlerGeneration = generation
-        standby.setSystemEventHandler { [weak self, weak inputs, weak standby] event in
-            guard let inputs, let standby, let failed = inputs.failedOpening() else { return }
-            let environment = standby.chosenEnvironment(uid: failed.deviceUID)
-            guard let attempt = inputs.systemEvent(event, environment: environment) else { return }
-            deliver { [weak self] in
-                guard let self, self.inputs === inputs, self.state == .recording,
-                      self.startGeneration == generation
-                else { return }
-                self.openChosen(
-                    inputs, opening: attempt,
-                    logWarning: self.environment.logWarning, take: generation
-                )
-            }
-        }
+        standby.setSystemEventHandler { [weak inputs] event in inputs?.systemEvent(event) }
     }
 
     private func clearStandbyEventHandler(generation: Int) {
         guard standbyHandlerGeneration == generation else { return }
         standbyHandlerGeneration = nil
         environment.directCapture?.setSystemEventHandler(nil)
-    }
-
-    /// Reconciles a session's route and delivers its own answer to the main
-    /// actor with the fallback fact and environment read on the session's own
-    /// queue, never on the main actor.
-    private nonisolated static func answerOwn(
-        recorder: Recorder?,
-        session: CaptureSession,
-        take: Int,
-        inputs: TakeInputs,
-        standby: StandbyMicrophone?,
-        logWarning: @escaping @Sendable (String, [String: LogValue]) -> Void,
-        deliver: @escaping @Sendable (@escaping @MainActor @Sendable () -> Void) -> Void
-    ) {
-        let outcome = session.reconcile()
-        let deviceUID = session.acceptedDeviceUID
-        session.logDeviceMismatch(logWarning)
-        let fallback = fallbackAvailable(session: session, standby: standby)
-        let environmentNow = chosenEnvironment(
-            inputs: inputs, session: session, standby: standby
-        )
-        deliver { [weak recorder] in
-            recorder?.apply(
-                outcome, deviceUID: deviceUID, take: take, session: session,
-                fallbackAvailable: fallback, environment: environmentNow
-            )
-        }
-    }
-
-    /// Whether a listed, alive built-in microphone other than the own input's
-    /// device can replace it, asked on a session queue, never on the main actor.
-    private nonisolated static func fallbackAvailable(
-        session: CaptureSession,
-        standby: StandbyMicrophone?
-    ) -> Bool {
-        guard let standby else { return false }
-        return standby.hasBuiltInFallback(excludingUID: session.deviceIdentityUID)
-    }
-
-    /// What a failed chosen attempt, or the own input, sees in the environment
-    /// now, asked on a session queue, never on the main actor.
-    private nonisolated static func chosenEnvironment(
-        inputs: TakeInputs,
-        session: CaptureSession,
-        standby: StandbyMicrophone?
-    ) -> ChosenEnvironment {
-        guard let standby else {
-            return ChosenEnvironment(defaultInputUID: nil, listedAndAlive: false)
-        }
-        let uid = inputs.failedOpening()?.deviceUID ?? session.deviceIdentityUID
-        return standby.chosenEnvironment(uid: uid)
     }
 
     private func logHandoverReport(_ report: HandoverReport?) {

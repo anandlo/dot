@@ -5,6 +5,12 @@ import Foundation
 import XCTest
 @testable import Dot
 
+private func postChange(_ engine: SimpleCaptureEngine) {
+    NotificationCenter.default.post(
+        name: .AVAudioEngineConfigurationChange, object: engine.configurationIdentity
+    )
+}
+
 /// The handover from the built-in microphone to the chosen input.
 @MainActor
 final class MicrophoneHandoverTests: XCTestCase {
@@ -173,6 +179,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         func arm() {
             lock.lock()
             armed = true
+            entered = false
             lock.unlock()
         }
 
@@ -254,6 +261,29 @@ final class MicrophoneHandoverTests: XCTestCase {
         }
     }
 
+    private func chosenDidOpen(
+        _ harness: DirectCaptureHarness, timeout: TimeInterval = 5, line: UInt = #line
+    ) async {
+        await assertEventually(
+            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
+            "the chosen input did not open", timeout: timeout, line: line
+        )
+    }
+
+    private func loseAirPods(_ hardware: FakeAudioHardware, _ harness: DirectCaptureHarness) {
+        hardware.updateDevice(2) { $0.alive = false }
+        harness.fallback.setNoInput(true)
+        postChange(harness.fallback)
+    }
+
+    private func stopAndFinish(
+        on deviceUID: String, _ harness: DirectCaptureHarness,
+        hardware: FakeAudioHardware, line: UInt = #line
+    ) {
+        XCTAssertEqual(harness.recorder.stop().deviceUID, deviceUID, line: line)
+        finishTake(harness, hardware: hardware)
+    }
+
     private func airPodsHardware(_ choice: InputChoice = .explicit) -> FakeAudioHardware {
         let hardware = FakeAudioHardware()
         hardware.setDevice(FakeAudioDevice(
@@ -328,7 +358,8 @@ final class MicrophoneHandoverTests: XCTestCase {
 
     private func airPodsHarness(
         _ choice: InputChoice = .explicit,
-        clock: ManualClock? = nil
+        clock: ManualClock? = nil,
+        scheduler: RecoveryScheduler? = nil
     ) -> (hardware: FakeAudioHardware, harness: DirectCaptureHarness) {
         let hardware = airPodsHardware(choice)
         hardware.autoEmitFrames = 64
@@ -339,7 +370,9 @@ final class MicrophoneHandoverTests: XCTestCase {
         } else {
             now = { CACurrentMediaTime() }
         }
-        return (hardware, DirectCaptureHarness(hardware: hardware, now: now))
+        var schedule: (@Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void)?
+        if let scheduler { schedule = { scheduler.schedule($0, $1) } }
+        return (hardware, DirectCaptureHarness(hardware: hardware, now: now, scheduleRecovery: schedule))
     }
 
     private func startDefaultTake(_ harness: DirectCaptureHarness) async -> Bool {
@@ -584,10 +617,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             claimed = harness.recorder.claimStop()
         }
         _ = try await startChosen(harness, choice: choice)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         harness.recorder.drainForDirectCaptureTests()
         let currentSignal = room(4_800) + speech(14_400) + room(14_400)
         hardware.emitRunning(currentSignal)
@@ -710,10 +740,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         var failures: [String] = []
         harness.recorder.onFailure = { failures.append($0) }
         _ = try await startChosen(harness, choice: choice)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         harness.recorder.drainForDirectCaptureTests()
         hardware.emitRunning(speech(4_800) + room(14_400))
         harness.fallback.feed([Float](repeating: 0, count: 4_800 * 4))
@@ -749,16 +776,10 @@ final class MicrophoneHandoverTests: XCTestCase {
         var failures: [String] = []
         harness.recorder.onFailure = { failures.append($0) }
         _ = try await startChosen(harness, choice: choice)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         harness.recorder.drainForDirectCaptureTests()
         harness.fallback.setNoInput(true)
-        NotificationCenter.default.post(
-            name: .AVAudioEngineConfigurationChange,
-            object: harness.fallback.configurationIdentity
-        )
+        postChange(harness.fallback)
         await assertEventually(
             { (try? self.handoverLines(at: url))?.isEmpty == false },
             "the vanished chosen input was not closed"
@@ -793,10 +814,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         let changed = StringBox()
         harness.recorder.onDeviceChange = { changed.set($0) }
         _ = try await startChosen(harness, choice: choice)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         harness.recorder.drainForDirectCaptureTests()
 
         // The closed lid makes the built-in microphone deliver only zeros.
@@ -822,10 +840,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         harness.warm()
         _ = try await startChosen(harness, choice: choice)
         XCTAssertEqual(harness.recorder.lastStartTiming?.backend, .direct)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         harness.recorder.drainForDirectCaptureTests()
         harness.recorder.cancel()
         if let cutoff = harness.recorder.takePendingStopCutoff() {
@@ -853,10 +868,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         harness.warm()
         _ = try await startChosen(harness, choice: choice)
         XCTAssertEqual(harness.recorder.lastStartTiming?.backend, .direct)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         harness.recorder.drainForDirectCaptureTests()
         harness.recorder.shutDown()
         if let cutoff = harness.recorder.takePendingStopCutoff() {
@@ -930,17 +942,11 @@ final class MicrophoneHandoverTests: XCTestCase {
         let harness = DirectCaptureHarness(hardware: hardware)
         harness.warm()
         _ = try await startChosen(harness)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         harness.recorder.drainForDirectCaptureTests()
         XCTAssertEqual(harness.fallback.installCount, 1)
         harness.fallback.setFormat(rate: 44_100)
-        NotificationCenter.default.post(
-            name: .AVAudioEngineConfigurationChange,
-            object: harness.fallback.configurationIdentity
-        )
+        postChange(harness.fallback)
         await assertEventually(
             { harness.fallback.installCount == 2 },
             "the chosen input's own notification did not reconcile it"
@@ -961,10 +967,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         let changed = StringBox()
         harness.recorder.onDeviceChange = { changed.set($0) }
         _ = try await startChosen(harness)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         harness.recorder.drainForDirectCaptureTests()
         let word = tone(frequency: 440, frames: 4_800, amplitude: 0.1)
         harness.fallback.feed(word)
@@ -1062,10 +1065,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         guard case .success? = first.report?.result else {
             return XCTFail("the first start failed: \(String(describing: first.report))")
         }
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         await moveToChosen(harness, hardware: hardware)
         await gate.waitForHeld(1)
         XCTAssertTrue(changes.isEmpty)
@@ -1092,18 +1092,12 @@ final class MicrophoneHandoverTests: XCTestCase {
         let (hardware, harness) = airPodsHarness()
         harness.warm()
         _ = try await startChosen(harness)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         harness.recorder.drainForDirectCaptureTests()
         harness.fallback.feed(room(4_800) + speech(14_400) + room(14_400))
         harness.fallback.setStartDelay(3.0)
         harness.fallback.setFormat(rate: 44_100)
-        NotificationCenter.default.post(
-            name: .AVAudioEngineConfigurationChange,
-            object: harness.fallback.configurationIdentity
-        )
+        postChange(harness.fallback)
         await assertEventually(
             { harness.fallback.installCount == 2 },
             "the chosen input's rebuild did not start"
@@ -1128,18 +1122,12 @@ final class MicrophoneHandoverTests: XCTestCase {
         let (hardware, harness) = airPodsHarness()
         harness.warm()
         _ = try await startChosen(harness)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         harness.recorder.drainForDirectCaptureTests()
         harness.fallback.setIsRunningDelay(3.0)
         let callsBefore = harness.fallback.isRunningCallCount
         harness.fallback.setFormat(rate: 44_100)
-        NotificationCenter.default.post(
-            name: .AVAudioEngineConfigurationChange,
-            object: harness.fallback.configurationIdentity
-        )
+        postChange(harness.fallback)
         await assertEventually(
             { harness.fallback.isRunningCallCount > callsBefore },
             "the chosen input's rebuild did not reach its running check"
@@ -1163,10 +1151,7 @@ final class MicrophoneHandoverTests: XCTestCase {
 
     private func rejectTheChosenInput(_ harness: DirectCaptureHarness) async {
         harness.fallback.holdDevice("engine-other")
-        NotificationCenter.default.post(
-            name: .AVAudioEngineConfigurationChange,
-            object: harness.fallback.configurationIdentity
-        )
+        postChange(harness.fallback)
         await assertEventually(
             { harness.fallback.stopCount >= 2 },
             "the chosen input's rejected rebuild never finished"
@@ -1181,10 +1166,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         let changed = StringBox()
         harness.recorder.onDeviceChange = { changed.set($0) }
         _ = try await startChosen(harness)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         harness.recorder.drainForDirectCaptureTests()
 
         await rejectTheChosenInput(harness)
@@ -1193,10 +1175,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         XCTAssertTrue(try handoverLines(at: url).isEmpty, "a rejected chosen input wrote its line before its two seconds")
 
         harness.fallback.resumeSelection()
-        NotificationCenter.default.post(
-            name: .AVAudioEngineConfigurationChange,
-            object: harness.fallback.configurationIdentity
-        )
+        postChange(harness.fallback)
         await assertEventually(
             { harness.fallback.installCount == 3 && harness.fallback.isRunning },
             "the rejected chosen input did not recover on its next notification"
@@ -1224,10 +1203,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         var failures: [String] = []
         harness.recorder.onFailure = { failures.append($0) }
         _ = try await startChosen(harness)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         harness.recorder.drainForDirectCaptureTests()
         await rejectTheChosenInput(harness)
         let rejectedAt = CACurrentMediaTime()
@@ -1244,9 +1220,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         XCTAssertEqual(lines.first?["device"] as? String, "bluetooth")
         XCTAssertTrue(failures.isEmpty, "a failed chosen input messaged the person: \(failures)")
         XCTAssertTrue(harness.recorder.isRecording)
-        let recording = harness.recorder.stop()
-        XCTAssertEqual(recording.deviceUID, "builtin-mic")
-        finishTake(harness, hardware: hardware)
+        stopAndFinish(on: "builtin-mic", harness, hardware: hardware)
     }
 
     func testADefaultChangeToAirPodsKeepsRecordingOnTheBuiltInMicrophoneWithoutLosingSamples() async throws {
@@ -1295,10 +1269,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         var failures: [String] = []
         harness.recorder.onFailure = { failures.append($0) }
         _ = try await startChosen(harness, choice: choice)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         await moveToChosen(harness, hardware: hardware)
         await assertEventually({ changed.get == "airpods" }, "the take did not move to the chosen input")
         let afterMove = tone(frequency: 660, frames: 4_800, amplitude: 0.2)
@@ -1307,12 +1278,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         let countBefore = harness.recorder.sampleCount
         changed.set(nil)
 
-        hardware.updateDevice(2) { $0.alive = false }
-        harness.fallback.setNoInput(true)
-        NotificationCenter.default.post(
-            name: .AVAudioEngineConfigurationChange,
-            object: harness.fallback.configurationIdentity
-        )
+        loseAirPods(hardware, harness)
         await assertEventually({ changed.get == "builtin-mic" }, "the take did not switch back to the built-in microphone")
         XCTAssertTrue(failures.isEmpty, "a vanished chosen input failed the take: \(failures)")
         XCTAssertTrue(harness.recorder.isRecording)
@@ -1343,10 +1309,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         let changed = StringBox()
         harness.recorder.onDeviceChange = { changed.set($0) }
         _ = try await startChosen(harness, choice: choice)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         harness.recorder.drainForDirectCaptureTests()
         let currentSignal = room(4_800) + speech(14_400) + room(14_400)
         hardware.emitRunning(currentSignal)
@@ -1402,10 +1365,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         let changed = StringBox()
         harness.recorder.onDeviceChange = { changed.set($0) }
         _ = try await startChosen(harness, choice: choice)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         harness.recorder.drainForDirectCaptureTests()
         let source = try XCTUnwrap(harness.recorder.takeSampleSource)
         let engine = SampleCollector()
@@ -1435,12 +1395,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         XCTAssertGreaterThan(afterMoveCount, prefixCount)
 
         changed.set(nil)
-        hardware.updateDevice(2) { $0.alive = false }
-        harness.fallback.setNoInput(true)
-        NotificationCenter.default.post(
-            name: .AVAudioEngineConfigurationChange,
-            object: harness.fallback.configurationIdentity
-        )
+        loseAirPods(hardware, harness)
         await assertEventually({ changed.get == "builtin-mic" }, "the take did not switch back")
         hardware.emitRunning(tone(frequency: 880, frames: 4_800, amplitude: 0.2))
         await assertEventually(
@@ -1475,10 +1430,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         )
         harness.warm()
         _ = try await startChosen(harness)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         harness.recorder.drainForDirectCaptureTests()
         hardware.emitRunning(room(4_800) + speech(14_400) + room(14_400))
         await assertEventually({ harness.recorder.sampleCount > 10_000 }, "the prefix did not arrive")
@@ -1492,10 +1444,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         await assertEventually({ hardware.stopCount >= 1 }, "the move did not start")
         let passes = harness.recorder.reconcilePassCount
         harness.fallback.setFormat(rate: 44_100)
-        NotificationCenter.default.post(
-            name: .AVAudioEngineConfigurationChange,
-            object: harness.fallback.configurationIdentity
-        )
+        postChange(harness.fallback)
         try? await Task.sleep(for: .milliseconds(40))
         gate.allow()
         await assertEventually(
@@ -1519,10 +1468,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         let changed = StringBox()
         harness.recorder.onDeviceChange = { changed.set($0) }
         _ = try await startChosen(harness)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         harness.recorder.drainForDirectCaptureTests()
         hardware.emitRunning(room(4_800) + speech(14_400) + room(14_400))
         await assertEventually({ harness.recorder.sampleCount > 10_000 }, "the prefix did not arrive")
@@ -1579,10 +1525,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         let changed = StringBox()
         harness.recorder.onDeviceChange = { changed.set($0) }
         _ = try await startChosen(harness)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         harness.recorder.drainForDirectCaptureTests()
         hardware.emitRunning(room(4_800) + speech(14_400) + room(14_400))
         await assertEventually({ harness.recorder.sampleCount > 10_000 }, "the prefix did not arrive")
@@ -1592,20 +1535,14 @@ final class MicrophoneHandoverTests: XCTestCase {
         if rejection {
             await rejectTheChosenInput(harness)
             harness.fallback.resumeSelection()
-            NotificationCenter.default.post(
-                name: .AVAudioEngineConfigurationChange,
-                object: harness.fallback.configurationIdentity
-            )
+            postChange(harness.fallback)
             await assertEventually(
                 { harness.fallback.installCount == 3 && harness.fallback.isRunning },
                 "the rejected chosen input did not recover"
             )
         } else {
             harness.fallback.setFormat(rate: 44_100)
-            NotificationCenter.default.post(
-                name: .AVAudioEngineConfigurationChange,
-                object: harness.fallback.configurationIdentity
-            )
+            postChange(harness.fallback)
             await assertEventually(
                 { harness.fallback.installCount == 2 && harness.fallback.isRunning },
                 "the chosen input did not rebuild"
@@ -1664,10 +1601,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         let box = ReportBox()
         harness.recorder.start(deviceUID: "airpods") { box.set($0) }
         await gate.waitForHeld(1)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         await moveToChosen(harness, hardware: hardware)
         await gate.waitForHeld(2)
         XCTAssertEqual(harness.recorder.state, .starting)
@@ -1715,10 +1649,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         harness.recorder.onFailure = { failures.append($0) }
         _ = try await startChosen(harness)
         if !opening {
-            await assertEventually(
-                { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-                "the chosen input did not open"
-            )
+            await chosenDidOpen(harness)
         }
         harness.recorder.drainForDirectCaptureTests()
         hardware.emitRunning(room(4_800) + speech(28_800))
@@ -1757,9 +1688,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             { harness.recorder.sampleCount > beforeChosen },
             "no audio arrived on the chosen input after the move"
         )
-        let recording = harness.recorder.stop()
-        XCTAssertEqual(recording.deviceUID, "airpods")
-        finishTake(harness, hardware: hardware)
+        stopAndFinish(on: "airpods", harness, hardware: hardware)
     }
 
     func testTheTakeEndsAfterTwoSecondsWithTheLostBuiltInMicrophonesMessage() async throws {
@@ -1768,10 +1697,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         var failures: [String] = []
         harness.recorder.onFailure = { failures.append($0) }
         _ = try await startChosen(harness)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         harness.recorder.drainForDirectCaptureTests()
         hardware.emitRunning(room(4_800) + speech(28_800))
         await assertEventually({ harness.recorder.sampleCount > 8_000 }, "the prefix did not arrive")
@@ -1820,10 +1746,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         var failures: [String] = []
         harness.recorder.onFailure = { failures.append($0) }
         _ = try await startChosen(harness)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         await moveToChosen(harness, hardware: hardware)
         await assertEventually({ changed.get == "airpods" }, "the take did not move")
         harness.fallback.feed(tone(frequency: 660, frames: 4_800, amplitude: 0.2))
@@ -1837,10 +1760,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             harness.fallback.holdDevice("engine-other")
         }
         let triggeredAt = CACurrentMediaTime()
-        NotificationCenter.default.post(
-            name: .AVAudioEngineConfigurationChange,
-            object: harness.fallback.configurationIdentity
-        )
+        postChange(harness.fallback)
         await assertEventually(
             { changed.get == "builtin-mic" },
             "the take did not switch back to the built-in microphone at once after the chosen input was rejected",
@@ -1865,9 +1785,314 @@ final class MicrophoneHandoverTests: XCTestCase {
             { harness.recorder.sampleCount > beforeWord + 100 },
             "the built-in microphone's audio did not arrive after the switch back"
         )
-        let recording = harness.recorder.stop()
+        stopAndFinish(on: "builtin-mic", harness, hardware: hardware)
+    }
+
+    // MARK: - A lost input
+
+    /// What a take told the app while it ran.
+    private final class TakeEvents {
+        var changes: [String?] = []
+        var failures: [String] = []
+    }
+
+    private func watch(_ harness: DirectCaptureHarness) -> TakeEvents {
+        let events = TakeEvents()
+        harness.recorder.onDeviceChange = { events.changes.append($0) }
+        harness.recorder.onFailure = { events.failures.append($0) }
+        return events
+    }
+
+    /// A take on the built-in microphone alone whose first words have arrived,
+    /// with a hand clock for the deadline of a lost input.
+    private struct BuiltInTake {
+        let hardware: FakeAudioHardware
+        let harness: DirectCaptureHarness
+        let clock: ManualClock
+        let scheduler: RecoveryScheduler
+        let events: TakeEvents
+        let spoken: [Int16]
+    }
+
+    private func startOnBuiltIn(
+        deviceUID: String?,
+        second: Bool = false,
+        third: Bool = false
+    ) async throws -> BuiltInTake {
+        let hardware = FakeAudioHardware()
+        hardware.autoEmitFrames = 64
+        if second {
+            hardware.setDevice(Self.planBuiltInDevice(id: 3, uid: "builtin-mic-2", stream: 303))
+        }
+        if third {
+            hardware.setDevice(Self.planBuiltInDevice(id: 4, uid: "builtin-mic-3", stream: 404))
+        }
+        let clock = ManualClock()
+        let scheduler = RecoveryScheduler()
+        let harness = DirectCaptureHarness(
+            hardware: hardware, now: clock.now, scheduleRecovery: { scheduler.schedule($0, $1) }
+        )
+        harness.warm()
+        let events = watch(harness)
+        let box = ReportBox()
+        harness.recorder.start(deviceUID: deviceUID) { box.set($0) }
+        await assertEventually({ box.report != nil }, "the start did not answer")
+        guard case .success? = box.report?.result else {
+            throw RecorderError.engineFailed("the start failed")
+        }
+        let words = room(4_800) + speech(28_800)
+        hardware.emitRunning(words)
+        await assertEventually({ harness.recorder.sampleCount > 8_000 }, "the first words did not arrive")
+        let spoken = try pcm16(zeroingFirst30ms([Float](repeating: 0, count: 64) + words))
+        return BuiltInTake(
+            hardware: hardware, harness: harness, clock: clock,
+            scheduler: scheduler, events: events, spoken: spoken
+        )
+    }
+
+    private func unplugBuiltIn(_ take: BuiltInTake) {
+        take.hardware.updateDevice(1) { $0.alive = false }
+        take.harness.fallback.setNoInput(true)
+        take.hardware.trigger(.deviceAlive(1))
+    }
+
+    /// Runs what the inputs, the standby and the main actor still have queued.
+    private func settle(_ harness: DirectCaptureHarness) async {
+        for _ in 0..<3 {
+            harness.standby.flush()
+            harness.recorder.drainForDirectCaptureTests()
+            await flushMainQueue()
+        }
+    }
+
+    func testARefusedBuiltInMicrophoneLeavesTheTakeOnTheSecondOne() async throws {
+        for deviceUID in [nil, "builtin-mic"] {
+            let take = try await startOnBuiltIn(deviceUID: deviceUID, second: true)
+            take.hardware.failStartByDevice[1] = AudioHALError(operation: "AudioDeviceStart", status: -50)
+            take.harness.fallback.failNextStart()
+            take.hardware.trigger(.deviceAlive(1))
+            await assertEventually(
+                { take.events.changes.last == "builtin-mic-2" },
+                "the take did not go on with the second built-in microphone: \(take.events.failures)"
+            )
+            XCTAssertTrue(take.events.failures.isEmpty, "the take ended: \(take.events.failures)")
+            let before = take.harness.recorder.sampleCount
+            take.hardware.emitRunning(speech(4_800))
+            await assertEventually(
+                { take.harness.recorder.sampleCount > before + 100 },
+                "the second built-in microphone did not deliver"
+            )
+            let recording = take.harness.recorder.stop()
+            XCTAssertEqual(recording.deviceUID, "builtin-mic-2")
+            XCTAssertEqual(Array(recording.samples.prefix(take.spoken.count)), take.spoken)
+            finishTake(take.harness, hardware: take.hardware)
+        }
+    }
+
+    func testBothInputsGoneAndOneBackShortlyAfterKeepsTheTake() async throws {
+        for returning in ["builtin-mic", "airpods"] {
+            let clock = ManualClock()
+            let scheduler = RecoveryScheduler()
+            let (hardware, harness) = airPodsHarness(.explicit, clock: clock, scheduler: scheduler)
+            harness.warm()
+            let events = watch(harness)
+            _ = try await startChosen(harness)
+            await chosenDidOpen(harness)
+            await moveToChosen(harness, hardware: hardware)
+            await assertEventually({ events.changes.last == "airpods" }, "the take did not move")
+            let heard = harness.recorder.sampleCount
+
+            hardware.updateDevice(1) { $0.alive = false }
+            hardware.trigger(.deviceAlive(1))
+            loseAirPods(hardware, harness)
+            await assertEventually({ scheduler.count >= 1 }, "the lost input armed no deadline")
+            clock.advance(0.3)
+            await settle(harness)
+            XCTAssertTrue(events.failures.isEmpty, "the take ended at once: \(events.failures)")
+
+            if returning == "airpods" {
+                hardware.updateDevice(2) { $0.alive = true }
+                harness.fallback.setNoInput(false)
+            } else {
+                hardware.updateDevice(1) { $0.alive = true }
+            }
+            hardware.trigger(.deviceList)
+            if returning == "builtin-mic" {
+                await assertEventually(
+                    { events.changes.last == "builtin-mic" },
+                    "the take did not go on with the built-in microphone that came back"
+                )
+            }
+            await settle(harness)
+            let before = harness.recorder.sampleCount
+            if returning == "airpods" {
+                harness.fallback.feed(tone(frequency: 880, frames: 4_800, amplitude: 0.2))
+            } else {
+                hardware.emitRunning(tone(frequency: 880, frames: 4_800, amplitude: 0.2))
+            }
+            await assertEventually(
+                { harness.recorder.sampleCount > before + 100 },
+                "\(returning) came back but did not deliver"
+            )
+            clock.advance(2)
+            scheduler.fireNext()
+            await settle(harness)
+            XCTAssertTrue(events.failures.isEmpty, "the old deadline ended the take: \(events.failures)")
+            let recording = harness.recorder.stop()
+            XCTAssertEqual(recording.deviceUID, returning)
+            XCTAssertGreaterThan(recording.sampleCount, heard)
+            finishTake(harness, hardware: hardware)
+        }
+    }
+
+    func testABorrowThatDoesNotStartIsTriedAgainOnlyAfterASystemEvent() async throws {
+        let lost = [
+            (deviceUID: String?.none, message: "The microphone was disconnected."),
+            (deviceUID: "builtin-mic", message: "The chosen microphone is no longer available."),
+        ]
+        for (deviceUID, message) in lost {
+            let take = try await startOnBuiltIn(deviceUID: deviceUID, second: true)
+            take.hardware.failStartByDevice[3] = AudioHALError(operation: "AudioDeviceStart", status: -50)
+            let started = take.hardware.startAttempts
+            unplugBuiltIn(take)
+            await assertEventually(
+                { take.hardware.startAttempts == started + 1 },
+                "the second built-in microphone was not tried: \(take.events.failures)"
+            )
+            for _ in 0..<3 {
+                NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: nil)
+                await settle(take.harness)
+            }
+            XCTAssertEqual(
+                take.hardware.startAttempts, started + 1,
+                "the refused microphone was tried again without a system event"
+            )
+            take.hardware.trigger(.deviceList)
+            await assertEventually(
+                { take.hardware.startAttempts == started + 2 },
+                "a system event did not try the refused microphone again"
+            )
+            await settle(take.harness)
+            XCTAssertEqual(take.hardware.startAttempts, started + 2, "one system event tried it twice")
+            XCTAssertTrue(take.events.failures.isEmpty, "the take ended early: \(take.events.failures)")
+            XCTAssertTrue(take.harness.recorder.isRecording)
+            take.clock.advance(2)
+            take.scheduler.fireNext()
+            await assertEventually({ !take.events.failures.isEmpty }, "the take did not end at its deadline")
+            XCTAssertEqual(take.events.failures, [message])
+            XCTAssertEqual(take.harness.recorder.stop().samples, take.spoken)
+            finishTake(take.harness, hardware: take.hardware)
+        }
+    }
+
+    func testAStoppedMicrophoneThatReturnsCarriesTheTakeWhenTheOtherDoesNotStart() async throws {
+        let take = try await startOnBuiltIn(deviceUID: "builtin-mic", second: true)
+        take.hardware.failStartByDevice[3] = AudioHALError(operation: "AudioDeviceStart", status: -50)
+        unplugBuiltIn(take)
+        await assertEventually({ take.scheduler.count >= 1 }, "the loss armed no deadline")
+        await settle(take.harness)
+        take.clock.advance(1)
+        take.hardware.updateDevice(1) { $0.alive = true }
+        take.harness.fallback.setNoInput(false)
+        take.hardware.trigger(.deviceList)
+        await assertEventually(
+            { take.hardware.runningProcCount == 1 }, "the microphone that came back was not taken"
+        )
+        await settle(take.harness)
+        let after = tone(frequency: 880, frames: 4_800, amplitude: 0.2)
+        take.hardware.emitRunning(after)
+        await assertEventually(
+            { take.harness.recorder.sampleCount > take.spoken.count + 1_000 },
+            "no audio arrived after the microphone came back"
+        )
+        take.clock.advance(1.5)
+        take.scheduler.fireNext()
+        await settle(take.harness)
+        XCTAssertTrue(take.events.failures.isEmpty, "the take ended: \(take.events.failures)")
+        let recording = take.harness.recorder.stop()
+        // The borrowed microphone opens with 64 frames and silences 30 ms.
+        let heard = try pcm16(zeroingFirst30ms([Float](repeating: 0, count: 64) + after))
+        XCTAssertEqual(recording.samples, take.spoken + heard)
         XCTAssertEqual(recording.deviceUID, "builtin-mic")
-        finishTake(harness, hardware: hardware)
+        finishTake(take.harness, hardware: take.hardware)
+    }
+
+    func testAThirdMicrophoneIsAskedWhenTheSecondDoesNotStart() async throws {
+        let take = try await startOnBuiltIn(deviceUID: nil, second: true, third: true)
+        take.hardware.failStartByDevice[3] = AudioHALError(operation: "AudioDeviceStart", status: -50)
+        unplugBuiltIn(take)
+        await assertEventually(
+            { take.events.changes.last == "builtin-mic-3" },
+            "the take did not go on with the third built-in microphone: \(take.events.failures)"
+        )
+        XCTAssertTrue(take.events.failures.isEmpty, "the take ended: \(take.events.failures)")
+        XCTAssertEqual(take.harness.recorder.stop().deviceUID, "builtin-mic-3")
+        finishTake(take.harness, hardware: take.hardware)
+    }
+
+    func testTheOnlyMicrophonePluggedBackASecondLaterGoesOnRecording() async throws {
+        for deviceUID in [nil, "builtin-mic"] {
+            let take = try await startOnBuiltIn(deviceUID: deviceUID)
+            take.hardware.autoEmitFrames = 0
+            unplugBuiltIn(take)
+            await assertEventually(
+                { take.scheduler.count >= 1 },
+                "unplugging the only microphone armed no deadline: \(take.events.failures)"
+            )
+            take.clock.advance(1)
+            await settle(take.harness)
+            XCTAssertTrue(take.events.failures.isEmpty, "the take ended: \(take.events.failures)")
+            take.hardware.updateDevice(1) { $0.alive = true }
+            take.harness.fallback.setNoInput(false)
+            take.hardware.trigger(.deviceList)
+            await assertEventually(
+                { take.harness.fallback.isRunning || take.hardware.runningProcCount == 1 },
+                "the microphone that came back was not opened again"
+            )
+            await settle(take.harness)
+            let after = tone(frequency: 880, frames: 4_800, amplitude: 0.2)
+            if take.harness.fallback.isRunning {
+                take.harness.fallback.feed(after)
+            } else {
+                take.hardware.emitRunning(after)
+            }
+            await assertEventually(
+                { take.harness.recorder.sampleCount > take.spoken.count + 1_000 },
+                "no audio arrived after the microphone came back"
+            )
+            take.clock.advance(1.5)
+            take.scheduler.fireNext()
+            await settle(take.harness)
+            XCTAssertTrue(take.events.failures.isEmpty, "the old deadline ended the take")
+            XCTAssertEqual(take.harness.recorder.stop().samples, try take.spoken + pcm16(after))
+            finishTake(take.harness, hardware: take.hardware)
+        }
+    }
+
+    func testTheOnlyMicrophoneUnpluggedForGoodEndsAtTwoSecondsWithEverySample() async throws {
+        let lost = [
+            (deviceUID: String?.none, message: "The microphone was disconnected."),
+            (deviceUID: "builtin-mic", message: "The chosen microphone is no longer available."),
+        ]
+        for (deviceUID, message) in lost {
+            let take = try await startOnBuiltIn(deviceUID: deviceUID)
+            unplugBuiltIn(take)
+            await assertEventually(
+                { take.scheduler.count >= 1 },
+                "unplugging the only microphone armed no deadline: \(take.events.failures)"
+            )
+            XCTAssertEqual(take.scheduler.delays.first ?? 0, 2, accuracy: 0.001)
+            take.clock.advance(1.999)
+            take.scheduler.fireNext()
+            await settle(take.harness)
+            XCTAssertTrue(take.events.failures.isEmpty, "the take ended before two seconds")
+            take.clock.advance(0.002)
+            take.scheduler.fireNext()
+            await assertEventually({ !take.events.failures.isEmpty }, "the take did not end at two seconds")
+            XCTAssertEqual(take.events.failures, [message])
+            XCTAssertEqual(take.harness.recorder.stop().samples, take.spoken)
+            finishTake(take.harness, hardware: take.hardware)
+        }
     }
 
     // MARK: - A route answer from an input the take left
@@ -1893,10 +2118,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             harness.finish()
             return XCTFail("the direct start failed: \(String(describing: box.report))")
         }
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open"
-        )
+        await chosenDidOpen(harness)
         harness.recorder.drainForDirectCaptureTests()
         hardware.emitRunning(room(4_800) + speech(14_400) + room(14_400))
         await assertEventually({ harness.recorder.sampleCount > 10_000 }, "the prefix did not arrive")
@@ -2045,26 +2267,14 @@ final class MicrophoneHandoverTests: XCTestCase {
         guard case .success? = first.report?.result else {
             return XCTFail("the direct start failed: \(String(describing: first.report))")
         }
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open",
-            timeout: 10
-        )
+        await chosenDidOpen(harness, timeout: 10)
         await moveToChosen(harness, hardware: hardware)
         await gate.waitForHeld(1)
         gate.releaseHeld(at: 0)
         await assertEventually({ changes.last == "airpods" }, "the take did not move", timeout: 10)
 
-        hardware.updateDevice(2) { $0.alive = false }
-        harness.fallback.setNoInput(true)
-        NotificationCenter.default.post(
-            name: .AVAudioEngineConfigurationChange,
-            object: harness.fallback.configurationIdentity
-        )
-        NotificationCenter.default.post(
-            name: .AVAudioEngineConfigurationChange,
-            object: harness.fallback.configurationIdentity
-        )
+        loseAirPods(hardware, harness)
+        postChange(harness.fallback)
         await gate.waitForHeld(2)
         let startBlocked = BoolBox()
         let releaseStart = DispatchSemaphore(value: 0)
@@ -2103,9 +2313,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             "the built-in microphone did not deliver after the switch back",
             timeout: 10
         )
-        let recording = harness.recorder.stop()
-        XCTAssertEqual(recording.deviceUID, "builtin-mic")
-        finishTake(harness, hardware: hardware)
+        stopAndFinish(on: "builtin-mic", harness, hardware: hardware)
     }
 
     func testBuiltInInputLostDuringAClaimedMoveKeepsOneEpisodeAndMoves() async throws {
@@ -2142,11 +2350,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         }
         harness.recorder.onFailure = { failures.append($0) }
         _ = try await startChosen(harness, choice: choice)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open",
-            timeout: 10
-        )
+        await chosenDidOpen(harness, timeout: 10)
         harness.recorder.drainForDirectCaptureTests()
         hardware.emitRunning(room(4_800) + speech(4_800) + room(14_400))
         await assertEventually(
@@ -2196,9 +2400,7 @@ final class MicrophoneHandoverTests: XCTestCase {
                 "no audio arrived on the chosen input after the move",
                 timeout: 10
             )
-            let recording = harness.recorder.stop()
-            XCTAssertEqual(recording.deviceUID, "airpods")
-            finishTake(harness, hardware: hardware)
+            stopAndFinish(on: "airpods", harness, hardware: hardware)
             return
         }
 
@@ -2231,9 +2433,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             "no audio arrived on the chosen input after the move",
             timeout: 10
         )
-        let recording = harness.recorder.stop()
-        XCTAssertEqual(recording.deviceUID, "airpods")
-        finishTake(harness, hardware: hardware)
+        stopAndFinish(on: "airpods", harness, hardware: hardware)
     }
 
     func testALostBuiltInMicrophoneThatRecoversVoidsTheDeadlineAndWaitsForAPause() async throws {
@@ -2253,11 +2453,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         harness.recorder.onDeviceChange = { changed.set($0) }
         harness.recorder.onFailure = { failures.append($0) }
         _ = try await startChosen(harness)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open",
-            timeout: 10
-        )
+        await chosenDidOpen(harness, timeout: 10)
         harness.recorder.drainForDirectCaptureTests()
         hardware.emitRunning(room(4_800) + speech(4_800) + room(14_400))
         await assertEventually(
@@ -2326,9 +2522,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             timeout: 10
         )
         XCTAssertTrue(failures.isEmpty, "the take failed after the move: \(failures)")
-        let recording = harness.recorder.stop()
-        XCTAssertEqual(recording.deviceUID, "airpods")
-        finishTake(harness, hardware: hardware)
+        stopAndFinish(on: "airpods", harness, hardware: hardware)
     }
 
     func testARejectedBuiltInMicrophoneMovesToAChosenInputThatIsAlreadyDelivering() async throws {
@@ -2384,9 +2578,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             "the chosen input stopped delivering after the move",
             timeout: 10
         )
-        let recording = harness.recorder.stop()
-        XCTAssertEqual(recording.deviceUID, "airpods")
-        finishTake(harness, hardware: hardware)
+        stopAndFinish(on: "airpods", harness, hardware: hardware)
     }
 
     func testAChosenInputThatFailedFirstMovesWhenItBecomesTheDefaultASecondLater() async throws {
@@ -2430,9 +2622,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             timeout: 10
         )
         XCTAssertTrue(failures.isEmpty, "the take failed after the default change: \(failures)")
-        let recording = harness.recorder.stop()
-        XCTAssertEqual(recording.deviceUID, "airpods")
-        finishTake(harness, hardware: hardware)
+        stopAndFinish(on: "airpods", harness, hardware: hardware)
     }
 
     func testAirPodsTakenAwayAfterTheMoveSwitchBackAndReturnToTheTake() async throws {
@@ -2448,11 +2638,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         }
         harness.recorder.onFailure = { failures.append($0) }
         _ = try await startChosen(harness)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open",
-            timeout: 10
-        )
+        await chosenDidOpen(harness, timeout: 10)
         await moveToChosen(harness, hardware: hardware)
         await assertEventually({ changed.get == "airpods" }, "the take did not move", timeout: 10)
         harness.fallback.feed(tone(frequency: 660, frames: 4_800, amplitude: 0.2))
@@ -2462,12 +2648,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             timeout: 10
         )
 
-        hardware.updateDevice(2) { $0.alive = false }
-        harness.fallback.setNoInput(true)
-        NotificationCenter.default.post(
-            name: .AVAudioEngineConfigurationChange,
-            object: harness.fallback.configurationIdentity
-        )
+        loseAirPods(hardware, harness)
         await assertEventually(
             { changed.get == "builtin-mic" },
             "the take did not switch back after AirPods were taken away",
@@ -2490,9 +2671,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             timeout: 10
         )
         XCTAssertTrue(failures.isEmpty, "the returning AirPods failed the take: \(failures)")
-        let recording = harness.recorder.stop()
-        XCTAssertEqual(recording.deviceUID, "airpods")
-        finishTake(harness, hardware: hardware)
+        stopAndFinish(on: "airpods", harness, hardware: hardware)
     }
 
     func testAPermanentlyFailingChosenInputRetriesOnlyAfterARealChange() async throws {
@@ -2670,11 +2849,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         harness.recorder.onDeviceChange = { changes.append($0) }
         harness.recorder.onFailure = { failures.append($0) }
         _ = try await startChosen(harness)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open",
-            timeout: 10
-        )
+        await chosenDidOpen(harness, timeout: 10)
         await moveToChosen(harness, hardware: hardware)
         await assertEventually({ changes.last == .some("airpods") }, "the take did not move", timeout: 10)
         harness.fallback.feed(tone(frequency: 660, frames: 4_800, amplitude: 0.2))
@@ -2683,12 +2858,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         let gate = DispatchSemaphore(value: 0)
         hardware.holdStart(on: gate)
         let attemptsBefore = hardware.startAttempts
-        hardware.updateDevice(2) { $0.alive = false }
-        harness.fallback.setNoInput(true)
-        NotificationCenter.default.post(
-            name: .AVAudioEngineConfigurationChange,
-            object: harness.fallback.configurationIdentity
-        )
+        loseAirPods(hardware, harness)
         await assertEventually(
             { hardware.startAttempts > attemptsBefore },
             "the switch back did not reach the internal microphone's start",
@@ -2717,9 +2887,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             timeout: 10
         )
         XCTAssertTrue(failures.isEmpty, "the returning AirPods failed the take: \(failures)")
-        let recording = harness.recorder.stop()
-        XCTAssertEqual(recording.deviceUID, "airpods")
-        finishTake(harness, hardware: hardware)
+        stopAndFinish(on: "airpods", harness, hardware: hardware)
     }
 
     func testAMacWithoutABuiltInMicrophoneKeepsATakeWhoseOwnInputRecoversAfterRejection() async throws {
@@ -2736,17 +2904,10 @@ final class MicrophoneHandoverTests: XCTestCase {
         var failures: [String] = []
         harness.recorder.onFailure = { failures.append($0) }
         _ = try await startChosen(harness)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open",
-            timeout: 10
-        )
+        await chosenDidOpen(harness, timeout: 10)
         harness.recorder.drainForDirectCaptureTests()
         harness.fallback.holdDevice("engine-other")
-        NotificationCenter.default.post(
-            name: .AVAudioEngineConfigurationChange,
-            object: harness.fallback.configurationIdentity
-        )
+        postChange(harness.fallback)
         await assertEventually(
             { scheduler.count >= 1 },
             "the rejected own input armed no deadline",
@@ -2757,10 +2918,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         XCTAssertEqual(scheduler.delays.first ?? 0, 2.0, accuracy: 0.001)
 
         harness.fallback.resumeSelection()
-        NotificationCenter.default.post(
-            name: .AVAudioEngineConfigurationChange,
-            object: harness.fallback.configurationIdentity
-        )
+        postChange(harness.fallback)
         await assertEventually(
             { harness.fallback.startCount >= 2 && harness.fallback.isRunning },
             "the rejected own input did not recover",
@@ -2774,9 +2932,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             "the old deadline of the recovered own input ended the take: \(failures)"
         )
         XCTAssertTrue(harness.recorder.isRecording)
-        let recording = harness.recorder.stop()
-        XCTAssertEqual(recording.deviceUID, "airpods")
-        finishTake(harness, hardware: hardware)
+        stopAndFinish(on: "airpods", harness, hardware: hardware)
     }
 
     func testAHeadsetInTheJackChosenFromTheStartSwitchesBackToTheInternalMicrophone() async throws {
@@ -2831,9 +2987,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             "the internal microphone's audio did not arrive after the switch back",
             timeout: 10
         )
-        let recording = harness.recorder.stop()
-        XCTAssertEqual(recording.deviceUID, "builtin-mic")
-        finishTake(harness, hardware: hardware)
+        stopAndFinish(on: "builtin-mic", harness, hardware: hardware)
     }
 
     func testAHeadsetInTheJackTakenOverByAMoveThenUnpluggedKeepsTheTakeOnTheInternalMicrophone() async throws {
@@ -2885,10 +3039,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         hardware.removeDevice(5)
         hardware.trigger(.defaultInputDevice)
         hardware.trigger(.deviceList)
-        NotificationCenter.default.post(
-            name: .AVAudioEngineConfigurationChange,
-            object: harness.fallback.configurationIdentity
-        )
+        postChange(harness.fallback)
         await assertEventually(
             { changes.contains("builtin-mic") },
             "the take did not switch back to the internal microphone",
@@ -2906,9 +3057,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             "the internal microphone's audio did not arrive after the switch back",
             timeout: 10
         )
-        let recording = harness.recorder.stop()
-        XCTAssertEqual(recording.deviceUID, "builtin-mic")
-        finishTake(harness, hardware: hardware)
+        stopAndFinish(on: "builtin-mic", harness, hardware: hardware)
     }
 
     func testAStopDoesNotWaitForABlockingRunningCheckWhenNoRebuildRuns() async throws {
@@ -2920,11 +3069,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         var failures: [String] = []
         harness.recorder.onFailure = { failures.append($0) }
         _ = try await startChosen(harness)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open",
-            timeout: 10
-        )
+        await chosenDidOpen(harness, timeout: 10)
         harness.recorder.drainForDirectCaptureTests()
         hardware.emitRunning(room(4_800) + speech(4_800) + room(14_400))
         await assertEventually({ harness.recorder.sampleCount > 6_000 }, "the built-in prefix did not arrive", timeout: 10)
@@ -2969,11 +3114,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         var failures: [String] = []
         harness.recorder.onFailure = { failures.append($0) }
         _ = try await startChosen(harness)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open",
-            timeout: 10
-        )
+        await chosenDidOpen(harness, timeout: 10)
         harness.recorder.drainForDirectCaptureTests()
         hardware.emitRunning(room(4_800) + speech(4_800) + room(14_400))
         await assertEventually(
@@ -3084,11 +3225,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         harness.recorder.onDeviceChange = { changed.set($0) }
         harness.recorder.onFailure = { failures.append($0) }
         _ = try await startChosen(harness)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open",
-            timeout: 10
-        )
+        await chosenDidOpen(harness, timeout: 10)
         harness.recorder.drainForDirectCaptureTests()
         hardware.emitRunning(room(4_800) + speech(4_800) + room(14_400))
         await assertEventually(
@@ -3104,10 +3241,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         await assertEventually({ gate.didEnter }, "the move was not claimed", timeout: 10)
 
         harness.fallback.setFormat(rate: 44_100)
-        NotificationCenter.default.post(
-            name: .AVAudioEngineConfigurationChange,
-            object: harness.fallback.configurationIdentity
-        )
+        postChange(harness.fallback)
         await assertEventually(
             { harness.fallback.installCount == 2 },
             "the chosen input was not rebuilt between the claim and the move",
@@ -3138,9 +3272,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             timeout: 10
         )
         XCTAssertTrue(failures.isEmpty, "the take failed after the move: \(failures)")
-        let recording = harness.recorder.stop()
-        XCTAssertEqual(recording.deviceUID, "airpods")
-        finishTake(harness, hardware: hardware)
+        stopAndFinish(on: "airpods", harness, hardware: hardware)
     }
 
     func testAHealthyAnswerWhileTheMoveFencesTheOwnInputStillMovesAndDelivers() async throws {
@@ -3173,11 +3305,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             return XCTFail("the start failed: \(String(describing: box.report))")
         }
         delivery.setHolding(false)
-        await assertEventually(
-            { harness.fallback.startCount == 1 && harness.fallback.hasTap },
-            "the chosen input did not open",
-            timeout: 10
-        )
+        await chosenDidOpen(harness, timeout: 10)
         harness.recorder.drainForDirectCaptureTests()
         hardware.emitRunning(room(4_800) + speech(14_400) + speech(14_400))
         await assertEventually(
@@ -3236,9 +3364,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             "no audio arrived after the move that a healthy answer crossed",
             timeout: 10
         )
-        let recording = harness.recorder.stop()
-        XCTAssertEqual(recording.deviceUID, "airpods")
-        finishTake(harness, hardware: hardware)
+        stopAndFinish(on: "airpods", harness, hardware: hardware)
     }
 
     // MARK: - Races
@@ -3842,7 +3968,10 @@ final class MicrophoneHandoverTests: XCTestCase {
         func waitFor(_ predicate: @escaping @MainActor () -> Bool, timeout: TimeInterval = 10) async -> Bool {
             let deadline = Date().addingTimeInterval(timeout)
             var spins = 0
-            while !predicate(), Date() < deadline {
+            while Date() < deadline {
+                // What was observed counts: a delivery that lands just after
+                // does not turn a wait that succeeded into a failed one.
+                if predicate() { return true }
                 spins += 1
                 if spins % 16 == 0 {
                     await flushMainQueue()
@@ -4244,16 +4373,10 @@ final class MicrophoneHandoverTests: XCTestCase {
             removedDevices[2] = device
             if let engine = chosenEngine {
                 engine.setNoInput(true)
-                NotificationCenter.default.post(
-                    name: .AVAudioEngineConfigurationChange,
-                    object: engine.configurationIdentity
-                )
+                postChange(engine)
             } else if let simple = ownSimpleEngine {
                 simple.setNoInput(true)
-                NotificationCenter.default.post(
-                    name: .AVAudioEngineConfigurationChange,
-                    object: simple.configurationIdentity
-                )
+                postChange(simple)
             }
             if wasCarrier, wasLive {
                 lostOwn += 1
@@ -4349,18 +4472,12 @@ final class MicrophoneHandoverTests: XCTestCase {
                     }
                     engine.stop()
                     engine.failNextStart()
-                    NotificationCenter.default.post(
-                        name: .AVAudioEngineConfigurationChange,
-                        object: engine.configurationIdentity
-                    )
+                    postChange(engine)
                 } else if engine.isRunning {
                     realChanges += 1
                     engine.stop()
                     engine.failNextStart()
-                    NotificationCenter.default.post(
-                        name: .AVAudioEngineConfigurationChange,
-                        object: engine.configurationIdentity
-                    )
+                    postChange(engine)
                 }
             } else if let simple = ownSimpleEngine, !isBuiltInCarrier(carrier) {
                 if wasCarrier {
@@ -4371,18 +4488,12 @@ final class MicrophoneHandoverTests: XCTestCase {
                     }
                     simple.stop()
                     simple.failNextStart()
-                    NotificationCenter.default.post(
-                        name: .AVAudioEngineConfigurationChange,
-                        object: simple.configurationIdentity
-                    )
+                    postChange(simple)
                 } else if simple.isRunning {
                     realChanges += 1
                     simple.stop()
                     simple.failNextStart()
-                    NotificationCenter.default.post(
-                        name: .AVAudioEngineConfigurationChange,
-                        object: simple.configurationIdentity
-                    )
+                    postChange(simple)
                 }
             }
         }
@@ -4481,13 +4592,20 @@ final class MicrophoneHandoverTests: XCTestCase {
             let chosenCapable = chosenAlive
                 && chosenEngine?.isRunning == true
                 && chosenEngine?.hasTap == true
-            // A take that ended through `fail` reported the reason to the
-            // person (for example a switch back whose borrow failed, D1). Only
-            // a silent early end with a working input breaks the invariant.
-            if failures.isEmpty, (builtInAlive || chosenCapable), elapsed < 1.99 {
+            // Every early end with a working input breaks the invariant, whether
+            // or not the take reported a reason.
+            if builtInAlive || chosenCapable, elapsed < 1.99 {
                 issue(
-                    "the take ended early with a working input after \(String(format: "%.2f", elapsed)) s (carrier \(carrierRaw), builtInAlive \(builtInAlive), chosenAlive \(chosenAlive), state \(harness.recorder.state))"
+                    "the take ended early (\(failures)) with a working input after \(String(format: "%.2f", elapsed)) s (carrier \(carrierRaw), builtInAlive \(builtInAlive), chosenAlive \(chosenAlive), state \(harness.recorder.state))"
                 )
+            }
+        }
+
+        /// With everything settled, a take still recording has no lost input
+        /// whose deadline has passed.
+        func checkNoOverdueLoss() {
+            if harness.recorder.hasOverdueLossForTesting {
+                issue("the take records on with a lost input past its deadline")
             }
         }
 
@@ -4723,6 +4841,7 @@ final class MicrophoneHandoverTests: XCTestCase {
                     : random.seconds(0.35)
                 clock.advance(advance)
                 if scheduler.fireDue() { await settle() }
+                checkNoOverdueLoss()
                 if harness.recorder.state != .recording || !failures.isEmpty {
                     checkEarlyEnd()
                     break

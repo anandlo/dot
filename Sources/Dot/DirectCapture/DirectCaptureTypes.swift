@@ -73,14 +73,15 @@ enum DirectDeviceEligibility: Sendable {
     /// and is reported only when nothing is found.
     static func resolveBuiltIn(
         hardware: AudioHardware,
-        preferring deviceID: AudioDeviceID? = nil
+        preferring deviceID: AudioDeviceID? = nil,
+        excluding excludedUIDs: Set<String> = []
     ) -> DirectDeviceEligibility {
         var firstError: AudioHALError?
         var unsupported = false
         func consider(_ id: AudioDeviceID) -> DirectDeviceEligibility? {
             switch target(hardware: hardware, deviceID: id) {
             case .eligible(let target):
-                return .eligible(target)
+                return excludedUIDs.contains(target.uid) ? nil : .eligible(target)
             case .unsupportedFormat:
                 unsupported = true
                 return nil

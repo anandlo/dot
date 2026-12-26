@@ -82,7 +82,7 @@ final class CapturePublication: @unchecked Sendable {
 /// pointer in one step, so the card and the live loop never see a gap.
 ///
 /// The take's source is this object, not one session's store: it is created
-/// with the take, follows the take across a move and a switch back, and keeps
+/// with the take, follows the take across a move and a borrow, and keeps
 /// every sample index valid because the new store carries the whole take.
 final class ActivePublication: @unchecked Sendable {
     private let lock = NSLock()

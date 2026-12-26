@@ -128,6 +128,8 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
     // Injected failures.
     var failCreate: AudioHALError?
     var failStart: AudioHALError?
+    /// Fails the start of one device only, for a microphone that refuses.
+    var failStartByDevice: [AudioDeviceID: AudioHALError] = [:]
     var failStop: AudioHALError?
     var failDestroy: AudioHALError?
     var failDefaultInput: AudioHALError?
@@ -687,7 +689,7 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
     func startIOProc(_ proc: AudioIOProcHandle) throws(AudioHALError) {
         noteCall("startIOProc")
         lock.lock()
-        let error = failStart
+        let error = failStartByDevice[proc.device] ?? failStart
         let delay = startDelay
         let gate = startGate
         startGate = nil
