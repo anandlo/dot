@@ -83,13 +83,6 @@ DotTests.MatrixFramePacingProbeTests/testVisualizerFrameStrip
 # Measured at 2 px per point (WindowCapture.requireRetinaBacking / the window
 # server's capture ratio). Hosted runners have a 1x display, so these always skip
 # there; they run and pass on a Retina Mac (local full suite, install gate).
-DotTests.MatrixGridTests/testEveryColumnIsWholeAndFlushWithTheEdges
-DotTests.MatrixGridTests/testEvidenceRenders
-DotTests.MatrixGridTests/testMS3NoTwoDotsAreJoinedAtFullLevel
-DotTests.MatrixGridTests/testMS4TheGlowIsContainedInHalfAPitch
-DotTests.MatrixGridTests/testMS8TheOtherStylesAreUnchanged
-DotTests.MatrixGridTests/testMS9TheGridReadsOverTheGlass
-DotTests.MatrixGridTests/testThePictureDependsOnTheSamplesAlone
 DotTests.MatrixInkBoundsTests/testLitDotsStayInsideTheirCircles
 DotTests.MatrixRenderTests/testRealSpeechThroughTheProductionPath
 # Retina-only, measured at 2 px per point.
@@ -97,6 +90,13 @@ DotTests.MatrixRenderTests/testTheHighlightStartsAboveHalfHeatAndStaysInsideTheD
 DotTests.MatrixRenderTests/testTheMatrixDotsStaySeparateAndShine
 DotTests.MatrixRenderTests/testTheOtherVisualisersBeforeAndAfterNormalisation
 DotTests.MatrixRenderTests/testTheRealTakesAtTheCompactSize
+DotTests.MatrixSlideTests/testEvidenceRenders
+DotTests.MatrixSlideTests/testMS3NoTwoDotsAreJoinedAtFullLevel
+DotTests.MatrixSlideTests/testMS4TheGlowIsContainedInHalfAPitch
+DotTests.MatrixSlideTests/testMS5TheGlintIsOnAYoungBrightDotAndOffAnOldOne
+DotTests.MatrixSlideTests/testMS7ReducedMotionIsAByteIdenticalPair
+DotTests.MatrixSlideTests/testMS8TheOtherStylesAreUnchanged
+DotTests.MatrixSlideTests/testMS9TheGridReadsOverTheGlass
 DotTests.MatrixStabilityTests/testTheArticulationLadder
 DotTests.MatrixStabilityTests/testTheArticulationOnRealSpeech
 DotTests.MatrixStabilityTests/testTheFlickerFacts

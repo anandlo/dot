@@ -8,20 +8,21 @@ import XCTest
 /// The lattice the drawing owns; see ``HUDWaveform/MatrixLattice``.
 private typealias MatrixLattice = HUDWaveform.MatrixLattice
 
-/// The grid stands still and the voice runs through it: every dot keeps its
-/// place, and on every tick it takes the sample two ticks further back for each
-/// column it stands from the right.
+/// The sliding grid: its cadence, its identity, its containment, its shine and
+/// the still grid a person who asked for no motion is given.
 ///
-/// A grid that slid by part of its own spacing on each frame was read as a
-/// flicker, and a late frame showed as a flash, so nothing on it moves now. The
-/// measurements are of the view's own list of dots and of the picture, so what
-/// is described is what the card drew.
+/// The owner reported the grid as choppy: the card's clock and the meter's own
+/// clock are not aligned, and the drawing used to step a whole column whenever
+/// the meter's ring gained a sample. The measurements here are of the picture:
+/// one sample's dot is followed frame by frame and its displacement, its band and
+/// its ink are read from the view's own list of dots, so what is described is
+/// what the card drew.
 ///
 /// No window is ever put on a display: a render is hosted off screen and captured
 /// with `cacheDisplay`, exactly as ``VisualizerLiftTests`` and
 /// ``VisualizerRedesignTests`` do.
 @MainActor
-final class MatrixGridTests: XCTestCase {
+final class MatrixSlideTests: XCTestCase {
     override func setUp() {
         super.setUp()
         FontFixture.register()
@@ -34,68 +35,157 @@ final class MatrixGridTests: XCTestCase {
     /// The pitch of the card's lattice, in points.
     static var pitch: CGFloat { MatrixLattice.pitch(forHeight: canvas.height) }
 
-    // MARK: - Nothing moves
+    // MARK: - MS1 Cadence
 
-    /// Over three seconds of a voice every frame puts its dots on the same
-    /// places: whole columns of five, flush with the edges.
-    func testNoDotEverMoves() throws {
+    /// The grid runs at one pitch per two ticks, on every frame.
+    ///
+    /// A real ``VoiceMeter`` is pushed at 240 Hz and the view is read on every
+    /// fourth push, which is the sixty frames a second the card draws at. One
+    /// sample pair's dot is followed from the frame it is born on until it leaves
+    /// the canvas, and its displacement between two frames must be the same on
+    /// every frame: a quarter of a pitch, `2.5` points on the card's five point
+    /// lattice.
+    func testMS1TheGridSlidesOnePitchPerPair() throws {
         let frames = Self.meteredFrames(seconds: 3)
         XCTAssertGreaterThan(frames.count, 150, "the run is too short to measure")
-        let size = Self.canvas
-        let places = Self.places(in: size)
+
+        // The pair that is newest on the eighth frame, then followed. A frame is
+        // not promised to land on a pair boundary, so the newest pair is the one
+        // with the greatest tick the frame drew.
+        let birth = 8
+        let tracked = frames[birth].dots(in: Self.canvas).max { $0.sampleTick < $1.sampleTick }
+        let sampleTick = try XCTUnwrap(tracked?.sampleTick, "the frame drew no dot")
+
+        var positions: [(frame: Int, x: Double)] = []
         for (index, frame) in frames.enumerated() {
-            let drawn = frame.dots(in: size).map { Place($0) }
-            XCTAssertEqual(Set(drawn), places, "frame \(index)")
-            XCTAssertEqual(drawn.count, places.count, "frame \(index)")
+            guard let dot = frame.dots(in: Self.canvas).first(where: { $0.sampleTick == sampleTick })
+            else { continue }
+            positions.append((index, Double(dot.centre.x)))
         }
-    }
+        XCTAssertGreaterThan(positions.count, 30, "the dot was followed for only \(positions.count) frames")
 
-    /// A frame that comes late, by one tick or by many, finds every dot where
-    /// the frame before it left it.
-    func testALateFrameMovesNoDot() {
-        let frames = Self.meteredFrames(seconds: 3)
-        let size = Self.canvas
-        var index = 60
-        var previous = Set(frames[index].dots(in: size).map { Place($0) })
-        for gap in [1, 2, 3, 6, 12, 30] {
-            index += gap
-            var late = frames[index]
-            late.phase = 0.9
-            late.time += 0.4
-            let drawn = Set(late.dots(in: size).map { Place($0) })
-            XCTAssertEqual(drawn, previous, "after a gap of \(gap) frames")
-            previous = drawn
+        var steps: [Double] = []
+        for index in 1..<positions.count {
+            steps.append(positions[index - 1].x - positions[index].x)
         }
-    }
+        let mean = steps.reduce(0, +) / Double(steps.count)
+        let worst = steps.map { abs($0 - mean) }.max() ?? 0
+        let smallest = steps.min() ?? 0
+        print(String(
+            format: "MS1 %d frames, sample %d, %d steps: mean %.4f pt/frame, worst deviation %.4f pt (%.2f%%), smallest %.4f pt, pitch %.2f pt",
+            frames.count,
+            sampleTick,
+            steps.count,
+            mean,
+            worst,
+            100 * worst / max(mean, 1e-9),
+            smallest,
+            Double(Self.pitch)
+        ))
+        XCTAssertEqual(mean, 2.50, accuracy: 0.02 * 2.50, "the grid does not run at 2.5 pt a frame")
+        XCTAssertLessThanOrEqual(worst, 0.15 * mean, "a frame moved the dot by something other than the mean")
+        XCTAssertGreaterThan(smallest, 0, "a frame moved the dot backwards or not at all")
 
-    /// On every tick, the dot `column` places from the right holds the sample
-    /// measured two ticks per column ago.
-    func testEveryDotFollowsTheSampleTwoTicksPerColumnBackOnEveryTick() {
-        let size = Self.canvas
-        // Each sample carries its own number, rising, so a dot names the sample
-        // it holds.
-        func value(_ tick: Int) -> Double { 0.001 * Double(tick) }
-        var seen = 0
-        for newest in 400 ..< 412 {
-            let ring = (newest - VoiceMeter.historyLength + 1 ... newest).map { tick in
-                let band = value(tick)
-                return AudioSpectrumFrame(bands: (band, band, band, band, band), sample: tick)
-            }
-            let view = HUDWaveform(
+        // The same cadence on the canvas the first measurements used, where the
+        // pitch is a height fifth rather than the card's own five points.
+        let wide = CGSize(width: 240, height: 22)
+        let widePitch = Double(MatrixLattice.pitch(forHeight: wide.height))
+        let wideDots = frames[birth].dots(in: wide).filter { $0.sampleTick == sampleTick }
+        let wideLater = frames[birth + 1].dots(in: wide).filter { $0.sampleTick == sampleTick }
+        guard let before = wideDots.first, let after = wideLater.first(where: { $0.row == before.row })
+        else { return XCTFail("the wide canvas did not draw the tracked dot twice") }
+        print(String(
+            format: "MS1 wide canvas %.1f pt: pitch %.2f pt, one frame moved the dot %.4f pt",
+            wide.width,
+            widePitch,
+            Double(before.centre.x - after.centre.x)
+        ))
+        XCTAssertEqual(
+            Double(before.centre.x - after.centre.x),
+            widePitch / 2,
+            accuracy: 0.02 * widePitch / 2,
+            "the cadence is not a quarter of a pitch on the wide canvas"
+        )
+
+        // The Settings tile draws this view on the script's clock, so the grid
+        // slides there too: two frames a sixtieth of a second apart carry the same
+        // pair one half-pitch further left.
+        let tileSize = CGSize(width: 200, height: 22)
+        func tile(_ time: Double) -> HUDWaveform {
+            HUDWaveform(
                 visualizer: .matrix,
                 halfHeights: [],
-                history: [Double](repeating: 0, count: VoiceMeter.historyLength),
-                spectrumHistory: ring,
-                phase: 0.5,
-                ceiling: 1
+                history: VisualizerTile.history(at: time),
+                spectrumHistory: VisualizerTile.spectrum(at: time),
+                phase: DictationScript.phase(at: time),
+                time: time,
+                level: 0.68,
+                pulse: 0.25
             )
-            for dot in view.matrixDots(in: size) {
-                XCTAssertEqual(dot.energy, value(newest - 2 * dot.column), accuracy: 1e-12,
-                               "tick \(newest) column \(dot.column) row \(dot.row)")
-                seen += 1
+        }
+        let firstTile = tile(VisualizerTile.stillTime)
+        let nextTile = tile(VisualizerTile.stillTime + 1 / VoiceMeter.sampleRate)
+        var shared = 0
+        for dot in firstTile.matrixDots(in: tileSize) where dot.row == 2 {
+            guard let moved = nextTile.matrixDots(in: tileSize).first(where: {
+                $0.sampleTick == dot.sampleTick && $0.row == 2
+            }) else { continue }
+            shared += 1
+            XCTAssertEqual(
+                Double(dot.centre.x - moved.centre.x),
+                Double(MatrixLattice.pitch(forHeight: tileSize.height)) / 2,
+                accuracy: 0.02,
+                "the Settings tile's grid is not sliding"
+            )
+        }
+        print("MS1 the tile shared \(shared) dots between two frames")
+        XCTAssertGreaterThan(shared, 4, "the tile's two frames share no dot to follow")
+    }
+
+    // MARK: - MS2 Identity
+
+    /// A dot's band is the same on every frame of its life.
+    ///
+    /// The pair is indexed on the meter's tick rather than on a slot of the ring,
+    /// so the slot it is read from walks one place further into its own past every
+    /// tick and the sample it holds is the same sample. The energy is compared
+    /// exactly: a band that moved by one level of the ring would be a dot whose
+    /// light changes while it travels, which is the choppiness itself.
+    func testMS2TheDotsBandIsConstantForItsWholeLife() throws {
+        let frames = Self.meteredFrames(seconds: 3)
+        // The loudest pair born in the first two seconds: a dot whose band is a
+        // measurement rather than the floor, with its whole life left to run.
+        var loudest: (index: Int, dot: MatrixLattice.Dot)?
+        for index in frames.indices.prefix(120) {
+            guard let newest = frames[index].dots(in: Self.canvas).max(by: { $0.sampleTick < $1.sampleTick })
+            else { continue }
+            if loudest == nil || newest.energy > loudest!.dot.energy {
+                loudest = (index, newest)
             }
         }
-        XCTAssertEqual(seen, 12 * Self.places(in: size).count)
+        let tracked = try XCTUnwrap(loudest, "the run drew no dot").dot
+        var energies: [(frame: Int, energy: Double)] = []
+        for (index, frame) in frames.enumerated() {
+            guard let dot = frame.dots(in: Self.canvas).first(where: { $0.sampleTick == tracked.sampleTick })
+            else { continue }
+            energies.append((index, dot.energy))
+        }
+        XCTAssertGreaterThan(energies.count, 30, "the dot was followed for only \(energies.count) frames")
+        let first = try XCTUnwrap(energies.first?.energy)
+        var moved = 0
+        for entry in energies where entry.energy != first {
+            moved += 1
+            print(String(format: "MS2 frame %d drew band %.17g, not %.17g", entry.frame, entry.energy, first))
+        }
+        print(String(
+            format: "MS2 sample %d held %.17g on all %d frames; %d frames disagreed",
+            tracked.sampleTick,
+            first,
+            energies.count,
+            moved
+        ))
+        XCTAssertEqual(moved, 0, "the dot's band moved while the dot travelled")
+        XCTAssertEqual(Set(energies.map(\.energy)).count, 1, "the dot's band is not one value")
     }
 
     // MARK: - MS3 No blob
@@ -118,12 +208,19 @@ final class MatrixGridTests: XCTestCase {
             halfHeights: [],
             history: [1],
             spectrumHistory: ring,
+            phase: DictationScript.phase(at: 6.96),
+            time: 6.96,
             ceiling: 1
         )
         let bitmap = try rasterise(Self.pane(view), size: size)
         let dots = view.matrixDots(in: size)
         let columns = MatrixLattice.columnCount(for: size)
-        XCTAssertEqual(dots.count, columns * MatrixLattice.rows, "the grid is not whole")
+        XCTAssertEqual(dots.count % MatrixLattice.rows, 0, "a column of the grid is not whole")
+        XCTAssertGreaterThanOrEqual(
+            dots.count,
+            (columns - 1) * MatrixLattice.rows,
+            "the grid lost more than the column its slide is between"
+        )
 
         func luminance(_ point: CGPoint) -> Double {
             Self.luminance(bitmap, at: (Double(point.x), Double(point.y)), scale: Self.scale)
@@ -131,9 +228,10 @@ final class MatrixGridTests: XCTestCase {
         var worstHorizontal = 0.0
         var worstVertical = 0.0
         var pairs = 0
-        for dot in dots where dot.reveal == 1 {
+        for dot in dots where dot.edgeFade == 1 && dot.reveal == 1 {
             for neighbour in dots where neighbour.row == dot.row
                 && neighbour.column == dot.column + 1
+                && neighbour.edgeFade == 1
             {
                 pairs += 1
                 let midpoint = CGPoint(
@@ -145,6 +243,7 @@ final class MatrixGridTests: XCTestCase {
             }
             for neighbour in dots where neighbour.column == dot.column
                 && neighbour.row == dot.row + 1
+                && neighbour.edgeFade == 1
             {
                 pairs += 1
                 let midpoint = CGPoint(
@@ -186,8 +285,8 @@ final class MatrixGridTests: XCTestCase {
         let size = Self.canvas
         let pitch = Double(Self.pitch)
         var ring = [AudioSpectrumFrame](repeating: .zero, count: VoiceMeter.historyLength)
-        // The samples four and five ticks back are the lit ones, so the lit
-        // dots are the third column from the right.
+        // The pair of samples four ticks back is the lit one, so the dot is
+        // two pitches inside the right edge and its halo is whole.
         let lit = pow(1.0, 1.0 / 1.6)
         ring[VoiceMeter.historyLength - 5] = AudioSpectrumFrame(bands: (lit, lit, lit, lit, lit))
         ring[VoiceMeter.historyLength - 6] = AudioSpectrumFrame(bands: (lit, lit, lit, lit, lit))
@@ -196,6 +295,7 @@ final class MatrixGridTests: XCTestCase {
             halfHeights: [],
             history: [0],
             spectrumHistory: ring,
+            time: 62.0 / VoiceMeter.sampleRate,
             ceiling: 1
         )
         let dark = HUDWaveform(
@@ -203,6 +303,7 @@ final class MatrixGridTests: XCTestCase {
             halfHeights: [],
             history: [0],
             spectrumHistory: [AudioSpectrumFrame](repeating: .zero, count: VoiceMeter.historyLength),
+            time: 62.0 / VoiceMeter.sampleRate,
             ceiling: 1
         )
         let dots = view.matrixDots(in: size)
@@ -249,12 +350,111 @@ final class MatrixGridTests: XCTestCase {
         XCTAssertEqual(worst, 0, accuracy: 1e-9, "a lit dot's light reaches past half a pitch")
     }
 
-    // MARK: - Edges
+    // MARK: - MS5 No light outside the dot
 
-    /// The outermost columns stand half a spacing from the edges and every dot
-    /// is drawn whole at full ink, the newest as much as any other.
-    func testEveryColumnIsWholeAndFlushWithTheEdges() throws {
+    /// A young bright dot paints no further than an old one or a dim one.
+    ///
+    /// The same frame holds a young dot and an old one at the same band, so a
+    /// difference outside the dot's radius could only come from an age-driven
+    /// glint. It samples 1.8 points from each centre, past the 1.4 point dot and
+    /// its antialias, on a canvas whose body is otherwise identical.
+    func testMS5TheGlintIsOnAYoungBrightDotAndOffAnOldOne() throws {
         let size = Self.canvas
+        func frame(_ display: Double, still: Bool) -> HUDWaveform {
+            let energy = pow(display, 1.0 / 1.6)
+            return HUDWaveform(
+                visualizer: .matrix,
+                halfHeights: [],
+                history: [energy],
+                spectrumHistory: [AudioSpectrumFrame](
+                    repeating: AudioSpectrumFrame(bands: (energy, energy, energy, energy, energy)),
+                    count: VoiceMeter.historyLength
+                ),
+                phase: 0,
+                time: 2.0 / VoiceMeter.sampleRate,
+                ceiling: 1,
+                reduceMotionOverride: still
+            )
+        }
+        // Two ticks in, with the frame on the even tick, the grid stands on the
+        // still lattice: column one holds the pair two ticks old. The same view
+        // without motion is therefore the same picture with the glint left out,
+        // which is the one difference the spark is measured on.
+        let bright = frame(0.95, still: false)
+        let brightNoGlint = frame(0.95, still: true)
+        let dim = frame(0.70, still: false)
+        let dimNoGlint = frame(0.70, still: true)
+        let empty = frame(0, still: true)
+        let brightBitmap = try rasterise(Self.pane(bright), size: size)
+        let brightNoGlintBitmap = try rasterise(Self.pane(brightNoGlint), size: size)
+        let dimBitmap = try rasterise(Self.pane(dim), size: size)
+        let dimNoGlintBitmap = try rasterise(Self.pane(dimNoGlint), size: size)
+        let emptyBitmap = try rasterise(Self.pane(empty), size: size)
+
+        func dot(_ view: HUDWaveform, column: Int) throws -> MatrixLattice.Dot {
+            try XCTUnwrap(
+                view.matrixDots(in: size).first { $0.column == column && $0.row == 2 },
+                "no dot in column \(column)"
+            )
+        }
+        let young = try dot(bright, column: 1)
+        let old = try dot(bright, column: 10)
+        XCTAssertEqual(young.centre, try dot(brightNoGlint, column: 1).centre, "the two grids are not the same grid")
+        XCTAssertEqual(young.age, 1.0 / 30, accuracy: 1e-9, "the young dot is not a thirtieth of a second old")
+        XCTAssertGreaterThan(old.age, 0.25, "the old dot is not a thirtieth of a second old")
+
+        /// The ink outside the dot, in a frame with and without a moving grid.
+        func arm(_ bitmap: NSBitmapImageRep, _ dot: MatrixLattice.Dot) -> Double {
+            let x = Double(dot.centre.x) + 1.8
+            let y = Double(dot.centre.y)
+            return Self.luminance(bitmap, at: (x, y), scale: Self.scale)
+                - Self.luminance(emptyBitmap, at: (x, y), scale: Self.scale)
+        }
+        func spark(_ bitmap: NSBitmapImageRep, _ without: NSBitmapImageRep, _ dot: MatrixLattice.Dot) -> Double {
+            let x = Double(dot.centre.x) + 1.8
+            let y = Double(dot.centre.y)
+            return Self.luminance(bitmap, at: (x, y), scale: Self.scale)
+                - Self.luminance(without, at: (x, y), scale: Self.scale)
+        }
+        let youngSpark = spark(brightBitmap, brightNoGlintBitmap, young)
+        let oldSpark = spark(brightBitmap, brightNoGlintBitmap, old)
+        let dimYoungSpark = spark(dimBitmap, dimNoGlintBitmap, try dot(dim, column: 1))
+        let dimOldSpark = spark(dimBitmap, dimNoGlintBitmap, try dot(dim, column: 10))
+        print(String(
+            format: "MS5 outside a dot: young bright %.4f, old bright %.4f, young dim %.4f; against the still grid: %.4f %.4f %.4f %.4f",
+            arm(brightBitmap, young),
+            arm(brightBitmap, old),
+            arm(dimBitmap, try dot(dim, column: 1)),
+            youngSpark,
+            oldSpark,
+            dimYoungSpark,
+            dimOldSpark
+        ))
+        for (name, value) in [
+            ("young bright", arm(brightBitmap, young)),
+            ("old bright", arm(brightBitmap, old)),
+            ("young dim", arm(dimBitmap, try dot(dim, column: 1))),
+            ("young bright against the still grid", youngSpark),
+            ("old bright against the still grid", oldSpark),
+            ("young dim against the still grid", dimYoungSpark),
+            ("old dim against the still grid", dimOldSpark),
+        ] {
+            XCTAssertEqual(value, 0, accuracy: 1.0 / 255.0, "\(name) painted outside its dot")
+        }
+    }
+
+    // MARK: - MS6 Edges
+
+    /// No dot is ever cut, and a dot arrives by fading in.
+    ///
+    /// The grid is swept over two seconds of the card's clock: every dot a frame
+    /// draws has its whole body and its whole halo inside the canvas, and its ink
+    /// reaches its full amount only once it has travelled a pitch. A dot is born
+    /// with nothing, which is what makes the right edge a fade rather than a pop.
+    func testMS6NoDotIsCutAndTheEdgeFades() throws {
+        let size = Self.canvas
+        let pitch = Double(Self.pitch)
+        let halo = Double(MatrixLattice.maximumRadiusShare) * Self.pitch
         let ring = [AudioSpectrumFrame](
             repeating: AudioSpectrumFrame(bands: (0.9, 0.8, 0.7, 0.6, 0.5)),
             count: VoiceMeter.historyLength
@@ -264,39 +464,77 @@ final class MatrixGridTests: XCTestCase {
             halfHeights: [],
             history: [0.9],
             spectrumHistory: ring,
+            phase: 0,
             ceiling: 1
         )
-        let dots = view.matrixDots(in: size)
-        let newest = try XCTUnwrap(dots.map { Double($0.centre.x) }.max())
-        let oldest = try XCTUnwrap(dots.map { Double($0.centre.x) }.min())
-        XCTAssertEqual(Double(size.width) - newest, Double(Self.pitch) / 2, accuracy: 1e-9)
-        XCTAssertGreaterThanOrEqual(oldest, Double(Self.pitch * MatrixLattice.maximumRadiusShare))
-        XCTAssertLessThan(oldest, Double(Self.pitch) * 1.5, "a column is missing at the left")
-        for dot in dots {
-            XCTAssertLessThanOrEqual(dot.centre.x + dot.radius, size.width)
-            XCTAssertGreaterThanOrEqual(dot.centre.x - dot.radius, 0)
+        var dots = 0
+        var cut = 0
+        var fullBeforeAPitch = 0
+        var shortAfterAPitch = 0
+        var closest = 0.0
+        for step in 0..<120 {
+            var frame = view
+            frame.time = 6.0 + Double(step) / VoiceMeter.sampleRate
+            frame.phase = 0
+            for dot in frame.matrixDots(in: size) {
+                dots += 1
+                if dot.centre.x - dot.radius < 0 || dot.centre.x + dot.radius > size.width {
+                    cut += 1
+                }
+                closest = max(closest, max(
+                    halo - Double(dot.centre.x),
+                    Double(dot.centre.x) + halo - Double(size.width)
+                ))
+                // The ink the right side of the canvas leaves a dot, and how far
+                // the dot has travelled: a pitch of travel is a whole fade.
+                let rightFade = MeterRamp.smoothstep(
+                    0,
+                    1,
+                    (Double(size.width) - halo - Double(dot.centre.x)) / pitch
+                )
+                let travel = dot.age * Double(VoiceMeter.sampleRate) / Double(MatrixLattice.ticksPerPitch)
+                if travel >= 1 - 1e-9 {
+                    if rightFade < 1 { shortAfterAPitch += 1 }
+                } else if rightFade >= 1 {
+                    fullBeforeAPitch += 1
+                }
+            }
         }
-        let bitmap = try rasterise(Self.pane(view), size: size)
-        let right = dots.filter { $0.column == 0 }.map {
-            Self.luminance(bitmap, at: (Double($0.centre.x), Double($0.centre.y)), scale: Self.scale)
-        }
-        let next = dots.filter { $0.column == 1 }.map {
-            Self.luminance(bitmap, at: (Double($0.centre.x), Double($0.centre.y)), scale: Self.scale)
-        }
-        for (first, second) in zip(right, next) {
-            XCTAssertEqual(first, second, accuracy: 2.0 / 255, "the newest column is faded")
-        }
+        print(String(
+            format: "MS6 %d dots over 120 frames: %d cut, %d at full ink before a pitch of travel, %d short after it, closest halo to a side %.4f pt",
+            dots,
+            cut,
+            fullBeforeAPitch,
+            shortAfterAPitch,
+            closest
+        ))
+        XCTAssertGreaterThan(dots, 2000, "the sweep drew too little to measure")
+        XCTAssertEqual(cut, 0, "a clip of the grid draws a cut dot")
+        XCTAssertEqual(fullBeforeAPitch, 0, "a dot reaches its full ink before travelling a pitch")
+        XCTAssertEqual(shortAfterAPitch, 0, "a dot that has travelled a pitch is still faded")
+        XCTAssertLessThanOrEqual(closest, 0, "a dot's halo crosses the canvas's side")
+
+        // The newborn dot is nothing, which is the fade rather than a pop.
+        var newborn = view
+        newborn.time = 6.0
+        newborn.phase = 0
+        let columns = newborn.matrixDots(in: size)
+        let first = columns.filter { $0.column == 0 }
+        let second = columns.filter { $0.column == 1 }
+        XCTAssertEqual(first.count, MatrixLattice.rows, "the newborn column is not a whole one")
+        XCTAssertEqual(second.count, MatrixLattice.rows, "the second column is not a whole one")
+        XCTAssertTrue(first.allSatisfy { $0.edgeFade == 0 }, "the newborn dot is not at nothing")
+        XCTAssertTrue(second.allSatisfy { $0.edgeFade == 1 }, "the dot one pitch in is not at full ink")
     }
 
-    // MARK: - Samples alone
+    // MARK: - MS7 Reduce motion
 
-    /// The picture is a picture of the samples: the clock, the phase between two
-    /// ticks and a request for reduced motion do not change a pixel.
-    func testThePictureDependsOnTheSamplesAlone() throws {
+    /// A grid asked not to move is the same bytes at any clock.
+    func testMS7ReducedMotionIsAByteIdenticalPair() throws {
         let size = Self.canvas
         let ring = Self.scriptedRing(at: 2.4)
         let history = VisualizerTile.history(at: VisualizerTile.stillTime)
-        func frame(time: Double, phase: Double, reduced: Bool) -> HUDWaveform {
+        func still(time: Double, phase: Double) -> HUDWaveform {
             HUDWaveform(
                 visualizer: .matrix,
                 halfHeights: [],
@@ -305,39 +543,30 @@ final class MatrixGridTests: XCTestCase {
                 phase: phase,
                 time: time,
                 ceiling: 1,
-                reduceMotionOverride: reduced
+                reduceMotionOverride: true
             )
         }
-        let first = try PNG(rasterise(Self.pane(frame(time: 1.0, phase: 0.25, reduced: false)), size: size))
-        for other in [
-            frame(time: 5.0 + 1.0 / 60, phase: 0.80, reduced: false),
-            frame(time: 1.0, phase: 0.25, reduced: true),
-        ] {
-            XCTAssertEqual(try PNG(rasterise(Self.pane(other), size: size)), first)
-        }
-        XCTAssertTrue(frame(time: 1, phase: 0, reduced: false).matrixDots(in: size).contains { $0.reveal > 0 })
-    }
+        let first = try PNG(rasterise(Self.pane(still(time: 1.0, phase: 0.25)), size: size))
+        let second = try PNG(rasterise(Self.pane(still(time: 5.0 + 1.0 / 60, phase: 0.80)), size: size))
+        print(String(
+            format: "MS7 still at t1.00 phase 0.25 %@ (%d bytes); at t5.02 phase 0.80 %@ (%d bytes)",
+            Self.hash(first),
+            first.count,
+            Self.hash(second),
+            second.count
+        ))
+        XCTAssertEqual(first, second, "the reduced-motion grid moved between two clocks")
+        XCTAssertEqual(Self.hash(first), Self.hash(second), "the reduced-motion grid is two pictures")
 
-    /// The Settings tile draws this view on the script's clock: its dots stay
-    /// put while the samples it is given move on.
-    func testTheSettingsTileKeepsItsDotsStill() {
-        let size = CGSize(width: 200, height: 22)
-        func tile(_ time: Double) -> [MatrixLattice.Dot] {
-            HUDWaveform(
-                visualizer: .matrix,
-                halfHeights: [],
-                history: VisualizerTile.history(at: time),
-                spectrumHistory: VisualizerTile.spectrum(at: time),
-                phase: DictationScript.phase(at: time),
-                time: time,
-                level: 0.68,
-                pulse: 0.25
-            ).matrixDots(in: size)
+        // And it is a still grid: the fixed lattice, with no age-driven light.
+        let dots = still(time: 5.0, phase: 0.8).matrixDots(in: size)
+        XCTAssertEqual(dots.count, MatrixLattice.columnCount(for: size) * MatrixLattice.rows, "the still grid is not whole")
+        XCTAssertTrue(dots.allSatisfy { $0.age == 0 }, "the still grid is drawn on a clock")
+        for dot in dots {
+            let fixed = MatrixLattice.centre(column: dot.column, row: dot.row, forHeight: size.height, width: size.width)
+            XCTAssertEqual(dot.centre, fixed, "a still dot is not on the lattice")
         }
-        let first = tile(VisualizerTile.stillTime)
-        let later = tile(VisualizerTile.stillTime + 1 / VoiceMeter.sampleRate)
-        XCTAssertEqual(first.map(\.centre), later.map(\.centre))
-        XCTAssertNotEqual(first.map(\.energy), later.map(\.energy), "the tile's voice did not move on")
+        XCTAssertTrue(dots.contains { $0.reveal > 0 }, "the still grid has no lit dot")
     }
 
     // MARK: - MS8 The other styles
@@ -487,39 +716,6 @@ final class MatrixGridTests: XCTestCase {
         XCTAssertGreaterThan(bright, 1.4, "the brightest dot draws no visible ink against the bright glass: \(bright):1")
     }
 
-    // MARK: - Places
-
-    private struct Place: Hashable {
-        let column: Int
-        let row: Int
-        let x: CGFloat
-        let y: CGFloat
-
-        init(_ dot: MatrixLattice.Dot) {
-            column = dot.column
-            row = dot.row
-            x = dot.centre.x
-            y = dot.centre.y
-        }
-
-        init(column: Int, row: Int, centre: CGPoint) {
-            self.column = column
-            self.row = row
-            x = centre.x
-            y = centre.y
-        }
-    }
-
-    private static func places(in size: CGSize) -> Set<Place> {
-        Set((0 ..< MatrixLattice.columnCount(for: size)).flatMap { column in
-            (0 ..< MatrixLattice.rows).map { row in
-                Place(column: column, row: row, centre: MatrixLattice.centre(
-                    column: column, row: row, forHeight: size.height, width: size.width
-                ))
-            }
-        })
-    }
-
     // MARK: - The metered frames
 
     /// One frame of the card: what the meter held, on the meter's clock.
@@ -528,8 +724,6 @@ final class MatrixGridTests: XCTestCase {
         var phase: Double
         var history: [Double]
         var spectrum: [AudioSpectrumFrame]
-        /// How many samples the meter had written.
-        var written: Int
 
         /// The dots this frame draws on a canvas, by the view's own rules.
         @MainActor
@@ -539,7 +733,6 @@ final class MatrixGridTests: XCTestCase {
                 halfHeights: [],
                 history: history,
                 spectrumHistory: spectrum,
-                writtenSamples: written,
                 phase: phase,
                 time: time,
                 ceiling: 1
@@ -581,10 +774,7 @@ final class MatrixGridTests: XCTestCase {
                 appended += 1
             }
             guard step % 4 == 0 else { continue }
-            frames.append(Frame(
-                time: now, phase: meter.phase, history: meter.orderedHistory, spectrum: ring,
-                written: meter.writtenSamples
-            ))
+            frames.append(Frame(time: now, phase: meter.phase, history: meter.orderedHistory, spectrum: ring))
         }
         return frames
     }
@@ -761,35 +951,161 @@ final class MatrixGridTests: XCTestCase {
 
     // MARK: - Evidence
 
-    /// Writes the pictures a reviewer reads the grid from. Skipped unless
-    /// `DOT_VISUALIZER_EVIDENCE` names a directory.
+    /// Writes the pictures and the table a reviewer reads the grid from.
+    ///
+    /// Skipped unless `DOT_VISUALIZER_EVIDENCE` names a directory. Every frame is
+    /// at twice the points; the close-up is the canvas alone at six times the
+    /// points with no interpolation, so a dot's own edge is a square of pixels.
     func testEvidenceRenders() throws {
         guard let directory = Self.evidence else {
             throw XCTSkip("DOT_VISUALIZER_EVIDENCE is not set")
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let canvas = Self.canvas
-        func grid(_ time: Double) -> HUDWaveform {
+        let ring = Self.scriptedRing(at: Self.moments[1])
+        let history = VisualizerTile.history(at: Self.moments[1])
+        func grid(_ time: Double, _ bands: [AudioSpectrumFrame]) -> HUDWaveform {
             HUDWaveform(
                 visualizer: .matrix,
                 halfHeights: [],
-                history: VisualizerTile.history(at: time),
-                spectrumHistory: Self.scriptedRing(at: time),
+                history: history,
+                spectrumHistory: bands,
+                phase: DictationScript.phase(at: time),
+                time: time,
                 ceiling: 1
             )
         }
         for moment in Self.moments {
+            let bands = Self.scriptedRing(at: moment)
             let name = String(format: "matrix-black-t%.2f.png", moment)
-            try write(Self.pane(grid(moment)), size: canvas, named: name, to: directory)
+            try write(Self.pane(grid(moment, bands)), size: canvas, named: name, to: directory)
         }
 
         // The close-up: the canvas at twice the points, enlarged three times
         // without interpolation, so a dot's own edge is a square of pixels.
-        let closeFrame = try rasterise(Self.pane(grid(Self.moments[1])), size: canvas)
+        let closeFrame = try rasterise(Self.pane(grid(Self.moments[1], ring)), size: canvas)
         let closeUp = try Self.enlarge(closeFrame, times: 3)
         let closeData = try PNG(closeUp)
         try closeData.write(to: directory.appendingPathComponent("matrix-black-closeup-t6.96.png"), options: .atomic)
         print("EVIDENCE matrix-black-closeup-t6.96.png \(closeUp.pixelsWide)x\(closeUp.pixelsHigh) \(Self.hash(closeData))")
+
+        // Twelve frames of a fifth of a second, stacked, so the walk is one picture.
+        let strip = try Self.strip(
+            from: 6.90,
+            frames: 12,
+            step: 1 / VoiceMeter.sampleRate,
+            size: canvas,
+            ring: ring,
+            history: history
+        )
+        try write(strip, named: "matrix-strip.png", to: directory)
+
+        // The table: one sample's dot, frame by frame, in the grid the card drew.
+        try writeMotionTable(to: directory, canvas: canvas)
+    }
+
+    /// Twelve consecutive frames of the grid, stacked vertically on the card's
+    /// surface.
+    static func strip(
+        from start: Double,
+        frames: Int,
+        step: Double,
+        size: CGSize,
+        ring: [AudioSpectrumFrame],
+        history: [Double]
+    ) throws -> NSBitmapImageRep {
+        let frameSize = CGSize(width: size.width * CGFloat(scale), height: size.height * CGFloat(scale))
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(frameSize.width),
+            pixelsHigh: Int(frameSize.height) * frames,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ), "the strip could not be allocated")
+        bitmap.size = CGSize(width: frameSize.width, height: frameSize.height * CGFloat(frames))
+        if let data = bitmap.bitmapData {
+            memset(data, 0, bitmap.bytesPerRow * bitmap.pixelsHigh)
+        }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        for index in 0..<frames {
+            let time = start + Double(index) * step
+            let view = HUDWaveform(
+                visualizer: .matrix,
+                halfHeights: [],
+                history: history,
+                spectrumHistory: ring,
+                phase: DictationScript.phase(at: time),
+                time: time,
+                ceiling: 1
+            )
+            let frame = try Self.rasterise(Self.pane(view), size: size, scale: Self.scale)
+            _ = frame.draw(in: NSRect(
+                x: 0,
+                y: frameSize.height * CGFloat(frames - 1 - index),
+                width: frameSize.width,
+                height: frameSize.height
+            ))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return bitmap
+    }
+
+    /// Writes the motion table: the tracked dot's place and band, frame by frame.
+    func writeMotionTable(to directory: URL, canvas: CGSize) throws {
+        let frames = Self.meteredFrames(seconds: 3)
+        // The loudest pair born in the first two seconds, so the table carries a
+        // band that is a measurement rather than the floor.
+        var tracked: MatrixLattice.Dot?
+        for index in frames.indices.prefix(120) {
+            guard let newest = frames[index].dots(in: canvas).max(by: { $0.sampleTick < $1.sampleTick })
+            else { continue }
+            if tracked == nil || newest.energy > tracked!.energy { tracked = newest }
+        }
+        guard let tracked else { return XCTFail("no dot to track") }
+        var lines = ["side,frame,time,x,displacement,energy"]
+        var previous: Double?
+        for (index, frame) in frames.enumerated() {
+            guard let dot = frame.dots(in: canvas).first(where: { $0.sampleTick == tracked.sampleTick })
+            else { continue }
+            let x = Double(dot.centre.x)
+            let step = previous.map { $0 - x }
+            lines.append(String(
+                format: "work,%d,%.6f,%.4f,%@,%.17g",
+                index,
+                frame.time,
+                x,
+                step.map { String(format: "%.4f", $0) } ?? "",
+                dot.energy
+            ))
+            previous = x
+        }
+        // The base tree's grid: the dot of one column, which does not move.
+        for (index, frame) in frames.enumerated() {
+            let column = 7
+            let x = Double(MatrixLattice.centre(column: column, row: 2, forHeight: canvas.height, width: canvas.width).x)
+            let energy = min(1, max(0, MatrixRenderTests.band(ring: frame.spectrum, column: column, row: 2)))
+            lines.append(String(
+                format: "base,%d,%.6f,%.4f,%.4f,%.17g",
+                index,
+                frame.time,
+                x,
+                0.0,
+                energy
+            ))
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try lines.joined(separator: "\n").appending("\n").write(
+            to: directory.appendingPathComponent("matrix-motion.csv"),
+            atomically: true,
+            encoding: .utf8
+        )
+        print("EVIDENCE matrix-motion.csv \(lines.count - 1) rows")
     }
 
     /// A bitmap enlarged by whole pixels, without interpolation.
@@ -835,7 +1151,7 @@ final class MatrixGridTests: XCTestCase {
 
 }
 
-extension MatrixGridTests {
+extension MatrixSlideTests {
     /// Rasterises a view at a scale, off every display.
     ///
     /// The hosting view is never put in a window on a screen: it is laid out and
