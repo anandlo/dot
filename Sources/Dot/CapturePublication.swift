@@ -13,12 +13,25 @@ final class CapturePublication: @unchecked Sendable {
     private let lock = NSLock()
     private var processor: AudioTapProcessor?
     private var store: AudioSampleStore?
+    /// The samples of a session that has stopped.
+    private var stopped: [Int16] = []
 
     /// Installs or drops the take's audio. Called on the audio queue.
     func publish(processor: AudioTapProcessor?, store: AudioSampleStore?) {
         lock.lock()
         self.processor = processor
         self.store = store
+        stopped = []
+        lock.unlock()
+    }
+
+    /// Leaves the samples of a stopped session readable: a live transcription
+    /// still reads up to the last one after the stop.
+    func finish(with samples: [Int16]) {
+        lock.lock()
+        processor = nil
+        store = nil
+        stopped = samples
         lock.unlock()
     }
 
@@ -55,26 +68,20 @@ final class CapturePublication: @unchecked Sendable {
         return processor?.takeWaveBins(stream: stream, after: index) ?? .empty
     }
 
-    /// The take's sample store, or `nil` when no take is running.
-    var currentStore: AudioSampleStore? {
-        lock.lock()
-        defer { lock.unlock() }
-        return store
-    }
-
     /// How many samples the take holds.
     var sampleCount: Int {
         lock.lock()
         defer { lock.unlock() }
-        return store?.count ?? 0
+        return store?.count ?? stopped.count
     }
 
     /// A copy of the samples in `range` of the take.
     func samples(in range: Range<Int>) -> [Int16] {
         lock.lock()
         let store = self.store
+        let stopped = self.stopped
         lock.unlock()
-        return store?.samples(in: range) ?? []
+        return store?.samples(in: range) ?? Array(stopped[range.clamped(to: stopped.indices)])
     }
 }
 
@@ -92,7 +99,6 @@ final class ActivePublication: @unchecked Sendable {
     var level: Double { current?.level ?? 0 }
     var spectrum: AudioSpectrumFrame { current?.spectrum ?? .zero }
     var latest: (level: Double, spectrum: AudioSpectrumFrame) { current?.latest ?? (0, .zero) }
-    var currentStore: AudioSampleStore? { current?.currentStore }
     var sampleCount: Int { current?.sampleCount ?? 0 }
     func takeWaveBins(stream: Int?, after index: Int?) -> WaveBinReading {
         current?.takeWaveBins(stream: stream, after: index) ?? .empty

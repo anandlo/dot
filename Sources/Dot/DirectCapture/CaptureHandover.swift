@@ -391,7 +391,7 @@ final class TakeInputs: @unchecked Sendable {
                     loss?.rejection = nil
                 }
             }
-            old.releaseEngine()
+            _ = old.stopCapture()
         }
         let refuse = {
             self.lock.withLock {

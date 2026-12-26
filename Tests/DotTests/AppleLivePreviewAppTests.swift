@@ -50,11 +50,14 @@ final class AppleLivePreviewAppTests: XCTestCase {
         let id: String = ProviderIdentifier.apple
         let displayName: String = "Apple Speech"
         let finalText: String
+        /// The samples of every request that was sent.
+        let sent = Box<[Int]>([])
 
         func isAvailable() async -> Bool { true }
 
         func transcribe(wav: Data, model: String?, language: String?) async throws -> String {
-            finalText
+            sent.set(sent.get() + [try WAVWriter.samples(in: wav).count])
+            return finalText
         }
     }
 
@@ -67,6 +70,10 @@ final class AppleLivePreviewAppTests: XCTestCase {
         private let failureBox = Box<(@Sendable (Error) -> Void)?>(nil)
         private let suspendsStart: Bool
         let clearsHandlerOnCancel: Bool
+        /// What the engine does between the closed input and its last result.
+        let onFinish = Box<(@Sendable () async -> Void)?>(nil)
+        let finishes = Box(0)
+        let cancels = Box(0)
 
         init(
             startError: Error? = nil,
@@ -108,7 +115,13 @@ final class AppleLivePreviewAppTests: XCTestCase {
 
         func finishInput() {}
 
+        func finishAndWait() async throws {
+            finishes.set(finishes.get() + 1)
+            await onFinish.get()?()
+        }
+
         func cancelAndFinishNow() async {
+            cancels.set(cancels.get() + 1)
             if clearsHandlerOnCancel { handlerBox.set(nil) }
         }
 
@@ -116,7 +129,8 @@ final class AppleLivePreviewAppTests: XCTestCase {
             handlerBox.get()?(AppleLiveSpeechResult(
                 text: text,
                 isFinal: isFinal,
-                range: AppleLiveAudioRange(start: start, duration: duration)
+                range: AppleLiveAudioRange(start: start, duration: duration),
+                finalizedThrough: isFinal ? start + duration : start
             ))
         }
 
@@ -169,13 +183,13 @@ final class AppleLivePreviewAppTests: XCTestCase {
 
         func currentDeviceUID() -> String? { "test-device" }
 
-        func push(frames: Int = 4_800) {
+        func push(frames: Int = 4_800, amplitude: Float = 0.3) {
             guard let tap = tapBox.get() else { return }
             guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
                   let channel = buffer.floatChannelData?[0] else { return }
             buffer.frameLength = AVAudioFrameCount(frames)
             for frame in 0..<frames {
-                channel[frame] = 0.3 * Float(sin(2 * Double.pi * 440 * Double(frame) / format.sampleRate))
+                channel[frame] = amplitude * Float(sin(2 * Double.pi * 440 * Double(frame) / format.sampleRate))
             }
             tap(buffer, AVAudioTime(sampleTime: 0, atRate: format.sampleRate))
         }
@@ -235,36 +249,58 @@ final class AppleLivePreviewAppTests: XCTestCase {
         }
     }
 
+    /// The engines of a rig's takes. Each take opens one of its own, and the
+    /// last one is the one a test pushes audio into.
+    private final class Captures: @unchecked Sendable {
+        private let last: Box<Capture>
+
+        init() throws { last = Box(try Capture()) }
+
+        var latest: Capture { last.get() }
+
+        func open() throws -> Capture {
+            let capture = try Capture()
+            last.set(capture)
+            return capture
+        }
+    }
+
     private struct Rig {
         let delegate: AppDelegate
         let hud: HUD
-        let capture: Capture
+        let captures: Captures
+        var capture: Capture { captures.latest }
         let recorder: Recorder
         let historyURL: URL
         let folder: URL
         let engine: ScriptedEngine
+        let provider: FixedProvider
     }
 
     private func makeRig(
         finalText: String = "the one-shot result",
         engine: ScriptedEngine? = nil,
-        assets: AppleSpeechAssets? = nil
+        assets: AppleSpeechAssets? = nil,
+        beforeDrain: (@Sendable () -> Void)? = nil
     ) throws -> Rig {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("dot-apple-live-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let historyURL = folder.appendingPathComponent("history.json")
         let hud = HUD(offscreen: true)
-        let capture = try Capture()
-        let recorder = Recorder(environment: Recorder.Environment(
-            makeEngine: { capture },
+        let captures = try Captures()
+        var environment = Recorder.Environment(
+            makeEngine: { try! captures.open() },
             isAuthorized: { true },
             deliver: { MainThreadTick.run($0) }
-        ))
+        )
+        environment.beforeDrain = beforeDrain
+        let recorder = Recorder(environment: environment)
         let delegate = AppDelegate(hud: hud, recorder: recorder, historyURL: historyURL)
         delegate.suppressMenuRefreshForTesting(true)
         delegate.setConfigurationForTesting(provider: ProviderIdentifier.apple)
-        delegate.setProviderForTesting(FixedProvider(finalText: finalText))
+        let provider = FixedProvider(finalText: finalText)
+        delegate.setProviderForTesting(provider)
         delegate.microphoneAccess = AppDelegate.MicrophoneAccess(status: { .authorized }, request: { true })
         let engine = engine ?? ScriptedEngine()
         delegate.applePreviewEngineFactoryForTesting = { engine }
@@ -276,11 +312,12 @@ final class AppleLivePreviewAppTests: XCTestCase {
         return Rig(
             delegate: delegate,
             hud: hud,
-            capture: capture,
+            captures: captures,
             recorder: recorder,
             historyURL: historyURL,
             folder: folder,
-            engine: engine
+            engine: engine,
+            provider: provider
         )
     }
 
@@ -327,7 +364,7 @@ final class AppleLivePreviewAppTests: XCTestCase {
         }
     }
 
-    func testLiveTextReachesTheHudBeforeStopAndTheFinalTextComesFromTheOneShot() async throws {
+    func testLiveTextReachesTheCardUntilStopAndTheStopDeliversTheSessionsWords() async throws {
         _ = NSApplication.shared
         let rig = try makeRig()
         defer { clean(rig) }
@@ -339,12 +376,12 @@ final class AppleLivePreviewAppTests: XCTestCase {
         XCTAssertEqual(rig.hud.debugModel.liveText, "preview words")
 
         rig.delegate.stopRecordingForTesting()
-        rig.engine.emit("late words")
+        rig.engine.emit("late words", start: 1)
         await drainMainActor()
         await drainMainActor()
-        XCTAssertNotEqual(rig.hud.debugModel.liveText, "late words")
+        XCTAssertEqual(rig.hud.debugModel.liveText, "preview words", "the card was redrawn after Stop")
 
-        await waitForHistory(rig, text: "the one-shot result")
+        await waitForHistory(rig, text: "preview words late words")
     }
 
     /// A take writes only the menu bar glyph; the menu that opens after it
@@ -487,6 +524,8 @@ final class AppleLivePreviewAppTests: XCTestCase {
         rig.capture.push()
         await waitUntil("first preview engine start") { first.startCount == 1 }
 
+        // The first stop waits for its session to start; here it gives up at once.
+        rig.delegate.appleLiveDeadlineForTesting = {}
         rig.delegate.stopRecordingForTesting()
         await waitUntil("idle after first stop") { rig.delegate.state == .idle }
 
@@ -530,7 +569,7 @@ final class AppleLivePreviewAppTests: XCTestCase {
         rig.delegate.stopRecordingForTesting()
         await waitUntil("stop completed while release was held") {
             rig.delegate.state == .idle
-                && HistoryStore.loadEntries(from: rig.historyURL).first?.text == "the one-shot result"
+                && HistoryStore.loadEntries(from: rig.historyURL).first?.text == "live words"
         }
         gate.openGate()
     }
@@ -595,7 +634,345 @@ final class AppleLivePreviewAppTests: XCTestCase {
         )
     }
 
-    func testAnalyzerFailureClearsPreviewTextWhileRecording() async throws {
+    // MARK: - The stop delivers what the live session heard
+
+    /// Starts a take and records `seconds` of it, all of it fed to the engine.
+    private func record(_ rig: Rig, seconds: Double, amplitude: Float = 0.3) async {
+        if rig.delegate.state != .recording {
+            rig.delegate.beginRecordingForTesting()
+            await waitUntil("recording state") { rig.delegate.state == .recording }
+            await waitUntil("preview engine start") { rig.engine.startCount == 1 }
+        }
+        await push(rig, seconds: seconds, amplitude: amplitude)
+    }
+
+    private func push(_ rig: Rig, seconds: Double, amplitude: Float = 0.3, engine: ScriptedEngine? = nil) async {
+        let engine = engine ?? rig.engine
+        let target = rig.recorder.sampleCount + Int(seconds * 16_000) - 1_600
+        for _ in 0..<Int((seconds * 10).rounded()) { rig.capture.push(amplitude: amplitude) }
+        await waitUntil("\(seconds) s published") { rig.recorder.sampleCount >= target }
+        let published = rig.recorder.sampleCount
+        await waitUntil("the engine was fed") { engine.fed.count >= published }
+    }
+
+    private func history(_ rig: Rig) -> [String] {
+        HistoryStore.loadEntries(from: rig.historyURL).map(\.text)
+    }
+
+    /// Stops and waits until the stop has put the app back to idle.
+    private func stopAndFinish(_ rig: Rig) async {
+        rig.delegate.stopRecordingForTesting()
+        await waitUntil("the take finished") { rig.delegate.state == .idle }
+    }
+
+    func testAStopDeliversTheLiveWordsAndSendsNothing() async throws {
+        _ = NSApplication.shared
+        let rig = try makeRig()
+        defer { clean(rig) }
+
+        await record(rig, seconds: 2)
+        rig.engine.emit("one", start: 0, duration: 1, isFinal: true)
+        rig.engine.emit("two", start: 1, duration: 1)
+        await stopAndFinish(rig)
+
+        await waitForHistory(rig, text: "one two")
+        XCTAssertEqual(rig.provider.sent.get(), [], "the take was sent again")
+    }
+
+    func testARecognizerThatDiesSendsOnlyTheRestAndJoinsItOnce() async throws {
+        _ = NSApplication.shared
+        let rig = try makeRig(finalText: "and the rest")
+        defer { clean(rig) }
+
+        await record(rig, seconds: 2)
+        rig.engine.emit("the start", start: 0, duration: 1, isFinal: true)
+        await drainMainActor()
+        rig.engine.fail(ProviderError.transport("analyzer failed"))
+        await waitUntil("the dead engine was cancelled") { rig.engine.cancels.get() == 1 }
+        for _ in 0..<10 { rig.capture.push() }
+        await waitUntil("audio after the fault") { rig.recorder.sampleCount >= 46_000 }
+        await stopAndFinish(rig)
+
+        await waitForHistory(rig, text: "the start and the rest")
+        let total = rig.provider.sent.get()
+        XCTAssertEqual(total.count, 1)
+        let sent = try XCTUnwrap(total.first)
+        XCTAssertLessThan(sent, 34_000, "audio that had words already was sent again")
+        XCTAssertGreaterThan(sent, 28_000, "the rest of the take was not sent")
+    }
+
+    func testAResultThatArrivesAfterThePressIsDelivered() async throws {
+        _ = NSApplication.shared
+        let rig = try makeRig()
+        defer { clean(rig) }
+        let engine = rig.engine
+        engine.onFinish.set { engine.emit("after the press", start: 0, duration: 1, isFinal: true) }
+
+        await record(rig, seconds: 1)
+        await stopAndFinish(rig)
+
+        await waitForHistory(rig, text: "after the press")
+        XCTAssertEqual(rig.provider.sent.get(), [])
+    }
+
+    func testTwoTakesInQuickSuccessionKeepTheirOwnWords() async throws {
+        _ = NSApplication.shared
+        let rig = try makeRig()
+        defer { clean(rig) }
+
+        await record(rig, seconds: 1)
+        rig.engine.emit("the first take", start: 0, duration: 1)
+        await stopAndFinish(rig)
+        await waitForHistory(rig, text: "the first take")
+
+        let second = ScriptedEngine()
+        rig.delegate.applePreviewEngineFactoryForTesting = { second }
+        rig.delegate.beginRecordingForTesting()
+        await waitUntil("second recording") { rig.delegate.state == .recording }
+        await waitUntil("second engine start") { second.startCount == 1 }
+        await push(rig, seconds: 1, engine: second)
+        rig.engine.emit("a stray word of the first", start: 1, duration: 0.5)
+        await drainMainActor()
+        XCTAssertEqual(rig.hud.debugModel.liveText, "")
+        second.emit("the second take", start: 0, duration: 1)
+        await drainMainActor()
+        await stopAndFinish(rig)
+
+        await waitForHistory(rig, text: "the second take")
+        XCTAssertEqual(history(rig), ["the second take", "the first take"])
+    }
+
+    /// Holds the engine inside its finish until `release` is called.
+    private func holdFinish(_ engine: ScriptedEngine) -> SuspendGate {
+        let gate = SuspendGate()
+        engine.onFinish.set { await gate.wait() }
+        return gate
+    }
+
+    func testCancelWhileTheWordsAreFinishingDeliversNothing() async throws {
+        _ = NSApplication.shared
+        let rig = try makeRig()
+        defer { clean(rig) }
+        let gate = holdFinish(rig.engine)
+
+        await record(rig, seconds: 1)
+        rig.engine.emit("never wanted", start: 0, duration: 1)
+        rig.delegate.stopRecordingForTesting()
+        await waitUntil("the engine is finishing") { rig.engine.finishes.get() == 1 }
+        XCTAssertTrue(rig.delegate.isHearingEscapeForTesting, "Escape was given up before the words were in")
+
+        rig.delegate.cancelRecordingForTesting()
+
+        XCTAssertEqual(rig.delegate.state, .idle)
+        XCTAssertFalse(rig.delegate.isHearingEscapeForTesting)
+        await waitUntil("the session was ended") { rig.engine.cancels.get() == 1 }
+        gate.openGate()
+        await drainMainActor()
+        await drainMainActor()
+        XCTAssertEqual(history(rig), [])
+        XCTAssertEqual(rig.provider.sent.get(), [])
+    }
+
+    func testAPressRightAfterCancellingTheWordsStartsANewTake() async throws {
+        _ = NSApplication.shared
+        // The audio queue is held inside the first drain, as a slow device
+        // restart holds it.
+        let held = DispatchSemaphore(value: 0)
+        let holds = Box(true)
+        let rig = try makeRig(beforeDrain: {
+            guard holds.get() else { return }
+            holds.set(false)
+            held.wait()
+        })
+        defer {
+            held.signal()
+            clean(rig)
+        }
+
+        await record(rig, seconds: 1)
+        rig.engine.emit("cancelled words", start: 0, duration: 1)
+        rig.delegate.stopRecordingForTesting()
+        rig.delegate.cancelRecordingForTesting()
+        XCTAssertEqual(rig.delegate.state, .idle)
+
+        let second = ScriptedEngine()
+        rig.delegate.applePreviewEngineFactoryForTesting = { second }
+        rig.delegate.beginRecordingForTesting()
+        await drainMainActor()
+        XCTAssertNotEqual(rig.delegate.state, .idle, "the press after a cancel was refused")
+        held.signal()
+        await waitUntil("second recording") { rig.delegate.state == .recording }
+        await waitUntil("second engine start") { second.startCount == 1 }
+        rig.engine.emit("cancelled words again", start: 0, duration: 1)
+        await drainMainActor()
+        XCTAssertEqual(rig.hud.debugModel.liveText, "", "the cancelled take reached the new card")
+
+        await push(rig, seconds: 1, engine: second)
+        second.emit("new words", start: 0, duration: 1)
+        await drainMainActor()
+        XCTAssertEqual(rig.hud.debugModel.liveText, "new words")
+        await stopAndFinish(rig)
+
+        await waitForHistory(rig, text: "new words")
+        XCTAssertEqual(history(rig), ["new words"])
+        XCTAssertEqual(rig.provider.sent.get(), [])
+    }
+
+    func testQuitWhileTheWordsAreFinishingDeliversNothingAndEndsTheSession() async throws {
+        _ = NSApplication.shared
+        let rig = try makeRig()
+        defer { clean(rig) }
+        let gate = holdFinish(rig.engine)
+
+        await record(rig, seconds: 1)
+        rig.engine.emit("never wanted", start: 0, duration: 1)
+        rig.delegate.stopRecordingForTesting()
+        await waitUntil("the engine is finishing") { rig.engine.finishes.get() == 1 }
+
+        rig.delegate.beginQuit()
+
+        await waitUntil("the session was ended") { rig.engine.cancels.get() == 1 }
+        gate.openGate()
+        await drainMainActor()
+        await drainMainActor()
+        XCTAssertEqual(history(rig), [])
+        XCTAssertEqual(rig.provider.sent.get(), [])
+    }
+
+    func testAMicrophoneThatDiesKeepsTheConfirmedWordsAndSendsTheRest() async throws {
+        _ = NSApplication.shared
+        let rig = try makeRig(finalText: "and the rest")
+        defer { clean(rig) }
+
+        await record(rig, seconds: 2)
+        rig.engine.emit("kept words", start: 0, duration: 1, isFinal: true)
+        rig.engine.emit("open words", start: 1, duration: 1)
+        await drainMainActor()
+        rig.delegate.failRecordingForTesting("The microphone went away.")
+        await waitUntil("the take finished") { rig.delegate.state == .idle }
+
+        await waitForHistory(rig, text: "kept words and the rest")
+        let sent = try XCTUnwrap(rig.provider.sent.get().first)
+        XCTAssertLessThan(sent, 18_000, "audio that had words already was sent again")
+        await waitUntil("the session was ended") { rig.engine.cancels.get() == 1 }
+    }
+
+    func testAStopWhileTheSessionIsStartingStillDeliversItsWords() async throws {
+        _ = NSApplication.shared
+        let engine = ScriptedEngine(suspendsStart: true)
+        let rig = try makeRig(engine: engine)
+        defer { clean(rig) }
+        engine.onFinish.set { engine.emit("yes", start: 0, duration: 1, isFinal: true) }
+
+        rig.delegate.beginRecordingForTesting()
+        await waitUntil("recording state") { rig.delegate.state == .recording }
+        await waitUntil("engine start") { engine.startCount == 1 }
+        for _ in 0..<10 { rig.capture.push() }
+        await waitUntil("published samples") { rig.recorder.sampleCount > 12_000 }
+        rig.delegate.stopRecordingForTesting()
+        await drainMainActor()
+        engine.resumeStart()
+
+        await waitForHistory(rig, text: "yes")
+        XCTAssertEqual(rig.provider.sent.get(), [])
+        XCTAssertGreaterThan(engine.fed.count, 12_000)
+    }
+
+    func testAHungRecognizerHandsTheRestToTheOldPathAtTheDeadline() async throws {
+        _ = NSApplication.shared
+        let rig = try makeRig(finalText: "and the rest")
+        defer { clean(rig) }
+        let finishGate = holdFinish(rig.engine)
+        let deadlineGate = SuspendGate()
+        rig.delegate.appleLiveDeadlineForTesting = { await deadlineGate.wait() }
+
+        await record(rig, seconds: 2)
+        rig.engine.emit("in time", start: 0, duration: 1, isFinal: true)
+        rig.delegate.stopRecordingForTesting()
+        await waitUntil("the engine is finishing") { rig.engine.finishes.get() == 1 }
+        XCTAssertEqual(history(rig), [], "the stop did not wait for the session")
+        deadlineGate.openGate()
+
+        await waitForHistory(rig, text: "in time and the rest")
+        let sent = try XCTUnwrap(rig.provider.sent.get().first)
+        XCTAssertLessThan(sent, 18_000)
+        await waitUntil("the hung engine was cancelled") { rig.engine.cancels.get() == 1 }
+        finishGate.openGate()
+    }
+
+    func testASilentTakeSaysNothingWasHeardAndSendsNothing() async throws {
+        _ = NSApplication.shared
+        let rig = try makeRig()
+        defer { clean(rig) }
+
+        await record(rig, seconds: 1, amplitude: 0)
+        await stopAndFinish(rig)
+
+        XCTAssertEqual(rig.hud.debugMode, .message(
+            text: "No speech was recognised in the recording.", symbol: "info.circle"
+        ))
+        XCTAssertEqual(rig.provider.sent.get(), [])
+        XCTAssertEqual(history(rig), [])
+    }
+
+    func testSoundTheLiveSessionMadeNoWordsOfIsSentTheOldWay() async throws {
+        _ = NSApplication.shared
+        let rig = try makeRig()
+        defer { clean(rig) }
+
+        await record(rig, seconds: 1)
+        await stopAndFinish(rig)
+
+        await waitForHistory(rig, text: "the one-shot result")
+        XCTAssertGreaterThan(try XCTUnwrap(rig.provider.sent.get().first), 14_000)
+    }
+
+    func testABurstOfResultsRedrawsTheCardOnce() async throws {
+        _ = NSApplication.shared
+        let rig = try makeRig()
+        defer { clean(rig) }
+
+        await record(rig, seconds: 1)
+        let before = rig.delegate.livePublishCountForTesting
+        for word in 0..<20 { rig.engine.emit("word \(word)") }
+        await drainMainActor()
+        await drainMainActor()
+
+        XCTAssertEqual(rig.delegate.livePublishCountForTesting - before, 1)
+        XCTAssertEqual(rig.hud.debugModel.liveText, "word 19")
+    }
+
+    func testTheStopLogsHowTheLiveSessionEndedAndNoWords() async throws {
+        _ = NSApplication.shared
+        let rig = try makeRig()
+        defer { clean(rig) }
+        let url = rig.folder.appendingPathComponent(Log.fileName)
+        let previous = Log.shared.url
+        XCTAssertTrue(Log.shared.openFile(at: url))
+        defer { if let previous { _ = Log.shared.openFile(at: previous) } }
+
+        await record(rig, seconds: 2)
+        rig.engine.emit("zanzibar", start: 0.5, duration: 1, isFinal: true)
+        await stopAndFinish(rig)
+        await waitForHistory(rig, text: "zanzibar")
+        Log.shared.flush()
+
+        let text = try String(contentsOf: url, encoding: .utf8)
+        let lines = text.split(separator: "\n").compactMap {
+            try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+        }.filter { $0["event"] as? String == "transcription.live.finished" }
+        XCTAssertEqual(lines.count, 1)
+        let line = try XCTUnwrap(lines.first)
+        XCTAssertEqual(line["outcome"] as? String, "finished")
+        XCTAssertEqual(line["finals"] as? Int, 1)
+        XCTAssertGreaterThan(line["samples"] as? Int ?? 0, 30_000)
+        XCTAssertEqual(line["uncovered_samples"] as? Int, 0)
+        XCTAssertEqual(line["longest_gap_ms"] as? Int, 500)
+        XCTAssertNotNil(line["wait_ms"] as? Int)
+        XCTAssertFalse(text.contains("zanzibar"), "the log holds words of the take")
+    }
+
+    func testAnalyzerFailureKeepsTheWordsOnTheCard() async throws {
         _ = NSApplication.shared
         let rig = try makeRig()
         defer { clean(rig) }
@@ -606,9 +983,9 @@ final class AppleLivePreviewAppTests: XCTestCase {
         XCTAssertEqual(rig.hud.debugModel.liveText, "visible words")
 
         rig.engine.fail(ProviderError.transport("analyzer failed"))
-        await drainMainActor()
+        await waitUntil("the dead engine was cancelled") { rig.engine.cancels.get() == 1 }
         await drainMainActor()
         XCTAssertEqual(rig.delegate.state, .recording)
-        XCTAssertEqual(rig.hud.debugModel.liveText, "", "a failed preview left stale words on the recording card")
+        XCTAssertEqual(rig.hud.debugModel.liveText, "visible words", "a dead recognizer took the words off the card")
     }
 }

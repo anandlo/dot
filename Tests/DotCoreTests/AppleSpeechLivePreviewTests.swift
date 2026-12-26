@@ -123,6 +123,7 @@ final class AppleSpeechLivePreviewTests: XCTestCase {
             onFeed?(samples)
         }
 
+        func finishAndWait() async throws {}
         func finishInput() { finishedBox.set(true) }
 
         func cancelAndFinishNow() async { cancelledBox.set(true) }
@@ -160,6 +161,7 @@ final class AppleSpeechLivePreviewTests: XCTestCase {
             }
         }
 
+        func finishAndWait() async throws {}
         func finishInput() {}
         func cancelAndFinishNow() async {}
 
@@ -186,6 +188,7 @@ final class AppleSpeechLivePreviewTests: XCTestCase {
             onFed?(total)
         }
 
+        func finishAndWait() async throws {}
         func finishInput() {}
         func cancelAndFinishNow() async {}
 
@@ -213,6 +216,7 @@ final class AppleSpeechLivePreviewTests: XCTestCase {
 
         func feed(_ samples: [Int16]) async throws {}
 
+        func finishAndWait() async throws {}
         func finishInput() {}
 
         func cancelAndFinishNow() async {
@@ -244,37 +248,6 @@ final class AppleSpeechLivePreviewTests: XCTestCase {
         )
     }
 
-    func testVolatileResultsReplaceThePhraseTheyRevise() {
-        var preview = AppleLivePreviewText()
-        XCTAssertEqual(preview.applying(result("hello", final: false, start: 0, duration: 1)), "hello")
-        XCTAssertEqual(preview.applying(result("hello there", final: false, start: 0, duration: 1)), "hello there")
-        XCTAssertEqual(preview.applying(result("hello there, friend", final: false, start: 0, duration: 1)), "hello there, friend")
-    }
-
-    func testFinalResultsAppendAndClearTheVolatilePhraseTheyCover() {
-        var preview = AppleLivePreviewText()
-        XCTAssertEqual(preview.applying(result("first", final: false, start: 0, duration: 2)), "first")
-        XCTAssertEqual(preview.applying(result("first phrase.", final: true, start: 0, duration: 2)), "first phrase.")
-        XCTAssertEqual(preview.applying(result("second", final: false, start: 2, duration: 1)), "first phrase. second")
-        XCTAssertEqual(preview.applying(result("second phrase.", final: true, start: 2, duration: 1)), "first phrase. second phrase.")
-    }
-
-    func testRepeatedFinalResultsAppendEachFinalPhrase() {
-        var preview = AppleLivePreviewText()
-        XCTAssertEqual(preview.applying(result("steady", final: false, start: 0, duration: 1)), "steady")
-        XCTAssertEqual(preview.applying(result("steady words", final: true, start: 0, duration: 1)), "steady words")
-        // Final results are finished statements, not revisions keyed by range, so a repeated final appends.
-        XCTAssertEqual(preview.applying(result("steady words", final: true, start: 0, duration: 1)), "steady words steady words")
-        XCTAssertEqual(preview.applying(result("next", final: false, start: 1, duration: 1)), "steady words steady words next")
-    }
-
-    func testEmptyResultsAddNothing() {
-        var preview = AppleLivePreviewText()
-        XCTAssertEqual(preview.applying(result("kept", final: false, start: 0, duration: 1)), "kept")
-        XCTAssertEqual(preview.applying(result("   ", final: false, start: 0, duration: 1)), "kept")
-        XCTAssertEqual(preview.applying(result("", final: true, start: 0, duration: 1)), "kept")
-    }
-
     func testFeederCoversEverySampleOnceIncludingSamplesAppendedWhileFeeding() async throws {
         let source = Source()
         source.fill(20_000)
@@ -294,7 +267,6 @@ final class AppleSpeechLivePreviewTests: XCTestCase {
             source: source,
             engine: engine,
             maxBufferSamples: 8_000,
-            maxQueuedSamples: 80_000,
             pollInterval: .milliseconds(1),
             isCurrent: { flag.matches(7) }
         )
@@ -305,18 +277,19 @@ final class AppleSpeechLivePreviewTests: XCTestCase {
         XCTAssertEqual(fed, (0..<24_000).map { Int16($0 % 30_000) })
     }
 
-    func testFeederEndsWhenTheSourceRunsAheadByMoreThanTenSeconds() async throws {
+    func testAFeederStopsAtTheEndOfAStoppedTake() async throws {
         let source = Source()
-        source.fill(WAVSpec.sampleRate * 11)
-        let ended = Box<String?>(nil)
+        source.fill(24_000)
+        let engine = FeedCountingEngine()
         let feeder = AppleLiveAudioFeeder(
             source: source,
-            engine: Engine(),
+            engine: engine,
             pollInterval: .milliseconds(1),
-            onTermination: { ended.set($0.rawValue) }
+            takeEnd: { 20_000 }
         )
-        try await feeder.run()
-        XCTAssertEqual(ended.get(), "overflow")
+        let accepted = try await feeder.run()
+        XCTAssertEqual(accepted, 20_000)
+        XCTAssertEqual(engine.fed, 20_000, "audio past the end of the take was fed")
     }
 
     func testTwoOverlappingUsersReserveOnceAndReleaseOnlyAfterTheLastEnds() async throws {
@@ -483,21 +456,6 @@ final class AppleSpeechLivePreviewTests: XCTestCase {
         try await feeder.run()
         XCTAssertNil(ended.get(), "a seven second startup backlog ended the preview")
         XCTAssertEqual(engine.fed, WAVSpec.sampleRate * 7)
-    }
-
-    func testFeederOnlyOverflowAfterTenSecondsRemainUnfed() async throws {
-        let source = Source()
-        source.fill(WAVSpec.sampleRate * 11)
-        let engine = FeedCountingEngine()
-        let ended = Box<AppleLiveTermination?>(nil)
-        let feeder = AppleLiveAudioFeeder(
-            source: source,
-            engine: engine,
-            pollInterval: .milliseconds(1),
-            onTermination: { ended.set($0) }
-        )
-        try await feeder.run()
-        XCTAssertEqual(ended.get(), .overflow)
     }
 
     @available(macOS 26.0, *)

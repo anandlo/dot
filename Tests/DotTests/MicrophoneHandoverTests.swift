@@ -231,6 +231,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             lock.unlock()
         }
 
+        func finishAndWait() async throws {}
         func finishInput() {}
         func cancelAndFinishNow() async {}
 
@@ -558,6 +559,9 @@ final class MicrophoneHandoverTests: XCTestCase {
         harness.fallback.feed(afterMove)
         await assertEventually({ harness.recorder.sampleCount > prefix.count }, "no audio arrived after the move")
         let recording = harness.recorder.stop()
+        // A live transcription reads on after the stop, up to the last sample.
+        XCTAssertEqual(oldSource?.sampleCount, recording.samples.count, "the stop took samples from the live source")
+        XCTAssertEqual(oldSource?.samples(in: 0..<recording.samples.count), recording.samples)
         harness.recorder.drainForDirectCaptureTests()
         harness.standby.flush()
         XCTAssertEqual(recording.samples, expected, "the moved take lost, repeated or reordered a sample")

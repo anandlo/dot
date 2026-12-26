@@ -922,21 +922,30 @@ final class HUD {
 
     /// Shows the transcribing state.
     ///
+    /// A card with live words on it keeps its size and the words, and only its
+    /// header changes: shrinking it for the moment until the transcript grows
+    /// it again would read as a bounce.
+    ///
     /// - Parameters:
     ///   - done: how many requests have been sent, `0` before the first one.
     ///   - total: how many the recording needs in all.
     func showTranscribing(done: Int = 0, total: Int = 0) {
-        let size = CGSize(width: HUDState.recordingWidth, height: HUDState.recordingHeight)
-        leadCard(to: .working, size: size)
+        var recording = false
+        if case .recording = model.mode { recording = true }
+        let keepsWords = model.isVisible && !model.liveText.isEmpty && (recording || model.mode == .working)
+        let size = keepsWords
+            ? HUDState.liveCard.size
+            : CGSize(width: HUDState.recordingWidth, height: HUDState.recordingHeight)
+        if !keepsWords { leadCard(to: .working, size: size) }
         isPreviewingVisualizer = false
         isPreviewingMaterial = false
         clearActionFeedback()
-        clearLiveText()
+        if !keepsWords { clearLiveText() }
         model.grammar = nil
         model.grammarWasLong = false
         model.workingDetail = HUDProgress.detail(done: done, total: total)
         setMode(.working, size: size)
-        present()
+        present(continuing: keepsWords)
     }
 
     /// Shows the transcript.
@@ -2764,7 +2773,7 @@ final class HUD {
             headerH = model.liveText.isEmpty ? card.height : HUDState.headerHeight
         case .working:
             items = HUDAction.available([.cancel], in: actions)
-            headerH = card.height
+            headerH = model.liveText.isEmpty ? card.height : HUDState.headerHeight
         case .transcript:
             items = HUDAction.available(
                 [.copy, .paste, .history, .settings, .close],
@@ -4316,7 +4325,9 @@ final class HUD {
             // the frame the visualizer's thread drew last.
             endVisualizerTake()
         }
-        if changed, model.isVisible, ledAt == nil { leadCard(to: mode, size: size) }
+        // Live words stay on the card through the stop: the same card goes on.
+        let goesOnWithWords = wasRecording && mode == .working && !model.liveText.isEmpty
+        if changed, !goesOnWithWords, model.isVisible, ledAt == nil { leadCard(to: mode, size: size) }
         if ledAt == nil { sizeWillChange(to: size) }
         if changed { FrameDropMonitor.shared.mark("mode") }
         if model.cardSize != size { FrameDropMonitor.shared.mark("card") }
@@ -4348,7 +4359,7 @@ final class HUD {
                 }
             }
         }
-        guard changed else { return }
+        guard changed, !goesOnWithWords else { return }
         contentSpring.snap(to: 0)
         contentSpring.to(target: 1, duration: 0.34, bounce: 0.10)
         if reduceMotion {

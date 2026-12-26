@@ -1498,7 +1498,6 @@ final class CaptureSession: @unchecked Sendable {
     /// the take off gets the same audio instead of an empty take.
     func stopCapture(deliveringInput: Bool = true) -> StoppedCapture {
         if let stoppedCapture, engine == nil, processor == nil, store == nil {
-            publication.publish(processor: nil, store: nil)
             return stoppedCapture
         }
         // The engine is still pointed at its gate here: a direct IOProc hands
@@ -1544,16 +1543,8 @@ final class CaptureSession: @unchecked Sendable {
         rejectionStartedAt = nil
         deviceStart = 0
         stoppedCapture = result
-        publication.publish(processor: nil, store: nil)
+        publication.finish(with: samples)
         return result
-    }
-
-    /// Stops a lost input to release its engine, while the take still reads the
-    /// samples it collected.
-    func releaseEngine() {
-        let kept = store
-        _ = stopCapture()
-        publication.publish(processor: nil, store: kept)
     }
 
     /// What a take that has just opened found waiting for it.
@@ -2873,12 +2864,12 @@ final class Recorder {
     /// from the take's store, so it does not fall back to zero when the
     /// converter is rebuilt.
     var sampleCount: Int {
-        inputs?.publication.sampleCount ?? 0
+        state == .idle ? 0 : inputs?.publication.sampleCount ?? 0
     }
 
     /// The take's samples, for work that runs off the main actor. The source
-    /// is the take's publication, which follows it across a move and a borrow,
-    /// so indices stay valid and a holder never reads a closed input.
+    /// is the take's publication, which follows it across a move and a borrow
+    /// and keeps the whole take after the stop.
     var takeSampleSource: (any AppleLiveSampleSource)? { inputs?.publication }
 
     /// How many reconciliation passes the audio queue has run.
