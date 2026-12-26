@@ -274,12 +274,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var isTerminating = false
     /// The loop that asks the provider for a live partial while recording.
     private var liveTask: Task<Void, Never>?
-    /// The Apple preview has its own task and token, apart from the stop handoff.
-    private var applePreviewTask: Task<Void, Never>?
-    private var applePreviewSession: (any AppleLiveSessionControlling)?
+    /// The on-device recognizer's session of one take.
+    private struct AppleLiveTake {
+        let session: any AppleLiveSessionControlling
+        let flag: AppleLivePreviewFlag
+        let start: Task<Void, Never>
+    }
+
+    /// The session of the take that records.
+    private var applePreview: AppleLiveTake?
+    /// The session of the take that stopped, while its stop waits for the words.
+    private var appleFinishing: AppleLiveTake?
     private var applePreviewToken: UInt64 = 0
-    private var applePreviewFlag: AppleLivePreviewFlag?
-    private var applePreviewResultCount = 0
     private var applePreviewFirstTextLogged = false
     private var applePreviewEnded = false
     #if DEBUG
@@ -289,6 +295,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var applePreviewLocaleForTesting: Locale?
     /// An asset owner a hosted test supplies without reserving a real model.
     private var applePreviewAssetsForTesting: AppleSpeechAssets?
+    /// A deadline a test ends when it chooses, instead of after real seconds.
+    var appleLiveDeadlineForTesting: (@Sendable () async -> Void)?
+    /// How many times live words were published to the card.
+    private(set) var livePublishCountForTesting = 0
+    var isHearingEscapeForTesting: Bool { cancelWatcher.isWatching }
     /// A hosted test has no status item to draw into.
     private var suppressMenuRefreshForTesting = false
     /// Whether a test opens Settings off screen so it never orders a window.
@@ -2158,7 +2169,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         guard !quitPending else { return }
         guard state == .recording else { return }
-        endAppleLivePreview(reason: "stop")
         // The take is claimed before anything suspends. A route reconciliation
         // that is already on the audio queue holds it for as long as the device
         // takes to restart, and the card must not stay on recording for that:
@@ -2167,7 +2177,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let elapsedAtStop = recorder.elapsed
         guard let claim = recorder.claimStop() else { return }
         recordingElapsed = elapsedAtStop
-        cancelWatcher.stop()
+        // A live session still has to finish, and Escape can end it until it has.
+        let finishLive = handOverAppleLive(pressedAt: CACurrentMediaTime())
+        if finishLive == nil { cancelWatcher.stop() }
         let inFlightLiveTask = liveTask
         liveTask = nil
         let ledgerSnapshot = self.ledger
@@ -2181,6 +2193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         transcriptionTask = StopResponse.perform(StopHandoff(
             hud: hud,
             ledger: ledgerSnapshot,
+            finishLive: finishLive,
             liveTask: inFlightLiveTask,
             capturedBook: capturedBook,
             currentBook: { [weak self] in self?.config.microphoneCalibration ?? [:] },
@@ -2307,13 +2320,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             dismissSettingsPreview()
             return
         }
-        guard state == .recording else { return }
+        let finishingWords = state == .working && appleFinishing != nil
+        guard state == .recording || finishingWords else { return }
         cancelWatcher.stop()
         endAppleLivePreview(reason: "cancel")
         stopLiveTranscription()
         cancelPendingDelivery()
         ledger = nil
-        recorder.cancel()
+        if finishingWords {
+            transcriptionTask?.cancel()
+        } else {
+            recorder.cancel()
+        }
         state = .idle
         stopOwner = nil
         refreshMenuGlyph()
@@ -2438,9 +2456,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ///
     /// The provider is captured once, at the start of the recording: a
     /// recording is never transcribed by a provider the user switched to in the
-    /// middle of it. The on-device provider streams its own preview from one
-    /// analyzer, while the stop still sends the whole take through the one-shot
-    /// path. Its ledger stays open so no preview text can become delivered text.
+    /// middle of it. The on-device provider streams into one analyzer session
+    /// instead, and the stop finishes that session and delivers its words. The
+    /// ledger stays open until then.
     ///
     /// The loop sends one request at a time: a slow answer delays the next
     /// attempt instead of overlapping it, and cancellation is checked after
@@ -2558,96 +2576,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Starts a preview that is never allowed into the delivery ledger.
+    /// Starts the recognizer session of a take.
     ///
     /// The store is taken once because it survives converter rebuilds, and the
-    /// feeder reads it from sample zero on a worker of its own. Every publish
-    /// rechecks the take's token on the main actor, so a result that arrives
-    /// after Stop, Escape, quit or a new take is dropped.
+    /// feeder reads it from sample zero on a worker of its own. The words are
+    /// kept in the session's transcript whatever the main actor is doing. At
+    /// most one redraw of the card waits at a time, and it rechecks the take's
+    /// token, so a result that arrives after Stop, Escape, quit or a new take
+    /// is not drawn.
     @available(macOS 26.0, *)
     private func startAppleLivePreview(provider: any Provider) {
         guard let store = recorder.takeStore else {
             Log.shared.info("live.apple.ended", [
                 "reason": .string("setup"),
-                "results": .int(applePreviewResultCount),
+                "results": .int(0),
             ])
             return
         }
         applePreviewToken &+= 1
         let token = applePreviewToken
         let flag = AppleLivePreviewFlag(token: token)
-        applePreviewFlag = flag
-        applePreviewResultCount = 0
         applePreviewFirstTextLogged = false
         applePreviewEnded = false
-        let accumulator = AppleLivePreviewAccumulator()
         let startedAt = CACurrentMediaTime()
         let localeIdentifier = (provider as? AppleSpeechProvider)?.localeIdentifier ?? "en_US"
         Log.shared.info("live.apple.started", ["locale": .string(localeIdentifier)])
-        applePreviewTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            guard self.canPublishApplePreview(token: token, flag: flag) else { return }
-            let engine: any AppleLiveSpeechEngine = {
-                #if DEBUG
-                if let factory = self.applePreviewEngineFactory { return factory() }
-                #endif
-                return AppleSpeechStreamingEngine()
-            }()
-            let session = AppleSpeechLiveSession(
-                engine: engine,
-                source: store,
-                isCurrent: { flag.matches(token) },
-                suppliedLocale: {
+        var factory: (@Sendable () -> any AppleLiveSpeechEngine)?
+        var suppliedLocale: Locale?
+        var assets = AppleSpeechAssets.shared
+        #if DEBUG
+        factory = applePreviewEngineFactory
+        suppliedLocale = applePreviewLocaleForTesting
+        assets = applePreviewAssetsForTesting ?? .shared
+        #endif
+        let transcript = AppleLiveTranscript()
+        let session = AppleSpeechLiveSession(
+            engine: factory?() ?? AppleSpeechStreamingEngine(),
+            source: store,
+            isCurrent: { flag.matches(token) },
+            suppliedLocale: suppliedLocale,
+            assets: assets,
+            transcript: transcript,
+            onResult: { [weak self] _ in
+                guard flag.matches(token), transcript.claimPublish() else { return }
+                Task { @MainActor [weak self] in
+                    let text = transcript.textToPublish()
+                    guard let self, self.canPublishApplePreview(token: token, flag: flag) else { return }
                     #if DEBUG
-                    self.applePreviewLocaleForTesting
-                    #else
-                    nil
+                    self.livePublishCountForTesting += 1
                     #endif
-                }(),
-                assets: {
-                    #if DEBUG
-                    self.applePreviewAssetsForTesting ?? .shared
-                    #else
-                    .shared
-                    #endif
-                }(),
-                onResult: { [weak self] result in
-                    Task { @MainActor [weak self] in
-                        guard let self, self.canPublishApplePreview(token: token, flag: flag) else { return }
-                        let text = accumulator.apply(result)
-                        self.applePreviewResultCount += 1
-                        if !self.applePreviewFirstTextLogged, !text.isEmpty {
-                            self.applePreviewFirstTextLogged = true
-                            Log.shared.info("live.apple.first_text", [
-                                "ms": .int(Int(((CACurrentMediaTime() - startedAt) * 1000).rounded())),
-                            ])
-                        }
-                        self.hud.showLiveText(WordReplacement.apply(self.config.wordReplacements, to: text))
+                    if !self.applePreviewFirstTextLogged, !text.isEmpty {
+                        self.applePreviewFirstTextLogged = true
+                        Log.shared.info("live.apple.first_text", [
+                            "ms": .int(Int(((CACurrentMediaTime() - startedAt) * 1000).rounded())),
+                        ])
                     }
-                },
-                onTermination: { [weak self] reason in
-                    Task { @MainActor [weak self] in
-                        guard let self, self.canPublishApplePreview(token: token, flag: flag) else { return }
-                        self.endAppleLivePreview(reason: reason.rawValue)
-                    }
+                    self.hud.showLiveText(WordReplacement.apply(self.config.wordReplacements, to: text))
                 }
-            )
-            guard self.canPublishApplePreview(token: token, flag: flag) else {
-                self.cancelStaleApplePreviewSession(session)
-                return
+            },
+            onTermination: { [weak self] reason in
+                Task { @MainActor [weak self] in
+                    guard let self, self.canPublishApplePreview(token: token, flag: flag) else { return }
+                    // The session is kept: what it confirmed is delivered at
+                    // the stop, and the card keeps the words it shows.
+                    self.logAppleLiveEnded(reason.rawValue)
+                }
             }
-            self.applePreviewSession = session
+        )
+        // Not gated on the state: a stop that comes while the session is still
+        // starting waits for it.
+        let start = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
             do {
                 try await session.start(localeIdentifier: localeIdentifier)
             } catch {
-                self.endApplePreviewSession(session, token: token, reason: "setup")
-                return
-            }
-            guard self.canPublishApplePreview(token: token, flag: flag) else {
-                self.endApplePreviewSession(session, token: token, reason: "cancelled")
-                return
+                guard let self, self.canPublishApplePreview(token: token, flag: flag) else { return }
+                self.endAppleLivePreview(reason: "setup")
             }
         }
+        applePreview = AppleLiveTake(session: session, flag: flag, start: start)
     }
 
     /// The gate every main-actor preview publish goes through.
@@ -2659,56 +2666,86 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             && !Task.isCancelled
     }
 
-    /// Ends only the session a startup completion belongs to.
-    ///
-    /// A startup that resumed after the take ended must never reach the state a
-    /// newer take owns. The token decides which session the main actor may
-    /// change; a stale session is cleaned up on its own.
-    private func endApplePreviewSession(
-        _ session: any AppleLiveSessionControlling,
-        token: UInt64,
-        reason: String
-    ) {
-        guard applePreviewToken == token else {
-            cancelStaleApplePreviewSession(session)
-            return
-        }
-        endAppleLivePreview(reason: reason)
+    /// Writes the one line that says why the live preview of a take ended.
+    private func logAppleLiveEnded(_ reason: String) {
+        guard !applePreviewEnded, let take = applePreview else { return }
+        applePreviewEnded = true
+        Log.shared.info("live.apple.ended", [
+            "reason": .string(reason),
+            "results": .int(take.session.transcript.resultCount),
+        ])
     }
 
-    private func cancelStaleApplePreviewSession(_ session: any AppleLiveSessionControlling) {
+    /// Passes the session of the take that is stopping on to its stop, which
+    /// finishes it. Nothing is invalidated: the feeder goes on to the last sample.
+    ///
+    /// - Returns: how the stop gets the words, or `nil` for a take with no session.
+    private func handOverAppleLive(pressedAt: CFTimeInterval) -> (@MainActor (Int) async -> AppleLiveFinish)? {
+        guard let take = applePreview else { return nil }
+        logAppleLiveEnded("stop")
+        applePreview = nil
+        appleFinishing = take
+        return { [weak self] sampleCount in
+            guard let self else {
+                return AppleLiveFinish(outcome: .failed, text: "", coveredSamples: 0)
+            }
+            return await self.finishAppleLive(take, sampleCount: sampleCount, pressedAt: pressedAt)
+        }
+    }
+
+    private func finishAppleLive(
+        _ take: AppleLiveTake,
+        sampleCount: Int,
+        pressedAt: CFTimeInterval
+    ) async -> AppleLiveFinish {
+        var deadline: @Sendable () async -> Void = { try? await Task.sleep(for: .seconds(6)) }
+        #if DEBUG
+        deadline = appleLiveDeadlineForTesting ?? deadline
+        #endif
+        let finish = await take.session.finish(sampleCount: sampleCount, deadline: deadline)
+        // A cancelled stop has no outcome to report: its session was ended.
+        guard !Task.isCancelled else { return finish }
+        Log.shared.info("transcription.live.finished", [
+            "outcome": .string(finish.outcome.rawValue),
+            "wait_ms": .int(Int(((CACurrentMediaTime() - pressedAt) * 1000).rounded())),
+            "finals": .int(finish.finals),
+            "samples": .int(sampleCount),
+            "uncovered_samples": .int(sampleCount - finish.coveredSamples),
+            "longest_gap_ms": .int(finish.longestGapSamples * 1000 / WAVSpec.sampleRate),
+        ])
+        if appleFinishing?.session === take.session {
+            appleFinishing = nil
+            cancelWatcher.stop()
+        }
+        return finish
+    }
+
+    /// Ends the session of the recording take, and of a stopped take that is
+    /// still waiting for its words. Nothing here waits for the analyzer.
+    private func endAppleLivePreview(reason: String) {
+        if applePreview != nil {
+            logAppleLiveEnded(reason)
+            applePreviewToken &+= 1
+            if let take = applePreview { end(take) }
+            applePreview = nil
+        }
+        endAppleFinishing()
+    }
+
+    private func endAppleFinishing() {
+        guard let take = appleFinishing else { return }
+        appleFinishing = nil
+        cancelWatcher.stop()
+        end(take)
+    }
+
+    private func end(_ take: AppleLiveTake) {
+        take.flag.invalidate()
+        take.start.cancel()
+        let session = take.session
         session.finishInputNow()
         Task.detached(priority: .utility) {
             await session.cancelAndFinishNow()
-        }
-    }
-
-    /// Invalidates the preview on the caller's turn and leaves its cleanup behind.
-    private func endAppleLivePreview(reason: String) {
-        guard applePreviewFlag != nil || applePreviewTask != nil || applePreviewSession != nil else { return }
-        applePreviewToken &+= 1
-        applePreviewFlag?.invalidate()
-        applePreviewFlag = nil
-        if state == .recording, ["overflow", "stalled", "analyzer", "feed"].contains(reason) {
-            hud.showLiveText("")
-        }
-        let session = applePreviewSession
-        let task = applePreviewTask
-        applePreviewSession = nil
-        applePreviewTask = nil
-        task?.cancel()
-        session?.finishInputNow()
-        if let session {
-            Task.detached(priority: .utility) {
-                await session.cancelAndFinishNow()
-            }
-        }
-        if !applePreviewEnded {
-            applePreviewEnded = true
-            Log.shared.info("live.apple.ended", [
-                "reason": .string(reason),
-                "results": .int(applePreviewResultCount),
-            ])
         }
     }
 
@@ -2842,6 +2879,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !quitPending else { return }
         guard state == .recording else { return }
         rewrite.reset()
+        // The words the live session has confirmed are not sent again.
+        let heard = applePreview?.session.transcript.snapshot()
         endAppleLivePreview(reason: "failure")
         // Keep the live task instead of dropping it. Its request was
         // cancelled, not completed, and recovery has to wait for it to settle
@@ -2871,8 +2910,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         learn(from: recording)
-        let recoveredLedger = ledger
+        var recoveredLedger = ledger
             ?? TranscriptLedger(commitSeconds: maxSegmentSeconds(provider))
+        if let heard, !heard.text.isEmpty, heard.samples > 0 {
+            recoveredLedger.commit(range: 0..<min(heard.samples, samples), text: heard.text)
+            ledger = recoveredLedger
+        }
         hud.showMessage(
             text: "\(message) Transcribing the audio Dot captured.",
             symbol: "mic.slash"
@@ -3273,6 +3316,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func finishWork() {
         stopOwner = nil
+        endAppleFinishing()
         stopLiveTranscription()
         ledger = nil
         state = .idle
@@ -4857,7 +4901,7 @@ extension AppDelegate {
     }
 
     func applePreviewFlagForTesting() -> AppleLivePreviewFlag? {
-        applePreviewFlag
+        applePreview?.flag
     }
 
     func staleApplePreviewTokenForTesting() -> UInt64 {
@@ -4878,6 +4922,10 @@ extension AppDelegate {
 
     func beginRecordingForTesting() {
         beginRecording()
+    }
+
+    func failRecordingForTesting(_ message: String) {
+        failRecording(message)
     }
 
     func stopRecordingForTesting() {
