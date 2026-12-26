@@ -1964,47 +1964,21 @@ struct HUDWaveform: View {
 
     /// The lattice the matrix is drawn on, and the dots one frame of it draws.
     ///
-    /// The grid is the card's spectrogram, so its geometry is what the voice is
-    /// read through. Five rows are as many bands as the recorder measures. The
-    /// pitch is the smaller of a row's height and five points, so the rows stay
-    /// square and a card of the usual height gets the five point lattice it was
-    /// designed for. A dot's radius grows with its band from a quarter of the
-    /// pitch to just under a third, so the widest dot is `0.56` of the pitch
-    /// across and two neighbours keep `0.44` of the pitch between them at every
-    /// level, which is what makes a loud word a grid of lamps rather than a stain.
+    /// The grid is the card's spectrogram. Five rows are as many bands as the
+    /// recorder measures, and the pitch is the smaller of a row's height and
+    /// five points. A dot's radius grows with its band from `0.26` to `0.28` of
+    /// the pitch, so two neighbours keep at least `0.44` of the pitch between
+    /// them at every level.
     ///
-    /// The grid slides. One dot is one sample pair of the spectrum, two meter
-    /// ticks of it, and it travels one pitch per pair from the right edge to the
-    /// left. The pair is indexed on the meter's absolute tick counter rather than
-    /// on a slot of the ring, so a sample keeps its identity while it moves: the
-    /// ring advances by a slot every tick, and a dot's slot therefore walks one
-    /// place further into its own past at the same rate, which is what leaves its
-    /// band unchanged for the whole of its life. The position is a function of the
-    /// frame's own clock, `tick + phase`, so the grid moves by a fraction of the
-    /// pitch on every display frame instead of jumping a whole column whenever the
-    /// meter's ring happens to gain a sample.
+    /// No dot ever moves. The columns stand flush with the edges, the newest at
+    /// the right, and the voice runs through them: the dot `column` places from
+    /// the right holds the sample ``MatrixLattice/ticksPerColumn`` ticks of the
+    /// meter per column back, and takes a new one on every tick. A grid that
+    /// slid by part of its pitch on each frame was read as a flicker, and a
+    /// late frame showed as a flash.
     ///
-    /// The clock is ``HUDWaveform/Stretch/newestSample(at:phase:)``, the one the
-    /// scrolling row already reads. The meter's phase is taken back off the
-    /// display's clock before the floor, which lands on the tick the frame belongs
-    /// to whatever constant offset separates the two clocks; flooring the display's
-    /// clock and adding the meter's phase afterwards would step the grid by a
-    /// third of a pitch on every frame the two disagree.
-    ///
-    /// Nothing here can become a blob. A dot's body is at most `0.28` of the
-    /// pitch in radius and every pixel it lights lies inside that circle. There
-    /// is no halo, no crossed glint and no off-centre disc, so two neighbours
-    /// never share light and a quiet cell carries no ink outside its own rim.
-    ///
-    /// A dot is drawn whole or faded, never cut. The fade is measured from each
-    /// side of the canvas to the edge of a half-pitch band inside it, so a dot is
-    /// born with no ink at the right edge and reaches all of it after one pitch of
-    /// travel, and it leaves the same way at the left. A dot whose disc the canvas
-    /// would cut is not drawn.
-    ///
-    /// The drawing and the tests both read the dots from here, so a pixel a test
-    /// samples is a pixel the card drew rather than a centre re-derived from the
-    /// formula with a rounding of its own.
+    /// Everything a dot paints lies inside its circle. The drawing and the tests
+    /// read the dots from here.
     enum MatrixLattice {
         /// How many bands the grid draws, one row each.
         static let rows = 5
@@ -2016,12 +1990,10 @@ struct HUDWaveform: View {
         static let radiusGain: CGFloat = 0.02
         /// The radius of the widest dot, as a share of the pitch.
         static var maximumRadiusShare: CGFloat { restRadiusShare + radiusGain }
-        /// How many ticks of the meter one pitch of the grid takes.
-        ///
-        /// The rate is the rate the spectrum was measured at: one column per two
-        /// samples, so the grid scrolls at a hundred and fifty points a second on
-        /// the card's five point pitch whatever its width.
-        static let ticksPerPitch = 2
+        /// How many ticks of the meter separate two neighbouring columns, which
+        /// carries the voice across the grid at a hundred and fifty points a
+        /// second on the card's five point pitch.
+        static let ticksPerColumn = 2
         /// The display value at which a dot starts to take light.
         ///
         /// It is the bottom of the range, so the meter covers the speaker's whole
@@ -2054,26 +2026,8 @@ struct HUDWaveform: View {
         /// The display value from which a dot's specular die reaches full
         /// brightness. It is a spatial mix within the dot, never a glint in time.
         static let specularOnset: Double = 0.35
-        /// The band of the canvas's side over which a dot fades, as a share of
-        /// the pitch. It is half a pitch: the distance from the edge to the
-        /// midpoint between two neighbours.
-        static let edgeReachShare: CGFloat = 0.5
-
-        /// The band of the canvas's side over which a dot fades, in pitches.
-        static let edgeFadeShare: CGFloat = 1
-
         /// One dot of the grid, as the drawing places it.
-        ///
-        /// The dot carries its own geometry, its own measurement and its own fade,
-        /// so the view is one loop of fills and every rule of the grid can be
-        /// measured on the values: where the dot is, how wide, how lit, which pair
-        /// of the voice it holds and how far it has travelled.
         struct Dot: Equatable {
-            /// The absolute tick of the sample pair the dot holds.
-            ///
-            /// A grid drawn without motion has no clock, so its dots count their
-            /// pairs back from the newest one and the field is negative.
-            let sampleTick: Int
             /// The column the dot stands in, counted from the newest at zero.
             let column: Int
             /// The band the dot draws.
@@ -2088,10 +2042,6 @@ struct HUDWaveform: View {
             let display: Double
             /// How much of its lamp the dot carries, from `0` to `1`.
             let reveal: Double
-            /// How much of its ink the dot keeps at the canvas's sides.
-            let edgeFade: Double
-            /// How long the dot has been travelling, in seconds.
-            let age: Double
         }
 
         /// The pitch of the lattice on a canvas of this height, in points.
@@ -2142,28 +2092,6 @@ struct HUDWaveform: View {
             return min(1, max(0, history[history.count - 1 - offset]))
         }
 
-        /// The meter level at the absolute tick a moving dot holds.
-        ///
-        /// A moving dot's tick is the meter's own sample count, so the ticks
-        /// back from the newest sample are that count less one less the tick.
-        /// The still lattice has no clock of its own and reads
-        /// ``voiceLevel(offset:history:writtenSamples:)`` instead.
-        ///
-        /// - Parameters:
-        ///   - sampleTick: the absolute tick of the sample the dot holds.
-        ///   - history: the meter's history, oldest first, each in `0...1`.
-        ///   - writtenSamples: how many samples the meter had written, or `nil`
-        ///     for a history with no meter behind it.
-        /// - Returns: the level at the dot's sample, from `0` to `1`.
-        static func voiceLevel(sampleTick: Int, history: [Double], writtenSamples: Int?) -> Double {
-            guard let written = writtenSamples else { return 0 }
-            return voiceLevel(
-                offset: (written - 1) - sampleTick,
-                history: history,
-                writtenSamples: writtenSamples
-            )
-        }
-
         /// The radius of a dot of this level, in points.
         static func radius(forPitch pitch: CGFloat, energy: Double) -> CGFloat {
             pitch * (restRadiusShare + radiusGain * CGFloat(min(1, max(0, energy))))
@@ -2191,13 +2119,8 @@ struct HUDWaveform: View {
             top(forHeight: height) + pitch(forHeight: height) * (CGFloat(row) + 0.5)
         }
 
-        /// The centre of one cell of the still lattice, the newest column at the
-        /// right.
-        ///
-        /// The still lattice is the grid the card draws for a person who asked for
-        /// no motion, and it is also where a frame whose clock is zero stands: a
-        /// dot born at the right edge is half a pitch from it, and each column
-        /// behind it is one pitch further left.
+        /// The centre of one cell, the newest column half a pitch from the right
+        /// edge and each column behind it one pitch further left.
         static func centre(column: Int, row: Int, forHeight height: CGFloat, width: CGFloat) -> CGPoint {
             let pitch = pitch(forHeight: height)
             return CGPoint(
@@ -2215,126 +2138,13 @@ struct HUDWaveform: View {
             guard room >= 0 else { return 0 }
             return Int(room.rounded(.down)) + 1
         }
-
-        /// How many columns a frame walks before it stops looking.
-        ///
-        /// It is every column the canvas can show whole, plus the two a dot
-        /// entering or leaving may stand in. The loop is a count rather than a
-        /// stop at the first column it cannot draw, because one column off the
-        /// canvas or out of the ring must not remove the columns behind it.
-        static func columnLimit(for size: CGSize) -> Int {
-            columnCount(for: size) + 2
-        }
-
-        /// How many ticks back the ring entry stamped `sample` is, or `nil` when
-        /// the ring does not hold that measurement.
-        ///
-        /// The ring is stamped in order, so the entry is found by bisection. A
-        /// column reads the measurement by its stamp rather than by how far back
-        /// it happens to be, which is what keeps a dot's specimen its own for the
-        /// whole of its travel: the ring moves a slot every tick, so a specimen
-        /// found by position is a different measurement on the next frame.
-        ///
-        /// - Parameters:
-        ///   - sample: the tick the measurement was written on.
-        ///   - ring: the spectrum ring, oldest first.
-        /// - Returns: how many ticks back the entry stands, or `nil`.
-        static func offset(ofStamp sample: Int, in ring: [AudioSpectrumFrame]) -> Int? {
-            var low = 0
-            var high = ring.count - 1
-            var found: Int?
-            while low <= high {
-                let middle = (low + high) / 2
-                guard let stamp = ring[middle].sample else { return nil }
-                if stamp == sample {
-                    found = middle
-                    low = middle + 1
-                } else if stamp < sample {
-                    low = middle + 1
-                } else {
-                    high = middle - 1
-                }
-            }
-            guard let index = found else { return nil }
-            return ring.count - 1 - index
-        }
-
-        /// Whether a dot of this radius is wholly inside the canvas.
-        static func isWhole(centre: CGPoint, radius: CGFloat, in size: CGSize) -> Bool {
-            centre.x - radius >= 0
-                && centre.x + radius <= size.width
-                && centre.y - radius >= 0
-                && centre.y + radius <= size.height
-        }
-
-        /// The tick of the newest whole sample pair at a moment.
-        ///
-        /// A dot belongs to a pair of samples, so the pair it reads is the largest
-        /// even tick at or before the clock. The pairing is what makes the grid a
-        /// property of the take: two runs of the same voice group their samples in
-        /// pairs from the start of the same clock, so the same moment is drawn from
-        /// the same pair however often the card is redrawn.
-        ///
-        /// The pair may not start after the newest sample the meter has closed. The
-        /// ring holds that sample and the ones before it, so a pair whose first
-        /// sample has not arrived cannot be read; the sum of the tick and the phase
-        /// is a double, and a frame a rounding error before a boundary can round
-        /// onto it. Such a frame draws the pair behind it at the end of its own
-        /// travel, and the frame after the boundary draws the new pair at the start
-        /// of its own, which is the same place on the canvas. That is what keeps the
-        /// slide free of the step this lattice exists to remove.
-        ///
-        /// - Parameters:
-        ///   - clock: the frame's position on the meter's clock, in ticks.
-        ///   - tick: the newest sample the meter has closed.
-        static func newestPairTick(clock: Double, tick: Int) -> Int {
-            let pairs = Int((clock / Double(ticksPerPitch)).rounded(.down)) * ticksPerPitch
-            return min(pairs, tick - tick % ticksPerPitch)
-        }
-
-        /// Where the dot of one sample pair stands, in points from the left edge.
-        ///
-        /// The dot is born with its body tangent to the right edge and travels one
-        /// pitch every two ticks, so its place is a continuous function of the
-        /// clock: a frame between two ticks draws the grid between two columns
-        /// rather than on one of them.
-        static func centreX(sampleTick: Int, clock: Double, pitch: CGFloat, width: CGFloat) -> CGFloat {
-            let travelled = (clock - Double(sampleTick)) / Double(ticksPerPitch)
-            return width - pitch / 2 - pitch * CGFloat(travelled)
-        }
-
-        /// How long the dot of one sample pair has been travelling, in seconds.
-        static func age(sampleTick: Int, clock: Double) -> Double {
-            max(0, clock - Double(sampleTick)) / VisualizerMath.sampleRate
-        }
-
-        /// How much of its ink a dot at this centre keeps at the canvas's sides.
-        ///
-        /// The distance is taken from each side to the nearest point half a pitch
-        /// in, across one pitch, so a dot has no ink on the frame it is born on and
-        /// all of it once it has travelled a whole pitch inside. The dot itself
-        /// is smaller than that bound by design, so its ink is always clear of the
-        /// card's border. Nothing pops at either side, and no dot is ever drawn
-        /// cut: the drawing skips a dot whose disc the canvas would cross.
-        static func edgeFade(centreX: CGFloat, pitch: CGFloat, width: CGFloat) -> Double {
-            guard pitch > 0 else { return 0 }
-            let reach = pitch * edgeReachShare
-            let distance = min(centreX - reach, width - reach - centreX)
-            return MeterRamp.smoothstep(0, Double(edgeFadeShare), Double(distance / pitch))
-        }
-
     }
 
-    /// The dots one frame of the grid draws, by the view's own rules.
-    ///
-    /// A frame draws one dot per band for every sample pair the ring still holds
-    /// and the canvas can show whole. The drawing is one loop over this list, and
-    /// a measurement reads the same list, so the grid a test describes is the grid
-    /// the card drew rather than a second derivation of it.
+    /// The dots one frame of the grid draws, by the view's own rules: one per
+    /// band for every column the canvas can show whole, the newest first.
     ///
     /// - Parameter size: the canvas, in points.
-    /// - Returns: the dots to draw, newest first, without the dots that have left
-    ///   the canvas.
+    /// - Returns: the dots to draw.
     func matrixDots(in size: CGSize) -> [MatrixLattice.Dot] {
         let resolvedHistory: [Double]
         if !history.isEmpty {
@@ -2351,9 +2161,6 @@ struct HUDWaveform: View {
             in: size,
             history: resolvedHistory,
             spectrumHistory: spectrumHistory,
-            phase: phase,
-            time: effectiveTime,
-            reduceMotion: reduceMotion,
             writtenSamples: writtenSamples
         )
     }
@@ -2362,100 +2169,39 @@ struct HUDWaveform: View {
         in size: CGSize,
         history: [Double],
         spectrumHistory: [AudioSpectrumFrame],
-        phase: Double,
-        time: Double,
-        reduceMotion: Bool,
         writtenSamples: Int? = nil
     ) -> [MatrixLattice.Dot] {
         let pitch = MatrixLattice.pitch(forHeight: size.height)
         guard pitch > 0, size.width > 0 else { return [] }
 
-        if reduceMotion {
-            return (0..<MatrixLattice.columnCount(for: size)).flatMap { column in
-                let offset = column * MatrixLattice.ticksPerPitch
-                let voice = MatrixLattice.voiceLevel(
-                    offset: offset,
-                    history: history,
-                    writtenSamples: writtenSamples
-                )
-                return (0..<MatrixLattice.rows).map { row in
-                    dot(
-                        sampleTick: -offset,
-                        column: column,
-                        row: row,
-                        centre: MatrixLattice.centre(
-                            column: column,
-                            row: row,
-                            forHeight: size.height,
-                            width: size.width
-                        ),
-                        pitch: pitch,
-                        energy: band(
-                            offset: offset,
-                            row: row,
-                            spectrumHistory: spectrumHistory,
-                            history: history
-                        ),
-                        voice: voice,
-                        edgeFade: 1,
-                        age: 0
-                    )
-                }
-            }
-        }
-
-        let tick = spectrumHistory.last?.sample ?? HUDWaveform.Stretch.newestSample(at: time, phase: phase)
-        let clock = Double(tick) + min(max(phase, 0), 1)
-        let newest = MatrixLattice.newestPairTick(clock: clock, tick: tick)
-        let reach = pitch * MatrixLattice.maximumRadiusShare
-        let stamped = spectrumHistory.last?.sample != nil
-        let held = spectrumHistory.isEmpty ? Int.max : spectrumHistory.count
-
+        let columns = MatrixLattice.columnCount(for: size)
         var dots: [MatrixLattice.Dot] = []
-        dots.reserveCapacity(MatrixLattice.columnLimit(for: size) * MatrixLattice.rows)
-        for column in 0..<MatrixLattice.columnLimit(for: size) {
-            let sample = newest - column * MatrixLattice.ticksPerPitch
-            let x = MatrixLattice.centreX(
-                sampleTick: sample,
-                clock: clock,
-                pitch: pitch,
-                width: size.width
-            )
-            guard x - reach > 0 else { continue }
-            let offset: Int
-            if stamped {
-                guard let found = MatrixLattice.offset(ofStamp: sample, in: spectrumHistory) else { continue }
-                offset = found
-            } else {
-                offset = tick - sample
-                guard offset >= 0, offset < held else { continue }
-            }
-            let fade = MatrixLattice.edgeFade(centreX: x, pitch: pitch, width: size.width)
+        dots.reserveCapacity(columns * MatrixLattice.rows)
+        for column in 0..<columns {
+            let offset = column * MatrixLattice.ticksPerColumn
             let voice = MatrixLattice.voiceLevel(
-                sampleTick: sample,
+                offset: offset,
                 history: history,
                 writtenSamples: writtenSamples
             )
             for row in 0..<MatrixLattice.rows {
-                let centre = CGPoint(x: x, y: MatrixLattice.centreY(row: row, forHeight: size.height))
-                let energy = min(1, max(0, band(
-                    offset: offset,
-                    row: row,
-                    spectrumHistory: spectrumHistory,
-                    history: history
-                )))
-                let radius = MatrixLattice.radius(forPitch: pitch, energy: energy)
-                guard MatrixLattice.isWhole(centre: centre, radius: radius, in: size) else { continue }
                 dots.append(dot(
-                    sampleTick: sample,
                     column: column,
                     row: row,
-                    centre: centre,
+                    centre: MatrixLattice.centre(
+                        column: column,
+                        row: row,
+                        forHeight: size.height,
+                        width: size.width
+                    ),
                     pitch: pitch,
-                    energy: energy,
-                    voice: voice,
-                    edgeFade: fade,
-                    age: MatrixLattice.age(sampleTick: sample, clock: clock)
+                    energy: band(
+                        offset: offset,
+                        row: row,
+                        spectrumHistory: spectrumHistory,
+                        history: history
+                    ),
+                    voice: voice
                 ))
             }
         }
@@ -2463,30 +2209,23 @@ struct HUDWaveform: View {
     }
 
     private nonisolated static func dot(
-        sampleTick: Int,
         column: Int,
         row: Int,
         centre: CGPoint,
         pitch: CGFloat,
         energy: Double,
-        voice: Double,
-        edgeFade: Double,
-        age: Double
+        voice: Double
     ) -> MatrixLattice.Dot {
         let energy = min(1, max(0, energy))
         let display = pow(energy, MatrixLattice.displayExponent(forVoice: voice))
-        let reveal = MatrixLattice.reveal(forDisplay: display)
         return MatrixLattice.Dot(
-            sampleTick: sampleTick,
             column: column,
             row: row,
             centre: centre,
             radius: MatrixLattice.radius(forPitch: pitch, energy: energy),
             energy: energy,
             display: display,
-            reveal: reveal,
-            edgeFade: edgeFade,
-            age: age
+            reveal: MatrixLattice.reveal(forDisplay: display)
         )
     }
 
@@ -2547,11 +2286,6 @@ struct HUDWaveform: View {
         drawnDots = dots.count
 #endif
         for dot in dots {
-            // A dot with no ink at the canvas's side is the frame a dot is born on
-            // and the frame it leaves on: nothing is painted, and the grid has no
-            // step at either edge.
-            guard dot.edgeFade > 0 else { continue }
-            let fade = dot.edgeFade
             let rect = CGRect(
                 x: dot.centre.x - dot.radius,
                 y: dot.centre.y - dot.radius,
@@ -2565,7 +2299,7 @@ struct HUDWaveform: View {
                 Path(ellipseIn: rect),
                 with: .color(Self.matrixColour(
                     floorTint,
-                    opacity: floorOpacity * fade
+                    opacity: floorOpacity
                 ))
             )
 
@@ -2586,16 +2320,16 @@ struct HUDWaveform: View {
                 with: .radialGradient(
                     Gradient(stops: [
                         .init(color: Self.matrixColour(
-                            die, opacity: (0.85 + 0.15 * dot.display) * dot.reveal * fade
+                            die, opacity: (0.85 + 0.15 * dot.display) * dot.reveal
                         ), location: 0.0),
                         .init(color: Self.matrixColour(
-                            die, opacity: (0.85 + 0.15 * dot.display) * dot.reveal * fade
+                            die, opacity: (0.85 + 0.15 * dot.display) * dot.reveal
                         ), location: 0.22),
                         .init(color: Self.matrixColour(
-                            body, opacity: (0.55 + 0.40 * dot.display) * dot.reveal * fade
+                            body, opacity: (0.55 + 0.40 * dot.display) * dot.reveal
                         ), location: 0.45),
                         .init(color: Self.matrixColour(
-                            rim, opacity: (0.92 + 0.08 * dot.display) * dot.reveal * fade
+                            rim, opacity: (0.92 + 0.08 * dot.display) * dot.reveal
                         ), location: 1.0),
                     ]),
                     center: dot.centre,
@@ -2611,7 +2345,7 @@ struct HUDWaveform: View {
                     green: stops.specular.green,
                     blue: stops.specular.blue
                 )
-                let ink = specularWeight * dot.reveal * fade
+                let ink = specularWeight * dot.reveal
                 context.fill(
                     Path(ellipseIn: CGRect(
                         x: dot.centre.x - dieRadius,

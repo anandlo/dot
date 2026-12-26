@@ -123,6 +123,8 @@ enum HUDTheme {
     static var transcriptFont: Font { DotType.font(15, .regular) }
     /// The live partial the recording card shows below the waveform.
     static var liveFont: Font { DotType.font(13, .regular) }
+    /// The same face for measuring where its lines break.
+    static var liveNSFont: NSFont { DotType.nsFont(13, .regular) }
     /// The message.
     static var messageFont: Font { DotType.font(13, .medium) }
 
