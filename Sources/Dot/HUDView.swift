@@ -492,6 +492,7 @@ struct HUDView: View {
                     fallbackText: model.liveText,
                     cardSize: model.cardSize
                 )
+                .environment(\.liveTextMoves, motion)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -1651,30 +1652,14 @@ private struct FrameLiveTextBody: View {
     let fallbackText: String
     let cardSize: CGSize
 
-    private static let bottomAnchor = "hud.live.text"
+    @Environment(\.liveTextMoves) private var moves
 
     var body: some View {
-        let liveText = source.liveText(fallback: fallbackText)
-        ScrollViewReader { proxy in
-            ScrollView(.vertical) {
-                Text(liveText)
-                    .font(HUDTheme.liveFont)
-                    .lineSpacing(HUDTheme.liveLineSpacing)
-                    .hudInk(.secondary)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, HUDTheme.padding)
-                    .padding(.bottom, HUDTheme.liveBottomPadding)
-                    .id(Self.bottomAnchor)
-                    .background(DotScrollViewConfigurator(surface: "hud"))
-            }
-            .scrollIndicators(.never)
-            .defaultScrollAnchor(.bottom)
-            .frame(height: HUDState.liveHeight - HUDState.headerHeight)
-            .onAppear { proxy.scrollTo(Self.bottomAnchor, anchor: .bottom) }
-            .onChange(of: liveText) { _, _ in proxy.scrollTo(Self.bottomAnchor, anchor: .bottom) }
-            .onChange(of: cardSize) { _, _ in proxy.scrollTo(Self.bottomAnchor, anchor: .bottom) }
-        }
+        HUDLiveTextView(
+            text: source.liveText(fallback: fallbackText),
+            cardWidth: cardSize.width,
+            moves: moves
+        )
     }
 }
 
