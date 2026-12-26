@@ -10,15 +10,16 @@ import Foundation
 ///
 /// A final result confirms its words. A phrase whose final the recognizer
 /// leaves out, because it would equal the last volatile result, is confirmed by
-/// what comes after it: a volatile result that starts later, a final that
-/// starts after its end, a finalization time that reaches its end, or a session
-/// that finishes without an error. The range of a volatile result can run past
-/// its words, so a later result also says where they end.
+/// what comes after it: a volatile result that starts later once everything
+/// ahead of that is final, a final that starts after its end, a finalization
+/// time that reaches its end, or a session that finishes without an error. The
+/// range of a volatile result can run past its words, so a later result also
+/// says where they end.
 ///
-/// A final that would confirm words from before the confirmed end, that runs
-/// backwards, or that covers the open phrase without one of its words stops the
-/// confirming for the rest of the take: the words up to the boundary stay, and
-/// the audio after it is transcribed again.
+/// The confirming stops for the rest of the take at a final that starts before
+/// the confirmed end, runs backwards or covers the open phrase with other words,
+/// and at an open phrase whose start moves before it is settled. The words up to
+/// the boundary stay, and the audio after it is transcribed again.
 public final class AppleLiveTranscript: @unchecked Sendable {
     /// What the take holds at one moment.
     public struct Snapshot: Equatable, Sendable {
@@ -80,18 +81,20 @@ public final class AppleLiveTranscript: @unchecked Sendable {
             return
         }
         if let phrase = open {
-            let startsAfter = start >= phrase.end - Self.tolerance && start > phrase.start
-            // A volatile result only starts later once what is ahead of it is settled.
-            let movedOn = !result.isFinal && start > phrase.start + Self.tolerance
-            if startsAfter || movedOn {
+            let startsLater = !result.isFinal && start > phrase.start + Self.tolerance
+            let isSettled = result.isFinal
+                ? start >= phrase.end - Self.tolerance && start > phrase.start
+                : startsLater && through >= start - Self.tolerance
+            if isSettled {
                 confirm(phrase, upTo: start)
                 open = nil
-            } else if abs(start - phrase.start) <= Self.tolerance
+            } else if startsLater || abs(start - phrase.start) <= Self.tolerance
                         || (start < phrase.end && end > phrase.start + Self.tolerance) {
-                if result.isFinal, !Self.mayRevise(text, phrase.text) {
-                    // It cannot be told from a final that skipped the phrase.
+                let revises = Self.mayRevise(text, phrase.text)
+                if startsLater || (result.isFinal && !revises) {
+                    // It cannot be told from a result that skipped the phrase.
                     irregular = true
-                    unordered.append(phrase.text)
+                    if !revises { unordered.append(phrase.text) }
                 }
                 open = nil
             }
@@ -179,13 +182,19 @@ public final class AppleLiveTranscript: @unchecked Sendable {
         }
     }
 
-    /// Whether a final can be the last word on a phrase: they share a word,
-    /// their first words begin with the same letter, or one of them has none.
+    /// Whether a final can be the last word on a phrase: one begins with the
+    /// other, or they share more than half the words of the longer one.
     private static func mayRevise(_ final: String, _ phrase: String) -> Bool {
         let after = words(final)
         let before = words(phrase)
-        guard let new = after.first?.first, let old = before.first?.first else { return true }
-        return new == old || !Set(after).isDisjoint(with: before)
+        let new = after.joined()
+        let old = before.joined()
+        if new.hasPrefix(old) || old.hasPrefix(new) { return true }
+        var unmatched = before
+        for word in after {
+            if let index = unmatched.firstIndex(of: word) { unmatched.remove(at: index) }
+        }
+        return (before.count - unmatched.count) * 2 > max(after.count, before.count)
     }
 
     private static func words(_ text: String) -> [String] {

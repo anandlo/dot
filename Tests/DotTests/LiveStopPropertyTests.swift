@@ -9,8 +9,9 @@ import XCTest
 /// leaves finals out, pauses for a long time, dies or never finishes, and in
 /// some takes restates words it had already made final. Its volatile ranges end
 /// up to 1.2 s after the words, as the real recognizer's do, and a final starts
-/// where the words do, long after its volatile results after a pause. Whatever
-/// it does, the stop must deliver every spoken word once, taking the audio it
+/// where the words do, long after its volatile results after a pause. Phrases
+/// share their first word at times, and the start of an open phrase can move.
+/// Whatever it does, the stop must deliver every spoken word once, taking the audio it
 /// cannot vouch for from the old path.
 @MainActor
 final class LiveStopPropertyTests: XCTestCase {
@@ -49,6 +50,7 @@ final class LiveStopPropertyTests: XCTestCase {
     private struct Counts {
         var sequences = 0, volatile = 0, finals = 0, empty = 0
         var silent = 0, silentThenFinal = 0, silentAtEnd = 0, respelled = 0
+        var common = 0, moved = 0
         var gaps = 0, contiguous = 0, pauses = 0, lateFinals = 0
         var finished = 0, died = 0, hung = 0, restated = 0, irregular = 0
         var deliveredWithoutRequest = 0, sentTheRest = 0, sentEverything = 0
@@ -88,11 +90,14 @@ final class LiveStopPropertyTests: XCTestCase {
             let start = time + gap
             let length = Double.random(in: 0.5...4, using: &random)
             let number = Int.random(in: 1...4, using: &random)
-            // Each phrase has a first letter of its own.
+            // Each phrase has a first letter of its own, or opens with a word
+            // that others open with too.
             let letter = ["a", "b", "c", "d", "e", "f", "g"][index]
+            let common = number > 1 && Int.random(in: 0..<3, using: &random) == 0
+            if common { counts.common += 1 }
             let words = (0..<number).map { word in
                 Word(
-                    text: "\(letter)\(index)w\(word)",
+                    text: common && word == 0 ? "the" : "\(letter)\(index)w\(word)",
                     middle: start + length * (Double(word) + 0.5) / Double(number)
                 )
             }
@@ -118,6 +123,9 @@ final class LiveStopPropertyTests: XCTestCase {
                 take.results.append(result(" ", final: false, from, phrase.start + 0.05, through: finalized))
                 counts.empty += 1
             }
+            let moves = revisions > 1 && Int.random(in: 0..<8, using: &random) == 0
+            if moves { counts.moved += 1 }
+            let moved = from + (moves ? Double.random(in: 0.15...0.6, using: &random) : 0)
             for revision in 0..<revisions {
                 let full = silent && revision == revisions - 1
                 let shown = full ? phrase.words.count : Int.random(in: 1...phrase.words.count, using: &random)
@@ -126,7 +134,8 @@ final class LiveStopPropertyTests: XCTestCase {
                 take.results.append(result(
                     text.joined(separator: " "),
                     final: false,
-                    from, heard + Double.random(in: 0...1.2, using: &random),
+                    revision == revisions - 1 ? moved : from,
+                    max(moved, heard) + Double.random(in: 0...1.2, using: &random),
                     through: finalized
                 ))
                 counts.volatile += 1
@@ -263,6 +272,7 @@ final class LiveStopPropertyTests: XCTestCase {
             ("volatile", counts.volatile), ("finals", counts.finals), ("empty", counts.empty),
             ("silent", counts.silent), ("silent, then a final at once", counts.silentThenFinal),
             ("silent at the end", counts.silentAtEnd), ("misheard", counts.respelled),
+            ("a word in common", counts.common), ("a start that moved", counts.moved),
             ("gaps", counts.gaps), ("long pauses", counts.pauses), ("late finals", counts.lateFinals),
             ("died", counts.died),
             ("hung", counts.hung), ("irregular", counts.irregular), ("finished", counts.finished),

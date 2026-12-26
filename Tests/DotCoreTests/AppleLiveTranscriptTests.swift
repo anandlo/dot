@@ -107,6 +107,48 @@ final class AppleLiveTranscriptTests: XCTestCase {
         XCTAssertEqual(live.displayText, "Hello. we meet at noon bring the slides")
     }
 
+    /// A word or a first letter in common does not make a final a revision.
+    func testASkippedPhraseIsNotLostToAFinalThatSharesALittleOfIt() {
+        for (skipped, next) in [
+            ("we meet at the office", "Bring the slides."), ("we meet at noon", "Will you come?"),
+            ("the office", "The slides."), ("yes", "You."),
+        ] {
+            let live = transcript()
+            live.record(result(skipped, final: false, 0, 4.8))
+            live.record(result(next, final: true, 4, 6))
+            live.finishedWithoutError()
+            XCTAssertTrue(live.snapshot().isIrregular, "\(skipped), then \(next)")
+            XCTAssertEqual(live.snapshot().samples, 0, "the boundary passed words that were not taken")
+            XCTAssertEqual(live.displayText, "\(skipped) \(next)")
+        }
+    }
+
+    /// The start of a phrase moved although nothing ahead of it was settled.
+    func testAPhraseWhoseStartMovesBeforeItIsSettledIsNotSaidTwice() {
+        let live = transcript()
+        live.record(result("Hello.", final: true, 0, 1))
+        live.record(result("we meet", final: false, 1, 3, through: 1))
+        live.record(result("we meet at noon", final: false, 1.5, 4, through: 1))
+        XCTAssertEqual(live.displayText, "Hello. we meet at noon")
+        live.record(result("We meet at noon.", final: true, 1.5, 4))
+        live.finishedWithoutError()
+        XCTAssertTrue(live.snapshot().isIrregular)
+        XCTAssertEqual(live.snapshot().text, "Hello.")
+        XCTAssertEqual(live.snapshot().samples, samples(1))
+        XCTAssertEqual(live.displayText, "Hello. We meet at noon.")
+    }
+
+    func testAPhraseWhoseStartMovesPastItsFirstRangeIsNotSaidTwice() {
+        let live = transcript()
+        live.record(result("we", final: false, 0, 0.4, through: 0))
+        live.record(result("we meet", final: false, 0.5, 2, through: 0))
+        XCTAssertEqual(live.displayText, "we meet")
+        live.record(result("We meet.", final: true, 0.5, 2))
+        XCTAssertTrue(live.snapshot().isIrregular)
+        XCTAssertEqual(live.snapshot().samples, 0)
+        XCTAssertEqual(live.displayText, "We meet.")
+    }
+
     func testAFinalThatStartsLateAfterAPauseIsTheSamePhrase() {
         let live = transcript()
         live.record(result("see you there", final: false, 0, 21))
@@ -116,7 +158,7 @@ final class AppleLiveTranscriptTests: XCTestCase {
         XCTAssertFalse(live.snapshot().isIrregular)
     }
 
-    /// Real revisions that share no whole word begin with the same letter.
+    /// Real revisions that share no whole word begin with the same letters.
     func testARespelledPhraseIsSaidOnce() {
         for (heard, meant) in [("Ambros?", "Ambrosch?"), ("O!", "Out."), ("...", "Yes."), ("Yes", "?")] {
             let live = transcript()
