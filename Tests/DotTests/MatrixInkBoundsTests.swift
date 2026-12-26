@@ -107,7 +107,7 @@ final class MatrixInkBoundsTests: XCTestCase {
     }
 
     private static func capture(_ content: HUDWaveform) throws -> WindowCapture.Pixels {
-        let bitmap = try MatrixSlideTests.rasterise(
+        let bitmap = try MatrixGridTests.rasterise(
             ZStack {
                 Color(red: 0.04, green: 0.04, blue: 0.05)
                 content.frame(width: canvas.width, height: canvas.height)

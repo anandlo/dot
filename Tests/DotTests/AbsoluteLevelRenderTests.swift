@@ -62,14 +62,14 @@ final class AbsoluteLevelRenderTests: XCTestCase {
 
     @discardableResult
     static func write(_ content: some View, named name: String, to directory: URL, size: CGSize, scale: Int) throws -> (url: URL, hash: String, luminance: Double) {
-        let bitmap = try MatrixSlideTests.rasterise(content, size: size, scale: scale)
+        let bitmap = try MatrixGridTests.rasterise(content, size: size, scale: scale)
         let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]), "\(name) did not encode")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent(name)
         try data.write(to: url, options: .atomic)
         let luminance = meanLuminance(bitmap)
-        print(String(format: "FRAME %@ %@ luminance %.6f", name, MatrixSlideTests.hash(data), luminance))
-        return (url, MatrixSlideTests.hash(data), luminance)
+        print(String(format: "FRAME %@ %@ luminance %.6f", name, MatrixGridTests.hash(data), luminance))
+        return (url, MatrixGridTests.hash(data), luminance)
     }
 
     func testTheFiveStylesAtThreeLoudnesses() throws {
@@ -92,7 +92,7 @@ final class AbsoluteLevelRenderTests: XCTestCase {
                     ceiling: voice.ceiling,
                     reveal: 1
                 )
-                let slug = MatrixSlideTests.slug(visualizer)
+                let slug = MatrixGridTests.slug(visualizer)
                 let frame = try Self.write(
                     view,
                     named: "\(slug)-\(loudness.name)-\(Self.tag).png",
@@ -106,7 +106,7 @@ final class AbsoluteLevelRenderTests: XCTestCase {
             }
         }
         for visualizer in HUDVisualizer.allCases {
-            let slug = MatrixSlideTests.slug(visualizer)
+            let slug = MatrixGridTests.slug(visualizer)
             let quiet = try XCTUnwrap(measured["\(slug)-quiet"])
             let normal = try XCTUnwrap(measured["\(slug)-normal"])
             let loud = try XCTUnwrap(measured["\(slug)-loud"])
@@ -151,7 +151,7 @@ final class AbsoluteLevelRenderTests: XCTestCase {
                 size: Self.canvas,
                 scale: Self.stripScale
             )
-            let bitmap = try MatrixSlideTests.rasterise(view, size: Self.canvas, scale: Self.stripScale)
+            let bitmap = try MatrixGridTests.rasterise(view, size: Self.canvas, scale: Self.stripScale)
             for column in [2, 8, 14, 20, 26] {
                 for row in 0..<4 {
                     let place = (
@@ -159,7 +159,7 @@ final class AbsoluteLevelRenderTests: XCTestCase {
                         y: Double(HUDWaveform.MatrixLattice.centreY(row: row, forHeight: Self.canvas.height))
                     )
                     table.append(String(format: "%d,%.2f,%.2f,%.6f", index, place.x, place.y,
-                                        MatrixSlideTests.luminance(bitmap, at: place, scale: Self.stripScale)))
+                                        MatrixGridTests.luminance(bitmap, at: place, scale: Self.stripScale)))
                 }
             }
             let dots = view.matrixDots(in: Self.canvas)
