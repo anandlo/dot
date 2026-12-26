@@ -570,13 +570,6 @@ final class MatrixRenderTests: XCTestCase {
     /// render: how wide a dot is, how wide the gap between two of them is, and
     /// whether any ink reaches the edge of the canvas, which is where the last
     /// column of the shipped grid was drawn half cut off.
-    ///
-    /// The grid slides, so a frame can hold one column fewer than the lattice
-    /// places: the newest column is born at the right edge at no ink and fades in
-    /// over one pitch of travel, and the frame these renders draw is the one it is
-    /// born on. The count below is therefore the lattice's columns or one fewer,
-    /// and the column that is missing is checked to be the newest one rather than
-    /// an arbitrary one.
     func testTheCompactGridDrawsWholeSeparatedDots() throws {
         let size = Self.compactSize
         let pitch = Double(MatrixLattice.pitch(forHeight: size.height))
@@ -612,7 +605,10 @@ final class MatrixRenderTests: XCTestCase {
                     width: size.width
                 )
                 XCTAssertTrue(
-                    MatrixLattice.isWhole(centre: centre, radius: CGFloat(widest), in: size),
+                    CGRect(origin: .zero, size: size).contains(
+                        CGRect(x: centre.x, y: centre.y, width: 0, height: 0)
+                            .insetBy(dx: -CGFloat(widest), dy: -CGFloat(widest))
+                    ),
                     "cell (\(column), \(row)) at \(centre) would be cut by the canvas"
                 )
                 whole += 1
@@ -665,29 +661,7 @@ final class MatrixRenderTests: XCTestCase {
             runs.last?.start ?? -1,
             runs.last?.end ?? -1
         ))
-        // The newest column is born at the right edge at no ink and fades in over
-        // one pitch of travel, so the frame the test draws can hold one column
-        // fewer than the lattice places: the one being born.
-        XCTAssertTrue(
-            runs.count == cols || runs.count == cols - 1,
-            "the pixels hold \(runs.count) columns of the \(cols) the lattice draws"
-        )
-        if runs.count == cols - 1 {
-            let drawn = voiceView.matrixDots(in: size)
-            let newestColumn = drawn.filter { $0.column == 0 }
-            XCTAssertEqual(newestColumn.count, MatrixLattice.rows, "the newest column is not a whole one")
-            XCTAssertTrue(
-                newestColumn.allSatisfy { $0.edgeFade == 0 },
-                "the missing column is not the newest one, which is at no ink on the frame it is born on"
-            )
-            if let last = runs.last {
-                XCTAssertLessThan(
-                    last.end,
-                    Double(newest.x) - widest,
-                    "the missing column is not the newest one"
-                )
-            }
-        }
+        XCTAssertEqual(runs.count, cols, "the pixels do not hold every column of the lattice")
         if let first = runs.first, let last = runs.last {
             // The antialiased edge of a dot is a pixel wide at this scale and a
             // run starts on the first sample above the ink threshold, so the ink

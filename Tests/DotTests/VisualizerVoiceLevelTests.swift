@@ -143,35 +143,23 @@ final class VisualizerVoiceLevelTests: XCTestCase {
         XCTAssertEqual(HUDWaveform.MatrixLattice.displayExponent(forVoice: 1), 1.20, accuracy: 1e-12)
 
         // The dots of a frame take their level from the meter's sample at their
-        // own tick, and a tick the history does not hold reads quiet.
+        // own offset, and an offset the history does not hold reads quiet.
         let history: [Double] = [0.0, 0.1, 0.3, 0.5, 0.9]
-        XCTAssertEqual(
-            HUDWaveform.MatrixLattice.voiceLevel(sampleTick: 4, history: history, writtenSamples: 5),
-            0.9,
-            accuracy: 1e-12
-        )
-        XCTAssertEqual(
-            HUDWaveform.MatrixLattice.voiceLevel(sampleTick: 0, history: history, writtenSamples: 5),
-            0.0,
-            accuracy: 1e-12
-        )
-        XCTAssertEqual(
-            HUDWaveform.MatrixLattice.voiceLevel(sampleTick: -2, history: history, writtenSamples: 5),
-            0,
-            accuracy: 1e-12
-        )
-        XCTAssertEqual(
-            HUDWaveform.MatrixLattice.voiceLevel(sampleTick: 4, history: history, writtenSamples: nil),
-            0,
-            accuracy: 1e-12
-        )
+        for (offset, written, level) in [(0, 5, 0.9), (4, 5, 0.0), (6, 7, 0.0), (0, nil, 0.0)] as [(Int, Int?, Double)] {
+            XCTAssertEqual(
+                HUDWaveform.MatrixLattice.voiceLevel(offset: offset, history: history, writtenSamples: written),
+                level,
+                accuracy: 1e-12,
+                "offset \(offset)"
+            )
+        }
     }
 
-    /// The still lattice (Reduce Motion) draws its bands by offset from the
-    /// newest sample, so it must read the voice of that same offset: the newest
-    /// column is the newest sample and a column whose own sample was quiet stays
-    /// at the rest exponent.
-    func testTheStillLatticeReadsTheVoiceOfItsOwnColumn() throws {
+    /// The grid draws its bands by offset from the newest sample, so it must
+    /// read the voice of that same offset: the newest column is the newest
+    /// sample and a column whose own sample was quiet stays at the rest
+    /// exponent.
+    func testEveryColumnReadsTheVoiceOfItsOwnSample() throws {
         let size = CGSize(width: 323.5, height: 26)
         let length = VoiceMeter.historyLength
         var history = [Double](repeating: 0, count: length)
@@ -187,15 +175,12 @@ final class VisualizerVoiceLevelTests: XCTestCase {
             in: size,
             history: history,
             spectrumHistory: spectrum,
-            phase: 0,
-            time: 0,
-            reduceMotion: true,
             writtenSamples: 50
         )
         let columns = Dictionary(grouping: dots, by: \.column)
-        XCTAssertGreaterThanOrEqual(columns.keys.max() ?? 0, 2, "the still grid drew too few columns")
+        XCTAssertGreaterThanOrEqual(columns.keys.max() ?? 0, 2, "the grid drew too few columns")
 
-        let newest = try XCTUnwrap(columns[0], "the still grid drew no column 0")
+        let newest = try XCTUnwrap(columns[0], "the grid drew no column 0")
         XCTAssertEqual(newest.count, HUDWaveform.MatrixLattice.rows)
         for dot in newest {
             XCTAssertEqual(dot.energy, 0.6, accuracy: 1e-12, "column 0 row \(dot.row) band")
@@ -207,7 +192,7 @@ final class VisualizerVoiceLevelTests: XCTestCase {
         }
 
         // Column 2 reads offset 4, a sample the meter held at zero.
-        let quiet = try XCTUnwrap(columns[2], "the still grid drew no column 2")
+        let quiet = try XCTUnwrap(columns[2], "the grid drew no column 2")
         XCTAssertEqual(quiet.count, HUDWaveform.MatrixLattice.rows)
         for dot in quiet {
             XCTAssertEqual(dot.energy, 0.6, accuracy: 1e-12, "column 2 row \(dot.row) band")
@@ -220,9 +205,6 @@ final class VisualizerVoiceLevelTests: XCTestCase {
             in: size,
             history: history,
             spectrumHistory: spectrum,
-            phase: 0,
-            time: 0,
-            reduceMotion: true,
             writtenSamples: nil
         )
         XCTAssertEqual(still.count, dots.count)
