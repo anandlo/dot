@@ -89,7 +89,8 @@ final class StopResponseTests: XCTestCase {
             ledger: TranscriptLedger,
             deviceUID: String? = nil,
             book: [String: MicrophoneCalibration],
-            providerText: String = "tail words"
+            providerText: String = "tail words",
+            finishLive: (@MainActor (Int) async -> AppleLiveFinish)? = nil
         ) -> StopHandoff {
             self.hud = hud
             if var take = recording {
@@ -99,6 +100,7 @@ final class StopResponseTests: XCTestCase {
             return StopHandoff(
                 hud: hud,
                 ledger: ledger,
+                finishLive: finishLive,
                 liveTask: live,
                 capturedBook: book,
                 currentBook: { [weak self] in self?.book ?? [:] },
@@ -291,7 +293,8 @@ final class StopResponseTests: XCTestCase {
         XCTAssertEqual(host.state, "working")
         XCTAssertFalse(host.menuRecording)
         XCTAssertTrue(host.live?.isCancelled ?? false)
-        XCTAssertTrue(host.deliveries.isEmpty)
+        XCTAssertEqual(host.deliveries.map(\.text), ["live words"], "the words waited for the microphone to be learned")
+        XCTAssertTrue(host.book.isEmpty)
         XCTAssertEqual(host.providerCalls, 0)
         guard let menuEvent = host.event("markMenuNotRecording"),
               let observeIndex = host.events.firstIndex(where: { $0.name == "observe" }),
@@ -426,6 +429,62 @@ final class StopResponseTests: XCTestCase {
         XCTAssertEqual(host.deletions, ["abandon"])
         XCTAssertTrue(host.deliveries.isEmpty)
         XCTAssertEqual(host.providerCalls, 0)
+    }
+
+    /// The request is trimmed with the floor of the take it belongs to, so the
+    /// take is learned before it is sent.
+    func testTheMicrophoneIsLearnedBeforeATailIsSent() async {
+        _ = NSApplication.shared
+        let hud = HUD(offscreen: true)
+        defer { hud.hide() }
+        let host = Host()
+        defer { host.releaseAll() }
+        host.calibrationGate.open()
+        host.providerGate.open()
+        host.providerError = ProviderError.transport("offline")
+        let handoff = host.makeHandoff(
+            hud: hud,
+            recording: Recorder.Recording(samples: speech(seconds: 1), duration: 1, peakDBFS: -6),
+            ledger: TranscriptLedger(commitSeconds: 1),
+            deviceUID: "device",
+            book: [:]
+        )
+
+        await awaitFinish(host.perform(handoff))
+
+        XCTAssertEqual(host.deletions, ["fail"])
+        XCTAssertFalse(host.book.isEmpty)
+        XCTAssertEqual(
+            host.events.map(\.name).filter { ["observe", "applyCalibration", "transcribe", "fail"].contains($0) },
+            ["observe", "applyCalibration", "transcribe", "fail"]
+        )
+    }
+
+    /// The words of a live session are only known once it has finished, so the
+    /// stop may not decide from the ledger it held at the press.
+    func testTheStopDecidesFromTheLedgerTheFinishedSessionLeft() async {
+        _ = NSApplication.shared
+        let hud = HUD(offscreen: true)
+        defer { hud.hide() }
+        let host = Host()
+        defer { host.releaseAll() }
+        host.providerGate.open()
+        let samples = speech(seconds: 1)
+        let handoff = host.makeHandoff(
+            hud: hud,
+            recording: Recorder.Recording(samples: samples, duration: 1, peakDBFS: -6),
+            ledger: TranscriptLedger(commitSeconds: 1),
+            book: [:],
+            finishLive: { count in
+                AppleLiveFinish(outcome: .finished, text: "live words", coveredSamples: count)
+            }
+        )
+
+        await awaitFinish(host.perform(handoff))
+
+        XCTAssertEqual(host.deliveries.map(\.text), ["live words"])
+        XCTAssertEqual(host.deliveries.map(\.source), [.complete])
+        XCTAssertEqual(host.providerCalls, 0, "the take was sent again")
     }
 
     func testCompleteCoverageUsesTheCapturedLedgerSnapshot() async {

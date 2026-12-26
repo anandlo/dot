@@ -222,4 +222,92 @@ final class AppleSpeechLiveE2ETests: XCTestCase {
             "the final preview did not resemble the one-shot result"
         )
     }
+
+    private struct Differential: Encodable {
+        let file: String
+        let seconds: Double
+        let outcome: String
+        let wait_ms: Int
+        let finals: Int
+        let finals_taken: Int
+        let results: Int
+        let longest_gap_ms: Int
+        let delivered_words: Int
+        let final_words: Int
+        let delivered_equals_finals: Bool
+        let delivered: String
+        let finals_joined: String
+    }
+
+    /// A take from a file, in real time and with no sound played: the text the
+    /// stop would deliver is the recognizer's own finals, joined.
+    func testARealTakeIsDeliveredAsTheRecognizersOwnFinals() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let list = environment["DOT_APPLE_LIVE_WAVS"], let directory = environment["DOT_APPLE_LIVE_E2E_DIR"] else {
+            throw XCTSkip("DOT_APPLE_LIVE_WAVS and DOT_APPLE_LIVE_E2E_DIR are not set")
+        }
+        guard #available(macOS 26.0, *) else { throw XCTSkip("the streaming transcriber needs macOS 26") }
+        let folder = URL(fileURLWithPath: directory, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        for path in list.split(separator: ",").map(String.init) {
+            let samples = try WAVWriter.samples(in: Data(contentsOf: URL(fileURLWithPath: path)))
+            let store = AudioSampleStore()
+            let results = Box<[AppleLiveSpeechResult]>([])
+            let session = AppleSpeechLiveSession(
+                engine: AppleSpeechStreamingEngine(),
+                source: store,
+                isCurrent: { true },
+                onResult: { results.append($0) },
+                onTermination: { _ in }
+            )
+            try await session.start(localeIdentifier: "en_US")
+
+            let slice = WAVSpec.sampleRate / 10
+            let began = ContinuousClock.now
+            var offset = 0
+            while offset < samples.count {
+                let upper = min(offset + slice, samples.count)
+                try await Task.sleep(until: began.advanced(by: .seconds(Double(upper) / 16_000)), clock: .continuous)
+                store.append(contentsOf: Array(samples[offset..<upper]))
+                offset = upper
+            }
+
+            let stopped = ContinuousClock.now
+            let finish = await session.finish(sampleCount: samples.count) {
+                try? await Task.sleep(for: .seconds(6))
+            }
+            let wait = ContinuousClock.now - stopped
+            let ledger = await StopResponse.ledger(
+                after: finish, from: TranscriptLedger(commitSeconds: 30), sampleCount: samples.count
+            )
+            let delivered = await StopResponse.completeReuse(ledger: ledger, sampleCount: samples.count) ?? ""
+            let finals = TranscriptLedger.join(results.get().filter(\.isFinal).map(\.text))
+            let count = results.get().filter(\.isFinal).count
+            let row = Differential(
+                file: path,
+                seconds: Double(samples.count) / 16_000,
+                outcome: finish.outcome.rawValue,
+                wait_ms: Int(wait.components.seconds * 1000 + wait.components.attoseconds / 1_000_000_000_000_000),
+                finals: count,
+                finals_taken: finish.finals,
+                results: results.get().count,
+                longest_gap_ms: finish.longestGapSamples / 16,
+                delivered_words: delivered.split(separator: " ").count,
+                final_words: finals.split(separator: " ").count,
+                delivered_equals_finals: delivered == finals,
+                delivered: delivered,
+                finals_joined: finals
+            )
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let name = URL(fileURLWithPath: path).deletingLastPathComponent().lastPathComponent
+                + "-" + URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+            try encoder.encode(row).write(to: folder.appendingPathComponent("differential-\(name).json"))
+            print("DIFFERENTIAL \(name) outcome=\(row.outcome) wait_ms=\(row.wait_ms) finals=\(row.finals) delivered_words=\(row.delivered_words) final_words=\(row.final_words) equal=\(row.delivered_equals_finals)")
+
+            XCTAssertEqual(finish.outcome, .finished, path)
+            XCTAssertEqual(delivered, finals, path)
+        }
+    }
 }

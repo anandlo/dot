@@ -59,6 +59,9 @@ enum StopDeliverySource {
 struct StopHandoff {
     let hud: HUD
     let ledger: TranscriptLedger
+    /// Finishes the live session of a take that had one, given the take's sample
+    /// count, and says what it left.
+    var finishLive: (@MainActor (Int) async -> AppleLiveFinish)? = nil
     let liveTask: Task<Void, Never>?
     let capturedBook: [String: MicrophoneCalibration]
     let currentBook: () -> [String: MicrophoneCalibration]
@@ -204,64 +207,72 @@ enum StopResponse {
         handoff.abandon()
     }
 
-    /// The stop's work after the take is drained: what it still owes, and how
-    /// the words get to the card.
+    /// The stop's work after the take is drained: the words, and then what the
+    /// take teaches its microphone. The words never wait for the lesson.
     private static func finish(
         _ handoff: StopHandoff,
         recording: Recorder.Recording
     ) async {
-        let samples = recording.sampleCount
-        // The device the take's calibration belongs to. A take that ran on two
-        // devices has no single microphone to teach.
-        let deviceUID = AppDelegate.calibrationTarget(for: recording)
         guard mayContinue(handoff) else {
             drop(handoff)
             return
         }
+        var learned = false
+        await deliverWords(handoff, recording: recording, learned: &learned)
+        if !learned {
+            await learn(handoff, from: recording)
+        }
+    }
 
-        // A nil device has no entry in the book. The old learn path did
-        // nothing in that case, so the scan is skipped entirely.
-        if deviceUID != nil,
-           let learning = await handoff.observe(
-               recording.samples,
-               recording.peakDBFS,
-               deviceUID,
-               handoff.capturedBook,
-               Date()
-           ) {
+    /// Settles what the stop still owes and gets the words to the card.
+    ///
+    /// - Parameter learned: set when the take was learned on the way, ahead of
+    ///   a request that is trimmed with what it taught.
+    private static func deliverWords(
+        _ handoff: StopHandoff,
+        recording: Recorder.Recording,
+        learned: inout Bool
+    ) async {
+        let samples = recording.sampleCount
+        var ledger = handoff.ledger
+        // A live session has its words only once it has finished, so the ledger
+        // is read after that and not as it was at the press.
+        if let finishLive = handoff.finishLive {
+            let live = await finishLive(samples)
             guard mayContinue(handoff) else {
                 drop(handoff)
                 return
             }
-            let currentBook = handoff.currentBook()
-            if let finalBook = Self.calibrationBookAfterObservation(
-                capturedBook: handoff.capturedBook,
-                currentBook: currentBook,
-                deviceUID: deviceUID,
-                learning: learning
-            ),
-               finalBook != currentBook,
-               let entry = MicrophoneCalibrationBook.calibration(
-                   for: deviceUID,
-                   in: finalBook
-               ) {
-                handoff.applyCalibration(finalBook, entry)
+            ledger = Self.ledger(after: live, from: handoff.ledger, sampleCount: samples)
+            // A session that covered the take and made no words of it. Sound
+            // without words gets the old path; a silent take is answered as a
+            // provider that heard nothing.
+            if ledger.committedSamples >= samples, ledger.committedText.isEmpty {
+                let hasSpeech = await StopTailWork.scanUncoveredSpeech(
+                    in: recording.samples,
+                    uncoveredCount: samples
+                )
+                guard mayContinue(handoff) else {
+                    drop(handoff)
+                    return
+                }
+                guard hasSpeech else {
+                    handoff.clearLedger()
+                    handoff.fail(ProviderError.noSpeech)
+                    return
+                }
+                ledger = handoff.ledger
             }
         }
 
-        guard mayContinue(handoff) else {
-            drop(handoff)
-            return
-        }
-
-        if let covered = Self.completeReuse(ledger: handoff.ledger, sampleCount: samples) {
+        if let covered = Self.completeReuse(ledger: ledger, sampleCount: samples) {
             handoff.clearLedger()
             handoff.deliver(covered, .complete, samples)
             return
         }
 
-        let lastTranscribed = handoff.ledger.provisional?.endSample
-            ?? handoff.ledger.committedSamples
+        let lastTranscribed = ledger.provisional?.endSample
+            ?? ledger.committedSamples
         let uncoveredCount = max(0, samples - lastTranscribed)
         // The scan reads the uncovered tail frame by frame, so it runs off the
         // main actor beside the trim. The card's owner is checked again after
@@ -277,7 +288,7 @@ enum StopResponse {
 
         // The display text join happens only in the branch that reuses it.
         if handoff.liveTask != nil, !uncoveredHasSpeech {
-            let candidate = handoff.ledger.displayText
+            let candidate = ledger.displayText
             if Self.shouldReuseLiveCandidate(
                 liveTaskExists: true,
                 uncoveredHasSpeech: uncoveredHasSpeech,
@@ -289,12 +300,23 @@ enum StopResponse {
             }
         }
 
-        handoff.clearLedger()
-        switch Self.tailPlan(
-            ledger: handoff.ledger,
+        let plan = Self.tailPlan(
+            ledger: ledger,
             sampleCount: samples,
             uncoveredHasSpeech: uncoveredHasSpeech
-        ) {
+        )
+        // The request is trimmed with the floor of this microphone, which this
+        // take may be the first to teach.
+        if case .send = plan {
+            learned = true
+            await learn(handoff, from: recording)
+            guard mayContinue(handoff) else {
+                drop(handoff)
+                return
+            }
+        }
+        handoff.clearLedger()
+        switch plan {
         case .alreadyFinal(let text):
             handoff.deliver(text, .complete, samples)
         case .send(let range, let prefix):
@@ -314,13 +336,48 @@ enum StopResponse {
                     drop(handoff)
                     return
                 }
-                let fallback = handoff.ledger.displayText
+                let fallback = ledger.displayText
                 if !fallback.isEmpty {
                     handoff.deliver(fallback, .fallback, samples)
                 } else {
                     handoff.fail(error)
                 }
             }
+        }
+    }
+
+    /// Folds the take into what is known about the microphone that recorded it.
+    ///
+    /// A stop that already has its words runs it after delivering them. The card
+    /// may belong to a newer take by then, which changes nothing about this
+    /// one's audio, so only a quit or a cancelled stop keeps it out of the book.
+    private static func learn(_ handoff: StopHandoff, from recording: Recorder.Recording) async {
+        // A take that ran on two devices has no single microphone to teach, and
+        // a nil device has no entry in the book, so the scan is skipped.
+        guard let deviceUID = AppDelegate.calibrationTarget(for: recording),
+              !handoff.isTerminating(), !Task.isCancelled,
+              let learning = await handoff.observe(
+                  recording.samples,
+                  recording.peakDBFS,
+                  deviceUID,
+                  handoff.capturedBook,
+                  Date()
+              ),
+              !handoff.isTerminating(), !Task.isCancelled
+        else { return }
+        let currentBook = handoff.currentBook()
+        if let finalBook = Self.calibrationBookAfterObservation(
+            capturedBook: handoff.capturedBook,
+            currentBook: currentBook,
+            deviceUID: deviceUID,
+            learning: learning
+        ),
+           finalBook != currentBook,
+           let entry = MicrophoneCalibrationBook.calibration(
+               for: deviceUID,
+               in: finalBook
+           ) {
+            handoff.applyCalibration(finalBook, entry)
         }
     }
 
@@ -343,6 +400,19 @@ enum StopResponse {
             isTerminating: isTerminating,
             isCancelled: isCancelled
         ) == .deliver && ownsCard
+    }
+
+    /// The ledger once a live session has finished: its confirmed words are
+    /// committed up to the sample they account for.
+    static func ledger(
+        after live: AppleLiveFinish,
+        from ledger: TranscriptLedger,
+        sampleCount: Int
+    ) -> TranscriptLedger {
+        var settled = ledger
+        let covered = min(live.coveredSamples, sampleCount)
+        if covered > 0 { settled.commit(range: 0..<covered, text: live.text) }
+        return settled
     }
 
     /// Text that already covers every sample, so the stop owes no request.
