@@ -2113,11 +2113,15 @@ enum VisualizerCGRenderer {
             in: size,
             history: frame.history,
             spectrumHistory: frame.spectrumHistory,
+            phase: frame.phase,
+            time: frame.effectiveTime,
+            reduceMotion: frame.reduceMotion,
             writtenSamples: frame.writtenSamples
         )
 
         lut.withUnsafeBufferPointer { lutBuf in
             for dot in dots {
+                guard dot.edgeFade > 0 else { continue }
                 let cx = Double(dot.centre.x) * scaleD
                 let cy = Double(dot.centre.y) * scaleD
                 let rPx = Double(dot.radius) * scaleD
@@ -2132,11 +2136,11 @@ enum VisualizerCGRenderer {
                 let maxY = min(height - 1, Int(ceil(cy + outerR)))
                 guard minX <= maxX, minY <= maxY else { continue }
 
-                let fA = floorOpacity
+                let fA = floorOpacity * dot.edgeFade
                 let fR = floorTint.red * fA
                 let fG = floorTint.green * fA
                 let fB = floorTint.blue * fA
-                let litAlpha = dot.reveal
+                let litAlpha = dot.reveal * dot.edgeFade
 
                 if litAlpha > 0.002 {
                     let clampedDisplay = min(1.0, max(0.0, dot.display))

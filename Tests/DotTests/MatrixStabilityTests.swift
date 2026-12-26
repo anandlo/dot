@@ -7,11 +7,15 @@ import XCTest
 /// The lattice the drawing owns; see ``HUDWaveform/MatrixLattice``.
 private typealias MatrixLattice = HUDWaveform.MatrixLattice
 
-/// The Matrix does not flash, draws one picture from one feed, and its ring
-/// has a sample for every tick of the meter.
+/// The Matrix holds one measurement per dot for the whole of its travel.
 ///
-/// The owner reported the grid as "many jerky and flashing dots", so a fixed
-/// place must not switch its lamp on and off on a voice or on a steady sound.
+/// The owner reported the grid as "many jerky and flashing dots". Two of the
+/// causes are arithmetic. A column read its band by how far back the pair was from
+/// the meter's newest sample, and that distance is even on one frame and odd on the
+/// next, so the same place on the canvas presented two different measurements on
+/// alternate frames. And a dot's lamp was switched on across a tenth of a warped
+/// range, so a cell near the threshold went from nearly nothing to nearly a lamp
+/// between two frames.
 @MainActor
 final class MatrixStabilityTests: XCTestCase {
     override func setUp() {
@@ -27,6 +31,92 @@ final class MatrixStabilityTests: XCTestCase {
     fileprivate static let step: Double = 1.0 / 60
     /// Where the recorded runs start: the first syllable, so a run is speech.
     fileprivate static var speech: Double { DictationScript.speechStart }
+
+    // MARK: - One specimen per dot
+
+    /// A dot is drawn with the measurement it was born with, on every frame of its
+    /// travel.
+    private func assertOneSpecimenPerDot(steady: Bool) throws {
+        let frames = steady
+            ? Self.steadyFrames(seconds: Self.seconds)
+            : Self.frames(from: VisualizerFeed(), startingAt: Self.speech, seconds: Self.seconds)
+        XCTAssertGreaterThan(frames.count, 170, "the run is too short to measure")
+
+        var firstReading: [String: (energy: Double, frame: Int)] = [:]
+        var changes: Int = 0
+        var drawn = 0
+        for (index, frame) in frames.enumerated() {
+            for dot in frame.dots(in: Self.canvas) {
+                drawn += 1
+                let key = "\(dot.sampleTick):\(dot.row)"
+                if let first = firstReading[key] {
+                    if first.energy.bitPattern != dot.energy.bitPattern {
+                        changes += 1
+                        if changes <= 5 {
+                            print(String(format: "B6.1 CHANGE specimen %@ frame %d %.17g -> %.17g",
+                                         key, index, first.energy, dot.energy))
+                        }
+                    }
+                } else {
+                    firstReading[key] = (dot.energy, index)
+                }
+            }
+        }
+        print(String(
+            format: "B6.1 %@: %d frames, %d dots drawn, %d specimens, %d readings that changed",
+            steady ? "steady" : "script", frames.count, drawn, firstReading.count, changes
+        ))
+        XCTAssertGreaterThan(drawn, 1000, "the run drew too few dots to measure")
+        XCTAssertEqual(changes, 0, "a dot changed its measurement while it was on the canvas")
+    }
+
+    func testADotReadsOneSpecimenForItsWholeLife() throws {
+        try assertOneSpecimenPerDot(steady: false)
+        try assertOneSpecimenPerDot(steady: true)
+    }
+
+    /// The rule the stamps replace does alternate, and this is the measurement.
+    ///
+    /// A ring built without stamps is read by position, which is the rule every
+    /// style had before the stamps: the same specimen is then drawn from two
+    /// adjacent ring entries on alternate frames. The test is the record of the
+    /// defect rather than a guard on the fix.
+    func testThePositionalRuleAlternatesEveryFrame() throws {
+        // A ring whose neighbouring entries are plainly different, so the rule can
+        // be seen at all: the demonstration's own bands are equal on many adjacent
+        // ticks, which hides the alternation it is meant to show.
+        let ring = (0..<VoiceMeter.historyLength).map { index in
+            let band = index % 2 == 0 ? 0.20 : 0.80
+            return AudioSpectrumFrame(bands: (band, band, band, band, band))
+        }
+        var readings: [Int: [Double]] = [:]
+        for step in 0..<120 {
+            let time = 1.0 + Double(step) / 60
+            let view = HUDWaveform(
+                visualizer: .matrix,
+                halfHeights: [],
+                history: [Double](repeating: 0.5, count: VoiceMeter.historyLength),
+                spectrumHistory: ring,
+                phase: 0,
+                time: time,
+                ceiling: 1
+            )
+            for dot in view.matrixDots(in: Self.canvas) {
+                readings[dot.sampleTick, default: []].append(dot.energy)
+            }
+        }
+        var alternating = 0
+        var measured = 0
+        for (_, values) in readings where values.count >= 4 {
+            measured += 1
+            for index in 1..<values.count where values[index].bitPattern != values[index - 1].bitPattern {
+                alternating += 1
+            }
+        }
+        print("B6.1 positional rule: \(measured) specimens followed, \(alternating) frame-to-frame readings that changed")
+        XCTAssertGreaterThan(measured, 20, "the positional rule was not measured")
+        XCTAssertGreaterThan(alternating, 20, "the positional rule did not alternate, so nothing was measured")
+    }
 
     // MARK: - No flashing
 
@@ -121,6 +211,7 @@ final class MatrixStabilityTests: XCTestCase {
             XCTAssertGreaterThan(tileDots.count, 20, "the tile drew nothing at \(moment) s")
             XCTAssertEqual(tileDots.count, islandDots.count, "the two surfaces drew a different number of dots")
             for (left, right) in zip(tileDots, islandDots) {
+                XCTAssertEqual(left.sampleTick, right.sampleTick, "a dot holds a different pair")
                 XCTAssertEqual(left.column, right.column, "a dot stands in a different column")
                 XCTAssertEqual(left.row, right.row, "a dot draws a different band")
                 XCTAssertEqual(Double(left.centre.x).bitPattern, Double(right.centre.x).bitPattern, "a dot is at a different x")
@@ -129,12 +220,90 @@ final class MatrixStabilityTests: XCTestCase {
                 XCTAssertEqual(left.display.bitPattern, right.display.bitPattern, "a dot's lamp is a different value")
                 XCTAssertEqual(left.reveal.bitPattern, right.reveal.bitPattern, "a dot's reveal is a different value")
             }
-            let left = try MatrixGridTests.rasterise(tile, size: size, scale: 2)
-            let right = try MatrixGridTests.rasterise(island, size: size, scale: 2)
+            let left = try MatrixSlideTests.rasterise(tile, size: size, scale: 2)
+            let right = try MatrixSlideTests.rasterise(island, size: size, scale: 2)
             let difference = Self.maximumChannelDifference(left, right)
             print("B6.3 t\(moment) s: \(tileDots.count) dots, maximum channel difference \(difference)")
             XCTAssertEqual(difference, 0, "the tile and the island draw different pixels at \(moment) s")
         }
+    }
+
+    // MARK: - The specular is not a clock
+
+    /// A dot's shine follows its measurement, not its age.
+    ///
+    /// The old crossed glint depended on how recently a dot had been born. The
+    /// specular core is now a fixed mix of the peak and specular stops at the
+    /// dot's display value, so a steady voice gives every dot of one band the
+    /// same core wherever it is on the row.
+    func testSpecularCoreDoesNotDependOnAge() throws {
+        let frames = Self.steadyFrames(seconds: Self.seconds, band: 0.95)
+        let samples = frames[frames.count / 2].dots(in: Self.canvas).map(\.sampleTick)
+        let tracked = try XCTUnwrap(samples.min(), "the frame drew no dot")
+
+        var ages: [Double] = []
+        var displays: [Double] = []
+        var reveals: [Double] = []
+        for frame in frames {
+            guard let dot = frame.dots(in: Self.canvas).first(where: { $0.sampleTick == tracked && $0.row == 2 })
+            else { continue }
+            ages.append(dot.age)
+            displays.append(dot.display)
+            reveals.append(dot.reveal)
+        }
+        XCTAssertGreaterThan(displays.count, 8, "the dot's travel was not followed")
+        XCTAssertGreaterThan(ages.last ?? 0, 0.25, "the dot never grew old")
+        let display = displays[0]
+        let reveal = reveals[0]
+        for (index, value) in displays.enumerated() {
+            XCTAssertEqual(value.bitPattern, display.bitPattern,
+                           String(format: "the core changed with age at %.3f s", ages[index]))
+            XCTAssertEqual(reveals[index].bitPattern, reveal.bitPattern,
+                           String(format: "the lamp changed with age at %.3f s", ages[index]))
+        }
+        print("B6.4 steady core " + String(format: "%.4f", display) + " over "
+              + String(format: "%d", displays.count) + " frames")
+    }
+
+    // MARK: - One bad column
+
+    /// A column the ring does not hold is skipped, not the end of the walk.
+    func testOneOutOfRangeColumnDoesNotHideTheRest() throws {
+        let frames = Self.frames(from: VisualizerFeed(), startingAt: Self.speech, seconds: Self.seconds)
+        let frame = frames[frames.count / 2]
+        let whole = HUDWaveform(
+            visualizer: .matrix,
+            halfHeights: [],
+            history: frame.history,
+            spectrumHistory: frame.spectrum,
+            phase: frame.phase,
+            time: frame.time,
+            ceiling: 1
+        ).matrixDots(in: Self.canvas)
+        let columns = Set(whole.map(\.column))
+        XCTAssertGreaterThan(columns.count, 8, "the grid is too narrow to measure")
+
+        let middle = (columns.max() ?? 0) / 2
+        let sample = try XCTUnwrap(whole.first { $0.column == middle }?.sampleTick, "the middle column drew nothing")
+        var ring = frame.spectrum
+        let victim = try XCTUnwrap(ring.firstIndex { $0.sample == sample }, "the ring does not hold the middle column")
+        ring[victim].sample = sample - 1
+        let holed = HUDWaveform(
+            visualizer: .matrix,
+            halfHeights: [],
+            history: frame.history,
+            spectrumHistory: ring,
+            phase: frame.phase,
+            time: frame.time,
+            ceiling: 1
+        ).matrixDots(in: Self.canvas)
+
+        let holedColumns = Set(holed.map(\.column))
+        print(String(format: "B6.5 columns whole %d, with column %d missing %d",
+                     columns.count, middle, holedColumns.count))
+        XCTAssertFalse(holedColumns.contains(middle), "the hole was not made")
+        XCTAssertEqual(holedColumns.count, columns.count - 1, "the missing column took its neighbours with it")
+        XCTAssertTrue(holedColumns.contains(columns.max() ?? 0), "the columns behind the hole were dropped")
     }
 
     // MARK: - The smoothing ladder
@@ -142,8 +311,8 @@ final class MatrixStabilityTests: XCTestCase {
     /// The two times the grid's bands are filtered at, measured against each other.
     ///
     /// The card ships 0.014 s on a rise and 0.030 s on a fall. The measure of a
-    /// place's light is the ink the drawing gives its dot: `reveal * display`,
-    /// summed over the five rows of a column. Nothing is chosen here.
+    /// place's light is the ink the drawing gives its dot: `reveal * display *
+    /// edgeFade`, summed over the five rows of a column. Nothing is chosen here.
     func testTheSmoothingLadder() throws {
         let pairs: [(rise: Double, fall: Double)] = [
             (0.014, 0.030), (0.014, 0.060), (0.014, 0.100), (0.014, 0.160),
@@ -165,7 +334,7 @@ final class MatrixStabilityTests: XCTestCase {
                         guard let dot = frame.dots(in: Self.canvas)
                             .first(where: { $0.column == column && $0.row == row })
                         else { continue }
-                        inks.append(dot.reveal * dot.display)
+                        inks.append(dot.reveal * dot.display * dot.edgeFade)
                         reveals.append(dot.reveal)
                     }
                     guard inks.count > 60 else { continue }
@@ -195,7 +364,7 @@ final class MatrixStabilityTests: XCTestCase {
             for frame in after {
                 var columns: [Int: Double] = [:]
                 for dot in frame.dots(in: Self.canvas) {
-                    columns[dot.column, default: 0] += dot.reveal * dot.display
+                    columns[dot.column, default: 0] += dot.reveal * dot.display * dot.edgeFade
                 }
                 dimmestMean = min(dimmestMean, columns.isEmpty ? 0 : columns.values.reduce(0, +) / Double(columns.count))
                 darkest = min(darkest, columns.values.min() ?? 0)
@@ -268,13 +437,20 @@ final class MatrixStabilityTests: XCTestCase {
         XCTAssertEqual(ring.last?.sample, meter.writtenSamples - 1, "the newest stamp is not the meter's newest sample")
         XCTAssertEqual(stampAfter - stampBefore, afterGap - beforeGap,
                        "the ring did not gain exactly the samples the meter closed across the stall")
-        // Every column of the grid is drawn after the stall.
+        // Every column the frame walks finds its measurement.
         let frame = Frame(time: 3, phase: meter.phase, history: meter.orderedHistory, spectrum: ring)
-        XCTAssertEqual(
-            frame.dots(in: Self.canvas).count,
-            MatrixLattice.columnCount(for: Self.canvas) * MatrixLattice.rows,
-            "a column of the grid is missing"
+        let newest = MatrixLattice.newestPairTick(
+            clock: Double(ring.last?.sample ?? 0) + min(max(meter.phase, 0), 1),
+            tick: ring.last?.sample ?? 0
         )
+        var misses = 0
+        for column in 0..<MatrixLattice.columnLimit(for: Self.canvas) {
+            let sample = newest - column * MatrixLattice.ticksPerPitch
+            if MatrixLattice.offset(ofStamp: sample, in: ring) == nil { misses += 1 }
+        }
+        print(String(format: "B6.6 gap %.2f s: %d columns, %d without a measurement", gap, MatrixLattice.columnLimit(for: Self.canvas), misses))
+        XCTAssertEqual(misses, 0, "a column of the grid has no measurement")
+        XCTAssertGreaterThan(frame.dots(in: Self.canvas).count, 100, "the grid drew nothing")
     }
 
     func testAStallLeavesNoHoleInTheGrid() throws {
@@ -383,7 +559,7 @@ final class MatrixStabilityTests: XCTestCase {
                 }) else { return 0 }
                 var columns: [Int: Double] = [:]
                 for dot in frame.dots(in: Self.canvas) where dot.column < 3 {
-                    columns[dot.column, default: 0] += dot.reveal * dot.display
+                    columns[dot.column, default: 0] += dot.reveal * dot.display * dot.edgeFade
                 }
                 return columns.values.isEmpty ? 0 : columns.values.reduce(0, +) / Double(columns.count)
             }
@@ -422,7 +598,7 @@ final class MatrixStabilityTests: XCTestCase {
             var previous: [Double?] = Array(repeating: nil, count: points.count)
             var lastSign: [Double] = Array(repeating: 0, count: points.count)
             for frame in frames {
-                let bitmap = try MatrixGridTests.rasterise(frame.waveform, size: Self.canvas, scale: scale)
+                let bitmap = try MatrixSlideTests.rasterise(frame.waveform, size: Self.canvas, scale: scale)
                 for (index, point) in points.enumerated() {
                     let x = Int((point.x * Double(scale)).rounded())
                     let y = Int((point.y * Double(scale)).rounded())
@@ -576,7 +752,7 @@ final class MatrixStabilityTests: XCTestCase {
                         if wanted.contains(frame) {
                             var columns: [Int: Double] = [:]
                             for dot in dots where dot.column < 3 {
-                                columns[dot.column, default: 0] += dot.reveal * dot.display
+                                columns[dot.column, default: 0] += dot.reveal * dot.display * dot.edgeFade
                             }
                             inkByFrame[frame] = columns.isEmpty ? 0 : columns.values.reduce(0, +) / 3
                         }
