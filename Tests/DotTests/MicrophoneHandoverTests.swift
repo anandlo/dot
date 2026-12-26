@@ -2154,6 +2154,225 @@ final class MicrophoneHandoverTests: XCTestCase {
         finishTake(harness, hardware: hardware)
     }
 
+    // MARK: - Answers decided out of order
+
+    func testAnOlderHealthyAnswerAppliedWhileTheInputIsAskedLeavesTheNewLossWithADeadline() async throws {
+        try await runOutOfOrderAnswer(releasedWhileAsked: true, borrowFails: true)
+    }
+
+    func testAnOlderHealthyAnswerAppliedWhileTheReplacementOpensDoesNotStopIt() async throws {
+        try await runOutOfOrderAnswer(releasedWhileAsked: false, borrowFails: false)
+    }
+
+    func testABorrowThatFailsAfterAnOlderHealthyAnswerStillEndsTheTakeAtItsDeadline() async throws {
+        try await runOutOfOrderAnswer(releasedWhileAsked: false, borrowFails: true)
+    }
+
+    /// AirPods carry the take. Their restart is rejected, then an answer finds
+    /// them healthy, and they fail again before the take asks them itself. The
+    /// healthy answer reaches the main actor late: while the take asks, or
+    /// while the built-in microphone opens.
+    private func runOutOfOrderAnswer(releasedWhileAsked: Bool, borrowFails: Bool) async throws {
+        let (take, gate) = try await airPodsCarryingAHeldTake()
+        let (hardware, harness, clock, scheduler, events) =
+            (take.hardware, take.harness, take.clock, take.scheduler, take.events)
+        let fence = AdmissionGate()
+        gate.setHolding(true)
+        harness.fallback.setFormat(rate: 44_100)
+        harness.fallback.failNextStart()
+        postChange(harness.fallback)
+        await gate.waitForHeld(1)
+        postChange(harness.fallback)
+        await gate.waitForHeld(2)
+        // From here the AirPods refuse every start.
+        harness.fallback.setFormat(rate: 32_000)
+        if borrowFails {
+            hardware.failStartByDevice[1] = AudioHALError(operation: "AudioDeviceStart", status: -50)
+        }
+        fence.arm()
+        let hold = fence.hook
+        harness.fallback.refusesStart = { _ in
+            if releasedWhileAsked { hold() }
+            return true
+        }
+        if !releasedWhileAsked {
+            hardware.onCall = { if $0 == "startAttempt" { hold() } }
+        }
+        gate.releaseHeld(at: 0)
+        await assertEventually({ fence.didEnter }, "the take did not reach the point of the late answer")
+        gate.releaseHeld(at: 0)
+        gate.setHolding(false)
+        fence.allow()
+        await settle(harness)
+
+        XCTAssertTrue(events.failures.isEmpty, "the take ended early: \(events.failures)")
+        XCTAssertEqual(hardware.runningProcCount, borrowFails ? 0 : 1)
+        XCTAssertFalse(harness.recorder.hasUnarmedLossForTesting, "a lost input has no deadline")
+        if borrowFails {
+            XCTAssertEqual(events.changes.last, "airpods")
+            clock.advance(2)
+            for _ in 0..<4 where scheduler.count > 0 {
+                scheduler.fireNext()
+                await settle(harness)
+            }
+            XCTAssertEqual(events.failures.count, 1, "the lost input had no deadline")
+        } else {
+            XCTAssertEqual(events.changes.last, "builtin-mic", "the late answer stopped the borrow")
+            let before = harness.recorder.sampleCount
+            for _ in 0..<4 { hardware.emitRunning(speech(4_800)) }
+            await assertEventually(
+                { harness.recorder.sampleCount > before + 1_000 }, "the replacement delivers nothing"
+            )
+            _ = harness.recorder.stop()
+        }
+        finishTake(harness, hardware: hardware)
+    }
+
+    /// AirPods carry the take, and the delivery of answers can be held.
+    private func airPodsCarryingAHeldTake() async throws -> (BuiltInTake, HandoverDeliveryGate) {
+        let gate = HandoverDeliveryGate()
+        gate.setHolding(false)
+        let clock = ManualClock()
+        let scheduler = RecoveryScheduler()
+        let hardware = airPodsHardware()
+        hardware.autoEmitFrames = 64
+        hardware.autoEmitValue = 0
+        let harness = DirectCaptureHarness(
+            hardware: hardware, deliver: { gate.deliver($0) }, now: clock.now,
+            scheduleRecovery: { scheduler.schedule($0, $1) }
+        )
+        harness.warm()
+        let events = watch(harness)
+        _ = try await startChosen(harness)
+        await chosenDidOpen(harness)
+        await moveToChosen(harness, hardware: hardware)
+        await assertEventually({ events.changes.last == "airpods" }, "the take did not move")
+        await settle(harness)
+        let take = BuiltInTake(
+            hardware: hardware, harness: harness, clock: clock,
+            scheduler: scheduler, events: events, spoken: []
+        )
+        return (take, gate)
+    }
+
+    func testALossFoundAtTheDeadlineGetsItsOwnTwoSeconds() async throws {
+        let (take, gate) = try await airPodsCarryingAHeldTake()
+        let fence = AdmissionGate()
+        take.hardware.failStartByDevice[1] = AudioHALError(operation: "AudioDeviceStart", status: -50)
+        take.harness.fallback.setNoInput(true)
+        postChange(take.harness.fallback)
+        await assertEventually({ take.scheduler.count >= 1 }, "the loss armed no deadline")
+        await settle(take.harness)
+
+        // An answer finds the AirPods healthy, and their input is gone again
+        // before that answer reaches the main actor.
+        gate.setHolding(true)
+        take.harness.fallback.setNoInput(false)
+        postChange(take.harness.fallback)
+        await gate.waitForHeld(1)
+        take.harness.fallback.setNoInput(true)
+        fence.arm()
+        let hold = fence.hook
+        // The environment is read between the question and its decision.
+        take.hardware.onCall = { if $0 == "defaultInputDevice", !Thread.isMainThread { hold() } }
+        take.clock.advance(2)
+        take.scheduler.fireNext()
+        await assertEventually({ fence.didEnter }, "the deadline did not ask the input")
+        gate.releaseHeld(at: 0)
+        gate.setHolding(false)
+        fence.allow()
+        await settle(take.harness)
+
+        XCTAssertTrue(take.events.failures.isEmpty, "the new loss had no time of its own: \(take.events.failures)")
+        XCTAssertFalse(take.harness.recorder.hasUnarmedLossForTesting, "the new loss has no deadline")
+        take.clock.advance(2)
+        for _ in 0..<4 where take.scheduler.count > 0 {
+            take.scheduler.fireNext()
+            await settle(take.harness)
+        }
+        XCTAssertEqual(take.events.failures.count, 1, "the new loss had no deadline")
+        finishTake(take.harness, hardware: take.hardware)
+    }
+
+    func testAnAnswerReadBeforeADefaultChangeDoesNotOpenTheFailedInputAgain() async throws {
+        let gate = HandoverDeliveryGate()
+        gate.setHolding(false)
+        let hardware = airPodsHardware()
+        hardware.autoEmitFrames = 64
+        hardware.autoEmitValue = 0
+        let harness = DirectCaptureHarness(hardware: hardware, deliver: { gate.deliver($0) })
+        harness.warm()
+        let events = watch(harness)
+        _ = try await startChosen(harness)
+        await chosenDidOpen(harness)
+        await settle(harness)
+        let attempts = AttemptCounter()
+        harness.fallback.refusesStart = { _ in
+            attempts.add()
+            return true
+        }
+        harness.fallback.setNoInput(true)
+        postChange(harness.fallback)
+        await settle(harness)
+        harness.fallback.setNoInput(false)
+        await settle(harness)
+        let before = attempts.count
+
+        // An answer of the built-in microphone, read before the default changes.
+        gate.setHolding(true)
+        NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: nil)
+        await gate.waitForHeld(1)
+        hardware.setDefaultDevice(2)
+        hardware.trigger(.defaultInputDevice)
+        await settle(harness)
+        gate.releaseHeld(at: 0)
+        await settle(harness)
+        gate.setHolding(false)
+        await settle(harness)
+        // A later answer reads the environment as it is now.
+        NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: nil)
+        await settle(harness)
+
+        XCTAssertEqual(attempts.count - before, 1, "one default change opened the failed input more than once")
+        XCTAssertTrue(events.failures.isEmpty)
+        _ = harness.recorder.stop()
+        finishTake(harness, hardware: hardware)
+    }
+
+    private final class AttemptCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var count: Int { lock.withLock { value } }
+        func add() { lock.withLock { value += 1 } }
+    }
+
+    func testAnInputThatRecoveredBeforeItsDeadlineIsNotEndedByIt() async throws {
+        let (take, gate) = try await airPodsCarryingAHeldTake()
+        take.hardware.failStartByDevice[1] = AudioHALError(operation: "AudioDeviceStart", status: -50)
+        take.harness.fallback.setFormat(rate: 44_100)
+        take.harness.fallback.refusesStart = { _ in true }
+        postChange(take.harness.fallback)
+        await assertEventually({ take.scheduler.count >= 1 }, "the loss armed no deadline")
+        await settle(take.harness)
+
+        // It restarts, and the main actor has not heard so by the deadline.
+        take.harness.fallback.refusesStart = nil
+        gate.setHolding(true)
+        postChange(take.harness.fallback)
+        await gate.waitForHeld(1)
+        take.clock.advance(2)
+        take.scheduler.fireNext()
+        take.harness.recorder.drainForDirectCaptureTests()
+        gate.setHolding(false)
+        await settle(take.harness)
+
+        XCTAssertTrue(take.events.failures.isEmpty, "the take ended: \(take.events.failures)")
+        XCTAssertEqual(take.events.changes.last, "airpods")
+        XCTAssertTrue(take.harness.recorder.isRecording)
+        _ = take.harness.recorder.stop()
+        finishTake(take.harness, hardware: take.hardware)
+    }
+
     func testARestartRejectedOnceIsTriedAgainBeforeTheTakeEnds() async throws {
         let take = try await startOnBuiltIn(deviceUID: nil)
         take.hardware.failStartByDevice[1] = AudioHALError(operation: "AudioDeviceStart", status: -50)
@@ -4285,6 +4504,9 @@ final class MicrophoneHandoverTests: XCTestCase {
                    delivery.pending == 0, harness.recorder.state != .starting { break }
                 last = now
             }
+            if harness.recorder.hasUnarmedLossForTesting {
+                issue("a lost input has no deadline")
+            }
         }
 
         func openSetup() async -> Bool {
@@ -5269,6 +5491,8 @@ final class MicrophoneHandoverTests: XCTestCase {
         }
     }
 
+    private static let requiredMovesIn200Plans = 90
+
     func testSeededInterleavingsMoveSwitchBackStopAndKeepEveryPlateau() async throws {
         let environment = ProcessInfo.processInfo.environment
         let seed = environment["DOT_RACE_SEED"].flatMap { UInt64($0) } ?? 0x5EED_1224_2026
@@ -5320,7 +5544,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         print(
             "handover event interleaving check seed \(seed), plans \(iterations), moves \(moves), switch backs \(switchBacks), stops during a move \(stopsDuringMove), lost own inputs \(lostOwn), retries \(retries), healthy answers at a move fence \(fenceOrders), lasting refusals \(refusals), one-shot refusals \(oneShotRefusals)"
         )
-        let requiredMoves = max(1, iterations / 2)
+        let requiredMoves = max(1, iterations * Self.requiredMovesIn200Plans / 200)
         let requiredSwitchBacks = max(1, iterations / 10)
         let requiredStops = max(1, iterations / 10)
         if let shortest = failing.min(by: { $0.length < $1.length }) {

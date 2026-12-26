@@ -8,6 +8,12 @@ struct ChosenEnvironment: Equatable, Sendable {
     let listedAndAlive: Bool
 }
 
+/// The environment as one call found it, numbered when the call began.
+struct EnvironmentReading: Sendable {
+    let number: Int
+    let environment: ChosenEnvironment
+}
+
 /// The inputs of the take that is open now, and the handover between them.
 /// Its state is decided here under one lock, and every answer and event is
 /// decided by these rules and nowhere else.
@@ -23,7 +29,8 @@ final class TakeInputs: @unchecked Sendable {
         case report(HandoverReport)
         /// A failed chosen input, or with `nil` the system default, to open.
         case open(ChosenOpening?)
-        case answered(Answer)
+        /// With the decision already made, or `nil` for the main actor to make.
+        case answered(Answer, Decision?)
         case borrowed(deviceUID: String?)
         case ended(CaptureSession.StoppedCapture, peakDBFS: Double,
                    report: HandoverReport?, message: String)
@@ -33,9 +40,11 @@ final class TakeInputs: @unchecked Sendable {
     /// apply.
     struct Answer: Sendable {
         let session: CaptureSession
+        /// Its place among the answers read from `session`.
+        let number: Int
         let outcome: CaptureSession.RouteOutcome
         let deviceUID: String?
-        let environment: ChosenEnvironment
+        let environment: EnvironmentReading
         /// The input's rejection episode, and when it was lost should this
         /// answer report a loss.
         let rejection: Int?
@@ -65,6 +74,8 @@ final class TakeInputs: @unchecked Sendable {
         var stopped = false
         /// Built-in microphones that did not start since the last system event.
         var refused: Set<String> = []
+        /// A deadline is scheduled and has not fired.
+        var armed = false
         /// The take's sample count when a borrow ended this loss.
         var samples = 0
         /// A stopped input may itself be borrowed again, as a new session.
@@ -108,6 +119,10 @@ final class TakeInputs: @unchecked Sendable {
     /// microphone.
     private var ownOpening: ChosenOpening?
     private var episodeCounter = 0
+    /// Readings are applied out of order, so the retry rule judges only one
+    /// newer than the last it knows.
+    private var readings = 0
+    private var judgedReading = 0
 
     var onEvent: (@Sendable (Event) -> Void)?
 
@@ -131,9 +146,16 @@ final class TakeInputs: @unchecked Sendable {
         chosen.flatMap { $0.stage == .failed ? nil : $0.opening }
     }
 
-    private func readEnvironment(_ uid: String?) -> ChosenEnvironment {
-        standby?.chosenEnvironment(uid: uid)
-            ?? ChosenEnvironment(defaultInputUID: nil, listedAndAlive: false)
+    private func readEnvironment(_ uid: String?) -> EnvironmentReading {
+        let number = lock.withLock {
+            readings += 1
+            return readings
+        }
+        return EnvironmentReading(
+            number: number,
+            environment: standby?.chosenEnvironment(uid: uid)
+                ?? ChosenEnvironment(defaultInputUID: nil, listedAndAlive: false)
+        )
     }
 
     #if DEBUG
@@ -141,6 +163,11 @@ final class TakeInputs: @unchecked Sendable {
     /// deadline should have ended it or given it another input.
     var hasOverdueLoss: Bool {
         lock.withLock { !ending && loss.map { $0.until + 0.001 < now() } == true }
+    }
+
+    /// A take with a lost input that no deadline is waiting for.
+    var hasUnarmedLoss: Bool {
+        lock.withLock { !ending && loss?.armed == false }
     }
     #endif
 
@@ -184,10 +211,11 @@ final class TakeInputs: @unchecked Sendable {
     }
 
     /// Records what this attempt saw when it started, before it opens.
-    func attemptStarted(_ next: CaptureSession, environment: ChosenEnvironment) {
+    func attemptStarted(_ next: CaptureSession, reading: EnvironmentReading) {
         lock.withLock {
             guard nextSession === next, chosen?.stage == .opening else { return }
-            chosen?.opening.seen = environment
+            chosen?.opening.seen = reading.environment
+            judgedReading = max(judgedReading, reading.number)
         }
     }
 
@@ -225,15 +253,18 @@ final class TakeInputs: @unchecked Sendable {
     /// input ask here.
     func answer(_ session: CaptureSession) {
         guard lock.withLock({ !ending && own === session }) else { return }
-        onEvent?(.answered(read(session)))
+        onEvent?(.answered(read(session), nil))
     }
 
+    /// Runs on the input's queue, so the numbers follow the order of reading.
     private func read(_ session: CaptureSession) -> Answer {
+        session.answersRead += 1
+        let number = session.answersRead
         let outcome = session.reconcile()
         session.logDeviceMismatch(logWarning)
         let asked = lock.withLock { chosen?.stage == .failed ? chosen?.opening.deviceUID : nil }
         return Answer(
-            session: session, outcome: outcome, deviceUID: session.acceptedDeviceUID,
+            session: session, number: number, outcome: outcome, deviceUID: session.acceptedDeviceUID,
             environment: readEnvironment(asked ?? session.deviceIdentityUID),
             rejection: session.rejectionEpisode,
             lostAt: session.rejectionStartedAt ?? now()
@@ -246,23 +277,28 @@ final class TakeInputs: @unchecked Sendable {
         guard lock.withLock({ !ending && own === lost && loss?.stopped == false })
         else { return false }
         let answer = read(lost)
-        let decision = lock.withLock { decideLocked(answer) }
-        guard case .settle(let retry) = decision else { return false }
-        onEvent?(.answered(answer))
-        if let retry { onEvent?(.open(retry)) }
+        let decision = decide(answer)
+        guard case .settle = decision else { return false }
+        onEvent?(.answered(answer, decision))
         return true
     }
 
-    /// Decides what follows an answer of the own input. A new loss arms its one
-    /// deadline, and every answer of a lost input looks for another one.
-    func apply(_ answer: Answer) -> Decision {
-        let session = answer.session
+    /// Decides an answer and arms the one deadline of a loss it starts.
+    private func decide(_ answer: Answer) -> Decision {
         let (decision, episode) = lock.withLock { () -> (Decision, Int?) in
             let before = episodeCounter
             let decision = decideLocked(answer)
             return (decision, episodeCounter == before ? nil : episodeCounter)
         }
-        if let episode { arm(session, episode: episode) }
+        if let episode { arm(answer.session, episode: episode) }
+        return decision
+    }
+
+    /// Applies an answer of the own input on the main actor. Every answer of a
+    /// lost input looks for another one.
+    func apply(_ answer: Answer) -> Decision {
+        let session = answer.session
+        let decision = decide(answer)
         if case .lost = decision { session.queue.async { self.seek(session) } }
         return decision
     }
@@ -270,7 +306,9 @@ final class TakeInputs: @unchecked Sendable {
     /// Caller holds `lock`.
     private func decideLocked(_ answer: Answer) -> Decision {
         let session = answer.session
-        guard !ending, own === session else { return .ignore }
+        // An answer read before one already decided says nothing any more.
+        guard !ending, own === session, answer.number > session.answerDecided else { return .ignore }
+        session.answerDecided = answer.number
         switch answer.outcome {
         case .unchanged, .restarted, .reinstalled, .formatChanged:
             if loss != nil {
@@ -288,7 +326,10 @@ final class TakeInputs: @unchecked Sendable {
             var message = session.unavailableMessage
             var ended = false
             if case .ended(let text) = answer.outcome { (message, ended) = (text, true) }
-            if loss != nil {
+            // Another rejection episode means the input worked in between, and
+            // this is a new loss with its own deadline.
+            if let held = loss,
+               ended || held.ended || held.stopped || held.rejection == answer.rejection {
                 if ended {
                     loss?.ended = true
                     loss?.rejection = nil
@@ -323,17 +364,21 @@ final class TakeInputs: @unchecked Sendable {
 
     /// The one deadline of a loss; it looks once more before the take ends.
     private func arm(_ session: CaptureSession, episode: Int) {
-        guard let until = lock.withLock({ loss?.episode == episode ? loss?.until : nil })
-        else { return }
+        let found = lock.withLock { () -> TimeInterval? in
+            guard loss?.episode == episode else { return nil }
+            loss?.armed = true
+            return loss?.until
+        }
+        guard let until = found else { return }
         later(until - now(), on: session.queue) { [weak self, weak session] in
             guard let self, let session else { return }
-            let loss = self.lock.withLock {
-                self.own === session && self.loss?.episode == episode ? self.loss : nil
+            let waiting = self.lock.withLock { () -> Bool in
+                guard self.own === session, self.loss?.episode == episode else { return false }
+                self.loss?.armed = false
+                return true
             }
-            guard let loss else { return }
+            guard waiting else { return }
             if self.now() < until { return self.arm(session, episode: episode) }
-            // An input that recovered on this queue is left to its answer.
-            if let rejection = loss.rejection, session.rejectionEpisode != rejection { return }
             self.seek(session)
         }
     }
@@ -382,7 +427,8 @@ final class TakeInputs: @unchecked Sendable {
         _ target: DirectDeviceTarget, replacing old: CaptureSession, episode: Int
     ) -> Bool {
         var recalled = lock.withLock { ownOpening }
-        if let uid = recalled?.deviceUID { recalled?.seen = readEnvironment(uid) }
+        let found = recalled?.deviceUID.map { readEnvironment($0) }
+        if let found { recalled?.seen = found.environment }
         // An ended input may hold the engine that is about to be borrowed.
         if old.usesDirectEngine {
             lock.withLock {
@@ -421,6 +467,7 @@ final class TakeInputs: @unchecked Sendable {
             ownOpening = nil
             if chosen == nil || chosen?.stage == .failed, let recalled {
                 chosen = Chosen(stage: .failed, opening: recalled)
+                judgedReading = max(judgedReading, found?.number ?? 0)
             } else if chosen?.stage == .moving {
                 chosen?.stage = .ready
             }
@@ -465,8 +512,9 @@ final class TakeInputs: @unchecked Sendable {
 
     private func end(_ lost: CaptureSession) {
         let ended = lock.withLock { () -> (plan: StopPlan, message: String)? in
-            guard !ending, own === lost, let message = loss?.message else { return nil }
-            return (detachNextLocked(ending: true), message)
+            // A loss that began since the caller looked has its own time.
+            guard !ending, own === lost, let loss, now() >= loss.until else { return nil }
+            return (detachNextLocked(ending: true), loss.message)
         }
         guard let ended else { return }
         if let next = ended.plan.next { next.queue.async { self.closeSession(next) } }
@@ -488,13 +536,15 @@ final class TakeInputs: @unchecked Sendable {
     /// The failed chosen input is asked again only when the pair it saw when
     /// its attempt started differs from the environment now, and its device is
     /// listed and alive.
-    private func retryIfChangedLocked(_ environment: ChosenEnvironment) -> ChosenOpening? {
+    private func retryIfChangedLocked(_ reading: EnvironmentReading) -> ChosenOpening? {
         guard !ending, var current = chosen, current.stage == .failed,
-              current.opening.seen != environment
+              reading.number > judgedReading
         else { return nil }
-        current.opening.seen = environment
+        judgedReading = reading.number
+        guard current.opening.seen != reading.environment else { return nil }
+        current.opening.seen = reading.environment
         chosen = current
-        guard environment.listedAndAlive else { return nil }
+        guard reading.environment.listedAndAlive else { return nil }
         return current.opening
     }
 
@@ -502,10 +552,10 @@ final class TakeInputs: @unchecked Sendable {
     private func retryFailed(after event: SystemEvent? = nil) {
         guard let failed = lock.withLock({ chosen?.stage == .failed ? chosen?.opening : nil })
         else { return }
-        let environment = readEnvironment(failed.deviceUID)
+        let reading = readEnvironment(failed.deviceUID)
         let attempt = lock.withLock { () -> ChosenOpening? in
             if event == .defaultInputChanged, own?.followsSystemDefault == true { return nil }
-            return retryIfChangedLocked(environment)
+            return retryIfChangedLocked(reading)
         }
         if let attempt { onEvent?(.open(attempt)) }
     }
@@ -609,7 +659,7 @@ final class TakeInputs: @unchecked Sendable {
         matches: @escaping Match
     ) {
         moveGuard.lock()
-        attemptStarted(next, environment: readEnvironment(deviceUID))
+        attemptStarted(next, reading: readEnvironment(deviceUID))
         var usable = !isAbandoned() && isOpening(next)
         if usable {
             do {

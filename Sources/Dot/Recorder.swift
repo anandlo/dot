@@ -644,6 +644,10 @@ final class CaptureSession: @unchecked Sendable {
     private let now: @Sendable () -> TimeInterval
     let queue: DispatchQueue
     let publication = CapturePublication()
+    /// The answers read from this input, counted on its queue.
+    var answersRead = 0
+    /// The number of the last answer the handover decided, under its lock.
+    var answerDecided = 0
     private let notificationIdentity = EngineIdentity()
     weak var inputs: TakeInputs?
     private struct IdentityFacts {
@@ -2887,6 +2891,7 @@ final class Recorder {
     }
 
     var hasOverdueLossForTesting: Bool { inputs?.hasOverdueLoss ?? false }
+    var hasUnarmedLossForTesting: Bool { inputs?.hasUnarmedLoss ?? false }
     #endif
 
     /// How many takes ended through the synchronous `audioQueue.sync` path.
@@ -2936,8 +2941,8 @@ final class Recorder {
             break
         case .open(let opening):
             openChosen(inputs, opening: opening, take: take)
-        case .answered(let answer):
-            let decision = inputs.apply(answer)
+        case .answered(let answer, let decided):
+            let decision = decided ?? inputs.apply(answer)
             if case .ignore = decision { return }
             switch answer.outcome {
             case .unchanged, .restarted, .reinstalled, .formatChanged, .ended:

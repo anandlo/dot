@@ -703,6 +703,7 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
 
     func startIOProc(_ proc: AudioIOProcHandle) throws(AudioHALError) {
         noteCall("startIOProc")
+        fireHook("startAttempt")
         lock.lock()
         let error = failStartByDevice[proc.device] ?? failStart
         let delay = startDelay
