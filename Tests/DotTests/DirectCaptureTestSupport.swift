@@ -686,6 +686,21 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Makes every start of one device fail until lifted, while takes run.
+    func setStartRefused(_ refused: Bool, device: AudioDeviceID) {
+        lock.lock()
+        failStartByDevice[device] = refused
+            ? AudioHALError(operation: "AudioDeviceStart", status: -50)
+            : nil
+        lock.unlock()
+    }
+
+    func refusesStarts(device: AudioDeviceID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return failStartByDevice[device] != nil
+    }
+
     func startIOProc(_ proc: AudioIOProcHandle) throws(AudioHALError) {
         noteCall("startIOProc")
         lock.lock()
@@ -829,6 +844,7 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
     private var installCountStorage = 0
     private var startDelay: TimeInterval = 0
     private var startGate: DispatchSemaphore?
+    private var failStartAlways = false
     private var failStartOnce = false
     private var followsSelection = true
     private var isRunningDelay: TimeInterval = 0
@@ -837,6 +853,10 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
     var onStart: (@Sendable () -> Void)?
     /// Called when a running engine stops or resets.
     var onClose: (@Sendable () -> Void)?
+    /// Asked at each start whether the device behind this UID refuses it.
+    var refusesStart: (@Sendable (String?) -> Bool)?
+    /// Called when the take fences this engine, before it reads the last frames.
+    var onFinishInput: (@Sendable () -> Void)?
 
     var startCount: Int {
         lock.lock()
@@ -906,6 +926,13 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
     func holdNextStart(on gate: DispatchSemaphore) {
         lock.lock()
         startGate = gate
+        lock.unlock()
+    }
+
+    /// Every start fails from now on, for a restart that is not one rejection.
+    func failEveryStart() {
+        lock.lock()
+        failStartAlways = true
         lock.unlock()
     }
 
@@ -1014,17 +1041,22 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
         let delay = startDelay
         let gate = startGate
         startGate = nil
-        let fails = failStartOnce
+        let fails = failStartOnce || failStartAlways
         failStartOnce = false
+        let uid = deviceUID
         lock.unlock()
         if delay > 0 { Thread.sleep(forTimeInterval: delay) }
         _ = gate?.wait(timeout: .now() + 5)
-        if fails { throw Refused() }
+        if fails || refusesStart?(uid) == true { throw Refused() }
         lock.lock()
         startCountStorage += 1
         running = true
         lock.unlock()
         onStart?()
+    }
+
+    func finishInput() {
+        onFinishInput?()
     }
 
     func stop() {

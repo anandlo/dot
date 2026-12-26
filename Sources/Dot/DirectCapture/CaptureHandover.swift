@@ -61,7 +61,7 @@ final class TakeInputs: @unchecked Sendable {
         var ended: Bool
         /// The input's rejection episode while it is only rejected.
         var rejection: Int?
-        /// The input was stopped to free its engine; it cannot answer again.
+        /// The take is leaving this input or has stopped it; it cannot recover.
         var stopped = false
         /// Built-in microphones that did not start since the last system event.
         var refused: Set<String> = []
@@ -96,8 +96,9 @@ final class TakeInputs: @unchecked Sendable {
     private let moveGuard = NSLock()
     private var own: CaptureSession?
     private var loss: Loss?
-    /// The loss a borrow ended. It lasts until the take has a new sample, so
-    /// microphones that start and fail at once cannot take turns.
+    /// The loss a borrow ended. It counts while its deadline is ahead and the
+    /// take has less than a second of new samples, so microphones that start
+    /// and fail soon cannot take turns.
     private var previous: Loss?
     private var chosen: Chosen?
     private var nextSession: CaptureSession?
@@ -224,15 +225,32 @@ final class TakeInputs: @unchecked Sendable {
     /// input ask here.
     func answer(_ session: CaptureSession) {
         guard lock.withLock({ !ending && own === session }) else { return }
+        onEvent?(.answered(read(session)))
+    }
+
+    private func read(_ session: CaptureSession) -> Answer {
         let outcome = session.reconcile()
         session.logDeviceMismatch(logWarning)
         let asked = lock.withLock { chosen?.stage == .failed ? chosen?.opening.deviceUID : nil }
-        onEvent?(.answered(Answer(
+        return Answer(
             session: session, outcome: outcome, deviceUID: session.acceptedDeviceUID,
             environment: readEnvironment(asked ?? session.deviceIdentityUID),
             rejection: session.rejectionEpisode,
             lostAt: session.rejectionStartedAt ?? now()
-        )))
+        )
+    }
+
+    /// Asks a lost input itself, there and then, before the take leaves it.
+    /// Nothing is queued for a loss that goes on.
+    private func recovered(_ lost: CaptureSession) -> Bool {
+        guard lock.withLock({ !ending && own === lost && loss?.stopped == false })
+        else { return false }
+        let answer = read(lost)
+        let decision = lock.withLock { decideLocked(answer) }
+        guard case .settle(let retry) = decision else { return false }
+        onEvent?(.answered(answer))
+        if let retry { onEvent?(.open(retry)) }
+        return true
     }
 
     /// Decides what follows an answer of the own input. A new loss arms its one
@@ -278,7 +296,10 @@ final class TakeInputs: @unchecked Sendable {
                 return .lost
             }
             episodeCounter += 1
-            let unheard = previous.flatMap { publication.sampleCount <= $0.samples ? $0 : nil }
+            let unheard = previous.flatMap {
+                now() < $0.until && publication.sampleCount < $0.samples + WAVSpec.sampleRate
+                    ? $0 : nil
+            }
             loss = Loss(
                 episode: episodeCounter,
                 until: unheard?.until ?? answer.lostAt + recoverySeconds,
@@ -322,15 +343,21 @@ final class TakeInputs: @unchecked Sendable {
     private func seek(_ lost: CaptureSession) {
         if let next = claimLostMove(of: lost) { performHandover(from: lost, to: next) }
         let current = { self.lock.withLock { !self.ending && self.own === lost ? self.loss : nil } }
+        var asked = false
         // Each microphone that does not start is refused, so this ends.
         while let loss = current() {
             // A rejected input that holds the borrowed engine keeps it and waits.
             guard loss.ended || !lost.usesDirectEngine,
                   let target = standby?.lendableBuiltIn(excluding: loss.excluded)
             else { break }
+            if !asked {
+                asked = true
+                if recovered(lost) { return }
+                continue
+            }
             if borrow(target, replacing: lost, episode: loss.episode) { return }
         }
-        if let loss = current(), now() >= loss.until { end(lost) }
+        if let loss = current(), now() >= loss.until, !recovered(lost) { end(lost) }
     }
 
     /// A chosen input that is ready and has sound takes over from a lost own
@@ -375,10 +402,21 @@ final class TakeInputs: @unchecked Sendable {
             refuse()
             return false
         }
+        // From here the old input is fenced, so no late answer may revive it.
+        let leaving = lock.withLock { () -> Bool in
+            guard !ending, own === old, loss?.episode == episode else { return false }
+            loss?.stopped = true
+            loss?.rejection = nil
+            return true
+        }
+        guard leaving else {
+            _ = replacement.stopCapture(deliveringInput: false)
+            return true
+        }
         replacement.inputs = self
         let adopted = replacement.adoptHandover(take: old.prepareHandover())
         let committed = lock.withLock { () -> Bool in
-            guard adopted, !ending, own === old else { return false }
+            guard adopted, !ending, own === old, loss?.episode == episode else { return false }
             own = replacement
             ownOpening = nil
             if chosen == nil || chosen?.stage == .failed, let recalled {

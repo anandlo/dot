@@ -809,7 +809,9 @@ final class MicrophoneHandoverTests: XCTestCase {
         let hardware = airPodsHardware(choice)
         hardware.autoEmitFrames = 1
         hardware.autoEmitValue = 0
-        let harness = DirectCaptureHarness(hardware: hardware)
+        // The clock stands still, so the chosen block stays recent.
+        let clock = ManualClock()
+        let harness = DirectCaptureHarness(hardware: hardware, now: clock.now)
         harness.warm()
         let changed = StringBox()
         harness.recorder.onDeviceChange = { changed.set($0) }
@@ -822,16 +824,8 @@ final class MicrophoneHandoverTests: XCTestCase {
         await assertEventually({ harness.recorder.sampleCount > 9_000 }, "the built-in zeros did not arrive")
         harness.fallback.feed(speech(4_800))
         hardware.emitRunning([Float](repeating: 0, count: 4_800))
-        // Both microphones go on delivering, a block every 50 ms, until the move.
-        var fedAt = Date()
-        await assertEventually({
-            if changed.get != "airpods", Date().timeIntervalSince(fedAt) >= 0.05 {
-                fedAt = Date()
-                harness.fallback.feed(self.speech(4_800))
-                hardware.emitRunning([Float](repeating: 0, count: 4_800))
-            }
-            return changed.get == "airpods"
-        }, "the take did not leave the dead built-in microphone")
+        // Past the threshold one block from each input is enough.
+        await assertEventually({ changed.get == "airpods" }, "the take did not leave the dead built-in microphone")
         XCTAssertEqual(harness.hardware.runningProcCount, 0)
         stopAndFinish(harness, hardware: hardware)
     }
@@ -1764,7 +1758,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         changed.set(nil)
         if restartFailure {
             harness.fallback.setFormat(rate: 44_100)
-            harness.fallback.failNextStart()
+            harness.fallback.failEveryStart()
         } else {
             harness.fallback.holdDevice("engine-other")
         }
@@ -1886,7 +1880,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         for deviceUID in [nil, "builtin-mic"] {
             let take = try await startOnBuiltIn(deviceUID: deviceUID, second: true)
             take.hardware.failStartByDevice[1] = AudioHALError(operation: "AudioDeviceStart", status: -50)
-            take.harness.fallback.failNextStart()
+            take.harness.fallback.failEveryStart()
             take.hardware.trigger(.deviceAlive(1))
             await assertEventually(
                 { take.events.changes.last == "builtin-mic-2" },
@@ -2048,9 +2042,15 @@ final class MicrophoneHandoverTests: XCTestCase {
     }
 
     func testTwoBuiltInMicrophonesThatFailAtOnceDoNotTakeTurnsForEver() async throws {
+        // One frame leaves no sample in the take, 64 leave a few.
+        for frames in [1, 64] {
+            try await runTakingTurns(frames: frames)
+        }
+    }
+
+    private func runTakingTurns(frames: Int) async throws {
         let take = try await startOnBuiltIn(deviceUID: nil, second: true)
-        // One frame starts an engine and leaves no sample in the take.
-        take.hardware.autoEmitFrames = 1
+        take.hardware.autoEmitFrames = frames
         var carrier: AudioDeviceID = 1
         for _ in 0..<6 where take.events.failures.isEmpty {
             // The microphone that carries the take stops and will not restart.
@@ -2066,12 +2066,163 @@ final class MicrophoneHandoverTests: XCTestCase {
             take.scheduler.fireNext()
             await settle(take.harness)
         }
-        XCTAssertEqual(take.events.changes, ["builtin-mic-2"], "the microphones took turns")
+        XCTAssertEqual(take.events.changes, ["builtin-mic-2"], "took turns with \(frames) frames")
         XCTAssertEqual(take.events.failures, ["The microphone was disconnected."])
         XCTAssertEqual(
             Array(take.harness.recorder.stop().samples.prefix(take.spoken.count)), take.spoken
         )
         finishTake(take.harness, hardware: take.hardware)
+    }
+
+    func testABorrowedMicrophoneRemovedAfterTheOldDeadlineGivesTheFirstOneAFreshChance() async throws {
+        let take = try await startOnBuiltIn(deviceUID: nil, second: true)
+        unplugBuiltIn(take)
+        await assertEventually({ take.events.changes == ["builtin-mic-2"] }, "the take was not borrowed")
+        await settle(take.harness)
+        take.hardware.updateDevice(1) { $0.alive = true }
+        take.harness.fallback.setNoInput(false)
+        take.hardware.trigger(.deviceList)
+        await settle(take.harness)
+
+        // 0.77 s of audio from the borrowed microphone, long after the first
+        // deadline has passed.
+        let before = take.harness.recorder.sampleCount
+        for _ in 0..<8 { take.hardware.emitRunning(speech(4_620)) }
+        await assertEventually(
+            { take.harness.recorder.sampleCount > before + 8_000 },
+            "the borrowed microphone delivered too little"
+        )
+        XCTAssertLessThan(take.harness.recorder.sampleCount - before, 16_000)
+        take.clock.advance(2.5)
+        take.hardware.updateDevice(3) { $0.alive = false }
+        take.hardware.trigger(.deviceAlive(3))
+        await settle(take.harness)
+
+        XCTAssertTrue(take.events.failures.isEmpty, "the take ended: \(take.events.failures)")
+        XCTAssertEqual(take.events.changes, ["builtin-mic-2", "builtin-mic"])
+        XCTAssertTrue(take.harness.recorder.isRecording)
+        _ = take.harness.recorder.stop()
+        finishTake(take.harness, hardware: take.hardware)
+    }
+
+    func testAHealthyAnswerThatArrivesWhileABorrowFencesTheInputDoesNotStrandTheTake() async throws {
+        let gate = HandoverDeliveryGate()
+        gate.setHolding(false)
+        let fence = AdmissionGate()
+        let hardware = airPodsHardware()
+        hardware.autoEmitFrames = 64
+        hardware.autoEmitValue = 0
+        let harness = DirectCaptureHarness(hardware: hardware, deliver: { gate.deliver($0) })
+        harness.warm()
+        let events = watch(harness)
+        _ = try await startChosen(harness)
+        await chosenDidOpen(harness)
+        await moveToChosen(harness, hardware: hardware)
+        await assertEventually({ events.changes.last == "airpods" }, "the take did not move")
+        await settle(harness)
+
+        // A healthy answer of the input, held, and then a rejection of it.
+        gate.setHolding(true)
+        postChange(harness.fallback)
+        await gate.waitForHeld(1)
+        harness.fallback.setFormat(rate: 44_100)
+        harness.fallback.failEveryStart()
+        postChange(harness.fallback)
+        await gate.waitForHeld(2)
+        fence.arm()
+        harness.fallback.onFinishInput = fence.hook
+        gate.releaseHeld(at: 1)
+        await assertEventually({ fence.didEnter }, "the borrow did not fence the rejected input")
+        gate.releaseHeld(at: 0)
+        gate.setHolding(false)
+        fence.allow()
+        await settle(harness)
+
+        XCTAssertEqual(events.changes.last, "builtin-mic", "the late answer stopped the borrow")
+        XCTAssertTrue(events.failures.isEmpty, "the take ended: \(events.failures)")
+        let before = harness.recorder.sampleCount
+        for _ in 0..<4 { hardware.emitRunning(speech(4_800)) }
+        await assertEventually(
+            { harness.recorder.sampleCount > before + 1_000 },
+            "the take was left on the fenced input"
+        )
+        _ = harness.recorder.stop()
+        finishTake(harness, hardware: hardware)
+    }
+
+    func testARestartRejectedOnceIsTriedAgainBeforeTheTakeEnds() async throws {
+        let take = try await startOnBuiltIn(deviceUID: nil)
+        take.hardware.failStartByDevice[1] = AudioHALError(operation: "AudioDeviceStart", status: -50)
+        take.harness.fallback.failNextStart()
+        take.hardware.trigger(.deviceAlive(1))
+        await assertEventually({ take.scheduler.count >= 1 }, "the loss armed no deadline")
+        await settle(take.harness)
+        take.hardware.failStartByDevice = [:]
+        take.clock.advance(2)
+        take.scheduler.fireNext()
+        await settle(take.harness)
+        XCTAssertTrue(take.events.failures.isEmpty, "the take ended: \(take.events.failures)")
+        let after = tone(frequency: 880, frames: 4_800, amplitude: 0.2)
+        take.harness.fallback.feed(after)
+        await assertEventually(
+            { take.harness.recorder.sampleCount > take.spoken.count + 1_000 },
+            "no audio arrived after the restart"
+        )
+        XCTAssertEqual(take.harness.recorder.stop().samples, try take.spoken + pcm16(after))
+        finishTake(take.harness, hardware: take.hardware)
+    }
+
+    func testAnEndedInputThatReturnsBeforeTheDeadlineIsNotEnded() async throws {
+        for deviceUID in [nil, "builtin-mic"] {
+            let take = try await startOnBuiltIn(deviceUID: deviceUID)
+            unplugBuiltIn(take)
+            await assertEventually({ take.scheduler.count >= 1 }, "the loss armed no deadline")
+            await settle(take.harness)
+            // Back without any notification.
+            take.hardware.updateDevice(1) { $0.alive = true }
+            take.harness.fallback.setNoInput(false)
+            take.clock.advance(2)
+            take.scheduler.fireNext()
+            await settle(take.harness)
+            XCTAssertTrue(take.events.failures.isEmpty, "the take ended: \(take.events.failures)")
+            XCTAssertTrue(take.harness.recorder.isRecording)
+            _ = take.harness.recorder.stop()
+            finishTake(take.harness, hardware: take.hardware)
+        }
+    }
+
+    func testAChosenInputThatRecoversBeforeTheTakeLeavesItKeepsTheTake() async throws {
+        let gate = HandoverDeliveryGate()
+        gate.setHolding(false)
+        let hardware = airPodsHardware()
+        hardware.autoEmitFrames = 64
+        hardware.autoEmitValue = 0
+        let harness = DirectCaptureHarness(hardware: hardware, deliver: { gate.deliver($0) })
+        harness.warm()
+        let events = watch(harness)
+        _ = try await startChosen(harness)
+        await chosenDidOpen(harness)
+        await moveToChosen(harness, hardware: hardware)
+        await assertEventually({ events.changes.last == "airpods" }, "the take did not move")
+        await settle(harness)
+
+        // The first answer rejects the restart, the second restarts it.
+        gate.setHolding(true)
+        harness.fallback.setFormat(rate: 44_100)
+        harness.fallback.failNextStart()
+        postChange(harness.fallback)
+        await gate.waitForHeld(1)
+        postChange(harness.fallback)
+        await gate.waitForHeld(2)
+        gate.releaseHeld(at: 0)
+        harness.recorder.drainForDirectCaptureTests()
+        gate.setHolding(false)
+        await settle(harness)
+
+        XCTAssertEqual(events.changes.last, "airpods", "the take left the input that recovered")
+        XCTAssertEqual(hardware.runningProcCount, 0, "a built-in microphone was borrowed")
+        XCTAssertTrue(events.failures.isEmpty, "the take ended: \(events.failures)")
+        stopAndFinish(on: "airpods", harness, hardware: hardware)
     }
 
     func testTheOnlyMicrophonePluggedBackASecondLaterGoesOnRecording() async throws {
@@ -3488,6 +3639,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         case remove(PlanInput)
         case bringBack(PlanInput)
         case rejected(PlanInput)
+        case rejectedOnce(PlanInput)
         case healthy(PlanInput)
         case defaultChange
         case healthyDuringFence
@@ -3504,6 +3656,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             case .remove(let input): return "remove(\(input.rawValue))"
             case .bringBack(let input): return "bringBack(\(input.rawValue))"
             case .rejected(let input): return "rejected(\(input.rawValue))"
+            case .rejectedOnce(let input): return "rejectedOnce(\(input.rawValue))"
             case .healthy(let input): return "healthy(\(input.rawValue))"
             case .defaultChange: return "defaultChange"
             case .healthyDuringFence: return "healthyDuringFence"
@@ -3514,8 +3667,10 @@ final class MicrophoneHandoverTests: XCTestCase {
         }
 
         var createsOwnReplacement: Bool {
-            if case .rejected(.builtIn) = self { return true }
-            return false
+            switch self {
+            case .rejected(.builtIn), .rejectedOnce(.builtIn): return true
+            default: return false
+            }
         }
     }
 
@@ -3526,6 +3681,8 @@ final class MicrophoneHandoverTests: XCTestCase {
         var lostOwn = 0
         var retries = 0
         var fenceOrders = 0
+        var refusals = 0
+        var oneShotRefusals = 0
         var issues: [String] = []
         var trace: [String] = []
     }
@@ -3651,6 +3808,17 @@ final class MicrophoneHandoverTests: XCTestCase {
         private var failNextCreation = false
         var onStart: (@Sendable () -> Void)?
         var onClose: (@Sendable () -> Void)?
+        var refusesStart: (@Sendable (String?) -> Bool)?
+        /// The default input and the presence of the AirPods, which a chosen
+        /// attempt sees when it starts.
+        var environment: (@Sendable () -> String)?
+        private var seen: [ObjectIdentifier: String] = [:]
+
+        func environmentSeen(by engine: SimpleCaptureEngine) -> String? {
+            lock.lock()
+            defer { lock.unlock() }
+            return seen[ObjectIdentifier(engine)]
+        }
 
         func make() -> CaptureEngine {
             lock.lock()
@@ -3660,8 +3828,11 @@ final class MicrophoneHandoverTests: XCTestCase {
             let engine = SimpleCaptureEngine()
             engine.onStart = onStart
             engine.onClose = onClose
+            engine.refusesStart = refusesStart
             if fail { engine.failNextStart() }
+            let found = environment?()
             lock.lock()
+            seen[ObjectIdentifier(engine)] = found
             engines.append(engine)
             lock.unlock()
             return engine
@@ -3696,6 +3867,37 @@ final class MicrophoneHandoverTests: XCTestCase {
             defer { lock.unlock() }
             guard engines.indices.contains(index) else { return nil }
             return engines[index]
+        }
+    }
+
+    /// The device UIDs that refuse every start, each with the role that was
+    /// rejected, so that `healthy` lifts what `rejected` set.
+    private final class PlanRefusals: @unchecked Sendable {
+        private let lock = NSLock()
+        private var roles: [String: PlanInput] = [:]
+
+        func insert(_ uid: String, role: PlanInput) {
+            lock.lock()
+            roles[uid] = role
+            lock.unlock()
+        }
+
+        func contains(_ uid: String) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return roles[uid] != nil
+        }
+
+        func remove(_ uid: String) {
+            lock.lock()
+            roles[uid] = nil
+            lock.unlock()
+        }
+
+        func removeAll(role: PlanInput) {
+            lock.lock()
+            roles = roles.filter { $0.value != role }
+            lock.unlock()
         }
     }
 
@@ -3856,6 +4058,11 @@ final class MicrophoneHandoverTests: XCTestCase {
         var retries = 0
         var fenceOrders = 0
         var stopDuringMove = false
+        var refusals = 0
+        var oneShotRefusals = 0
+        let refused = PlanRefusals()
+        /// The carrier that refused once and has had nothing worse since.
+        var refusedOnceCarrier: String?
         var realChanges = 0
         var overlapPending = false
         var pendingEvents = 0
@@ -3904,6 +4111,20 @@ final class MicrophoneHandoverTests: XCTestCase {
             let factory = PlanFactory()
             factory.onStart = { hardware.trigger(.deviceList) }
             factory.onClose = { hardware.trigger(.deviceList) }
+            let refused = self.refused
+            // An engine that selected nothing runs on the default device.
+            factory.refusesStart = { uid in
+                let physical = uid == "engine-device"
+                    ? hardware.defaultDeviceIDForTesting
+                        .flatMap { hardware.deviceForTesting($0)?.uid }
+                    : uid
+                return physical.map(refused.contains) ?? false
+            }
+            factory.environment = {
+                let uid = hardware.defaultDeviceIDForTesting
+                    .flatMap { hardware.deviceForTesting($0)?.uid }
+                return "\(uid ?? "-") \(hardware.deviceForTesting(2)?.alive == true)"
+            }
             self.factory = factory
             let fence = AdmissionGate()
             self.fence = fence
@@ -3936,6 +4157,7 @@ final class MicrophoneHandoverTests: XCTestCase {
                 self.carrierRaw = uid
                 self.ownSimpleEngine = nil
                 self.ownKnownLive = true
+                self.refusedOnceCarrier = nil
             }
             harness.recorder.onFailure = { [weak self] message in
                 self?.failures.append(message)
@@ -4346,7 +4568,9 @@ final class MicrophoneHandoverTests: XCTestCase {
             case .bringBack(let input):
                 await returnInput(input)
             case .rejected(let input):
-                await rejectInput(input)
+                await rejectInput(input, once: false)
+            case .rejectedOnce(let input):
+                await rejectInput(input, once: true)
             case .healthy(let input):
                 await healthyInput(input)
             case .defaultChange:
@@ -4387,6 +4611,7 @@ final class MicrophoneHandoverTests: XCTestCase {
                 let wasLive = ownKnownLive
                 let wasDefault = defaultDeviceID == targetID
                 if wasCarrier {
+                    refusedOnceCarrier = nil
                     if let simple = ownSimpleEngine {
                         simple.setNoInput(true)
                         NotificationCenter.default.post(
@@ -4407,6 +4632,9 @@ final class MicrophoneHandoverTests: XCTestCase {
                 if random.chance(1, of: 2) {
                     var restored = device
                     restored.alive = true
+                    liftRefusal(device: targetID, uid: restored.uid)
+                    // Coming back at once is a second event.
+                    pendingEvents += 1
                     hardware.setDevice(restored)
                     removedDevices.removeValue(forKey: targetID)
                     builtInAlive = hardware.hasBuiltInInputForTesting()
@@ -4433,6 +4661,7 @@ final class MicrophoneHandoverTests: XCTestCase {
                 simple.setNoInput(true)
                 postChange(simple)
             }
+            if wasCarrier { refusedOnceCarrier = nil }
             if wasCarrier, wasLive {
                 lostOwn += 1
                 ownKnownLive = false
@@ -4444,6 +4673,9 @@ final class MicrophoneHandoverTests: XCTestCase {
             if random.chance(1, of: 2) {
                 var restored = device
                 restored.alive = true
+                liftRefusal(device: 2, uid: restored.uid)
+                // Coming back at once is a second event.
+                pendingEvents += 1
                 hardware.setDevice(restored)
                 removedDevices.removeValue(forKey: 2)
                 chosenAlive = true
@@ -4467,6 +4699,7 @@ final class MicrophoneHandoverTests: XCTestCase {
                         stream: targetID == 3 ? 303 : 101
                     )
                 device.alive = true
+                liftRefusal(device: targetID, uid: device.uid)
                 hardware.setDevice(device)
                 removedDevices.removeValue(forKey: targetID)
                 realChanges += 1
@@ -4482,6 +4715,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             if hardware.deviceForTesting(2) != nil, chosenAlive { return }
             var device = removedDevices[2] ?? MicrophoneHandoverTests.planAirPodsDevice()
             device.alive = true
+            liftRefusal(device: 2, uid: device.uid)
             hardware.setDevice(device)
             removedDevices.removeValue(forKey: 2)
             realChanges += 1
@@ -4491,70 +4725,93 @@ final class MicrophoneHandoverTests: XCTestCase {
             hardware.trigger(.deviceList)
         }
 
-        func rejectInput(_ input: PlanInput) async {
+        /// `once` refuses one restart. Otherwise the device refuses every
+        /// restart until `healthy` or until it is plugged in again.
+        func rejectInput(_ input: PlanInput, once: Bool) async {
             if input == .builtIn {
                 let wasCarrier = carrierMatches(.builtIn)
                 guard wasCarrier, hasBuiltIn, builtInAlive else { return }
-                realChanges += 1
+                countRejection(once: once)
                 if ownKnownLive {
                     lostOwn += 1
                     ownKnownLive = false
                 }
+                let targetID: AudioDeviceID = carrierRaw == "builtin-mic-2" ? 3 : 1
+                if once {
+                    refusedOnceCarrier = carrierRaw
+                } else {
+                    refusedOnceCarrier = nil
+                    refused.insert(carrierRaw, role: .builtIn)
+                    hardware.setStartRefused(true, device: targetID)
+                }
                 if let simple = ownSimpleEngine {
                     simple.stop()
-                    simple.failNextStart()
+                    if once { simple.failNextStart() }
                     NotificationCenter.default.post(
                         name: .AVAudioEngineConfigurationChange, object: nil
                     )
                 } else {
-                    let targetID: AudioDeviceID = carrierRaw == "builtin-mic-2" ? 3 : 1
-                    hardware.failStart = AudioHALError(
-                        operation: "AudioDeviceStart", status: -50
-                    )
-                    factory.requestFailNext()
+                    if once {
+                        hardware.failStart = AudioHALError(
+                            operation: "AudioDeviceStart", status: -50
+                        )
+                        factory.requestFailNext()
+                    }
                     hardware.trigger(.deviceAlive(targetID))
                 }
                 return
             }
 
             let wasCarrier = carrierMatches(.chosen)
-            if let engine = chosenEngine {
-                if wasCarrier {
-                    realChanges += 1
-                    if ownKnownLive {
-                        lostOwn += 1
-                        ownKnownLive = false
-                    }
-                    engine.stop()
-                    engine.failNextStart()
-                    postChange(engine)
-                } else if engine.isRunning {
-                    realChanges += 1
-                    engine.stop()
-                    engine.failNextStart()
-                    postChange(engine)
-                }
-            } else if let simple = ownSimpleEngine, !isBuiltInCarrier(carrier) {
-                if wasCarrier {
-                    realChanges += 1
-                    if ownKnownLive {
-                        lostOwn += 1
-                        ownKnownLive = false
-                    }
-                    simple.stop()
-                    simple.failNextStart()
-                    postChange(simple)
-                } else if simple.isRunning {
-                    realChanges += 1
-                    simple.stop()
-                    simple.failNextStart()
-                    postChange(simple)
-                }
+            guard let engine = chosenEngine ?? (wasCarrier ? ownSimpleEngine : nil),
+                  wasCarrier || engine.isRunning else { return }
+            countRejection(once: once)
+            if wasCarrier, ownKnownLive {
+                lostOwn += 1
+                ownKnownLive = false
+            }
+            if once {
+                if wasCarrier { refusedOnceCarrier = carrierRaw }
+            } else if let uid = physicalUID(of: engine) {
+                if wasCarrier { refusedOnceCarrier = nil }
+                refused.insert(uid, role: .chosen)
+            }
+            engine.stop()
+            if once { engine.failNextStart() }
+            postChange(engine)
+        }
+
+        func countRejection(once: Bool) {
+            realChanges += 1
+            if once {
+                oneShotRefusals += 1
+            } else {
+                refusals += 1
             }
         }
 
+        func physicalUID(of engine: SimpleCaptureEngine) -> String? {
+            let uid = engine.currentDeviceUID()
+            guard uid == "engine-device" else { return uid }
+            return hardware.defaultDeviceIDForTesting
+                .flatMap { hardware.deviceForTesting($0)?.uid }
+        }
+
+        func isOnBuiltIn(_ engine: SimpleCaptureEngine) -> Bool {
+            physicalUID(of: engine)?.hasPrefix("builtin-mic") == true
+        }
+
+        /// A replugged device starts again.
+        func liftRefusal(device id: AudioDeviceID, uid: String) {
+            refused.remove(uid)
+            hardware.setStartRefused(false, device: id)
+        }
+
         func healthyInput(_ input: PlanInput) async {
+            refused.removeAll(role: input)
             if input == .builtIn {
+                hardware.setStartRefused(false, device: 1)
+                hardware.setStartRefused(false, device: 3)
                 guard hasBuiltIn, carrierMatches(.builtIn) else { return }
                 NotificationCenter.default.post(
                     name: .AVAudioEngineConfigurationChange, object: nil
@@ -4578,7 +4835,7 @@ final class MicrophoneHandoverTests: XCTestCase {
 
         func isControlEvent(_ step: PlanStep) -> Bool {
             switch step {
-            case .notify, .remove, .bringBack, .rejected, .healthy, .defaultChange:
+            case .notify, .remove, .bringBack, .rejected, .rejectedOnce, .healthy, .defaultChange:
                 return true
             default:
                 return false
@@ -4594,24 +4851,31 @@ final class MicrophoneHandoverTests: XCTestCase {
                 hardware.failStart = nil
             }
             let opened = factory.count - lastAccountedFactoryCount
+            let new = Array(factory.all.suffix(opened))
             var chosenOpened = opened
+            var own: SimpleCaptureEngine?
             if scenario == .noBuiltIn {
                 // On a Mac without a built-in microphone the take's own session
                 // runs on the engine; its openings are not chosen openings.
                 if opened > 0 { ownSimpleEngine = factory.latest }
                 chosenOpened = 0
             } else if pendingOwnReplacement, ownSimpleEngine == nil,
-                      carrier == "builtin-mic" {
+                      carrier == "builtin-mic", hardware.runningProcCount == 0 {
                 // Rejecting the built-in microphone while it owns a direct
                 // engine replaces that engine and can also retry a failed
                 // chosen input once on the same configuration change. The
-                // replacement is made first; the retry is the one the
-                // once-per-event rule limits.
-                ownSimpleEngine = factory.engine(at: lastAccountedFactoryCount)
-                chosenOpened = max(0, opened - 1)
+                // retry is the one the once-per-event rule limits. An input
+                // borrowed over HAL has no engine to adopt.
+                own = new.first { isOnBuiltIn($0) }
+                if let own {
+                    ownSimpleEngine = own
+                    chosenOpened = opened - 1
+                }
             }
             if chosenOpened > 0 {
-                chosenEngine = factory.latest
+                if let engine = new.last(where: { $0 !== own && !isOnBuiltIn($0) }) {
+                    chosenEngine = engine
+                }
                 retries += chosenOpened
             }
             if chosenOpened > pendingEvents {
@@ -4621,6 +4885,18 @@ final class MicrophoneHandoverTests: XCTestCase {
             pendingOwnReplacement = false
             lastAccountedFactoryCount = factory.count
             overlapPending = false
+        }
+
+        /// A rejected chosen input that expires is asked once more when the
+        /// environment changed since its attempt started. That change was
+        /// counted at its own step, where it opened nothing.
+        func accountExpiry() async {
+            guard factory.count > lastAccountedFactoryCount else { return }
+            if let chosen = chosenEngine,
+               factory.environmentSeen(by: chosen) != factory.environment?() {
+                pendingEvents += 1
+            }
+            await accountSettled()
         }
 
         func finishEvent(_ step: PlanStep) async {
@@ -4647,13 +4923,30 @@ final class MicrophoneHandoverTests: XCTestCase {
             let chosenCapable = chosenAlive
                 && chosenEngine?.isRunning == true
                 && chosenEngine?.hasTap == true
+            // A built-in microphone that refuses every restart is not working.
+            let builtInWorking = builtInAlive && [AudioDeviceID(1), 3].contains {
+                hardware.deviceForTesting($0)?.alive == true
+                    && !hardware.refusesStarts(device: $0)
+            }
+            checkRefusedOnce()
             // Every early end with a working input breaks the invariant, whether
             // or not the take reported a reason.
-            if builtInAlive || chosenCapable, elapsed < 1.99 {
+            if builtInWorking || chosenCapable, elapsed < 1.99 {
                 issue(
                     "the take ended early (\(failures)) with a working input after \(String(format: "%.2f", elapsed)) s (carrier \(carrierRaw), builtInAlive \(builtInAlive), chosenAlive \(chosenAlive), state \(harness.recorder.state))"
                 )
             }
+        }
+
+        /// One refusal never ends a take, however long ago it was.
+        func checkRefusedOnce() {
+            guard harness.recorder.state != .recording || !failures.isEmpty,
+                  let uid = refusedOnceCarrier, !refused.contains(uid) else { return }
+            let alive = isBuiltInCarrier(uid)
+                ? hardware.deviceForTesting(uid == "builtin-mic-2" ? 3 : 1)?.alive == true
+                : chosenAlive
+            guard alive else { return }
+            issue("the take ended (\(failures)) although \(uid) had refused only once")
         }
 
         /// With everything settled, a take still recording has no lost input
@@ -4886,6 +5179,7 @@ final class MicrophoneHandoverTests: XCTestCase {
                 return PlanOutcome(
                     moved: false, switchedBack: false, stopDuringMove: false,
                     lostOwn: lostOwn, retries: retries, fenceOrders: fenceOrders,
+                    refusals: refusals, oneShotRefusals: oneShotRefusals,
                     issues: issues, trace: trace
                 )
             }
@@ -4895,7 +5189,10 @@ final class MicrophoneHandoverTests: XCTestCase {
                     ? 2.5 + random.seconds(1.5)
                     : random.seconds(0.35)
                 clock.advance(advance)
-                if scheduler.fireDue() { await settle() }
+                if scheduler.fireDue() {
+                    await settle()
+                    await accountExpiry()
+                }
                 checkNoOverdueLoss()
                 if harness.recorder.state != .recording || !failures.isEmpty {
                     checkEarlyEnd()
@@ -4918,6 +5215,12 @@ final class MicrophoneHandoverTests: XCTestCase {
             }
             if pendingEvents > 0 || overlapPending {
                 await accountSettled()
+            }
+            // Past the deadline the take must still be there.
+            if refusedOnceCarrier != nil, harness.recorder.state == .recording, failures.isEmpty {
+                clock.advance(2.5)
+                if scheduler.fireDue() { await settle() }
+                checkRefusedOnce()
             }
             var samples: [Int16] = []
             if harness.recorder.state == .recording {
@@ -4954,6 +5257,8 @@ final class MicrophoneHandoverTests: XCTestCase {
                 lostOwn: lostOwn,
                 retries: retries,
                 fenceOrders: fenceOrders,
+                refusals: refusals,
+                oneShotRefusals: oneShotRefusals,
                 issues: issues,
                 trace: trace
             )
@@ -4972,9 +5277,18 @@ final class MicrophoneHandoverTests: XCTestCase {
         var lostOwn = 0
         var retries = 0
         var fenceOrders = 0
+        var refusals = 0
+        var oneShotRefusals = 0
         var failing: [(length: Int, text: String)] = []
         for index in 0..<iterations {
-            let plan = makeInterleavingPlan(&random)
+            var plan = makeInterleavingPlan(&random)
+            // About a quarter of the rejections refuse only once. They are drawn
+            // apart, so that the choice does not reshape the plan.
+            var once = SeededRandom(seed: seed &+ UInt64(index) &* 0x2545_F491_4F6C_DD1D)
+            plan.steps = plan.steps.map { step in
+                guard case .rejected(let input) = step, once.chance(1, of: 4) else { return step }
+                return .rejectedOnce(input)
+            }
             let scenario = MicrophoneHandoverTests.planScenario(index, &random)
             var choice: InputChoice = random.chance(1, of: 2) ? .explicit : .systemDefault
             // A Mac without a built-in microphone starts directly on the
@@ -4991,6 +5305,8 @@ final class MicrophoneHandoverTests: XCTestCase {
             lostOwn += outcome.lostOwn
             retries += outcome.retries
             fenceOrders += outcome.fenceOrders
+            refusals += outcome.refusals
+            oneShotRefusals += outcome.oneShotRefusals
             if !outcome.issues.isEmpty {
                 let trace = outcome.trace.joined(separator: " ")
                 let text = "plan \(index) (\(choice.rawValue), \(scenario.rawValue)): \(trace)\n  issues: \(outcome.issues.joined(separator: "; "))"
@@ -4998,7 +5314,7 @@ final class MicrophoneHandoverTests: XCTestCase {
             }
         }
         print(
-            "handover event interleaving check seed \(seed), plans \(iterations), moves \(moves), switch backs \(switchBacks), stops during a move \(stopsDuringMove), lost own inputs \(lostOwn), retries \(retries), healthy answers at a move fence \(fenceOrders)"
+            "handover event interleaving check seed \(seed), plans \(iterations), moves \(moves), switch backs \(switchBacks), stops during a move \(stopsDuringMove), lost own inputs \(lostOwn), retries \(retries), healthy answers at a move fence \(fenceOrders), lasting refusals \(refusals), one-shot refusals \(oneShotRefusals)"
         )
         let requiredMoves = max(1, iterations / 2)
         let requiredSwitchBacks = max(1, iterations / 10)
@@ -5012,5 +5328,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(stopsDuringMove, requiredStops, "too few stops during a move in the interleaving check")
         XCTAssertGreaterThanOrEqual(lostOwn, requiredSwitchBacks, "too few lost own inputs in the interleaving check")
         XCTAssertGreaterThanOrEqual(retries, requiredSwitchBacks, "too few retries in the interleaving check")
+        XCTAssertGreaterThanOrEqual(refusals, requiredSwitchBacks, "too few lasting refusals in the interleaving check")
+        XCTAssertGreaterThanOrEqual(oneShotRefusals, requiredSwitchBacks, "too few one-shot refusals in the interleaving check")
     }
 }

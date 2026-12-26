@@ -47,6 +47,7 @@ final class RecorderStartTests: XCTestCase {
         private var hasReadbackOverride = false
         private var wrappedMicrophones: [String: String] = [:]
         private var startFails = false
+        private var startAlwaysFails = false
         private var feedOnStartFailure = false
         private var deviceOnStartFailure: String?
         private let notificationIdentity = NSObject()
@@ -156,6 +157,14 @@ final class RecorderStartTests: XCTestCase {
             lock.lock()
             defer { lock.unlock() }
             return installs
+        }
+
+        /// Every start fails from now on, for a restart that is not one rejection.
+        func failEveryStart() {
+            lock.lock()
+            startFails = true
+            startAlwaysFails = true
+            lock.unlock()
         }
 
         /// Makes the next start throw, the way a device that cannot open does.
@@ -342,7 +351,7 @@ final class RecorderStartTests: XCTestCase {
             if let startError { throw startError }
             lock.lock()
             if startFails {
-                startFails = false
+                startFails = startAlwaysFails
                 lock.unlock()
                 throw StartFailure.refused
             }
@@ -2854,7 +2863,7 @@ final class RecorderStartTests: XCTestCase {
 
         engine.setDevice("device-default")
         engine.stop()
-        engine.failStartOnNext()
+        engine.failEveryStart()
         NotificationCenter.default.post(
             name: .AVAudioEngineConfigurationChange,
             object: engine.configurationIdentity
@@ -3081,7 +3090,7 @@ final class RecorderStartTests: XCTestCase {
 
         engine.setDevice("device-y")
         engine.stop()
-        engine.failStartOnNext()
+        engine.failEveryStart()
         NotificationCenter.default.post(
             name: .AVAudioEngineConfigurationChange,
             object: engine.configurationIdentity
@@ -3321,7 +3330,7 @@ final class RecorderStartTests: XCTestCase {
 
         engine.setDevice("device-y")
         engine.stop()
-        engine.failStartOnNext()
+        engine.failEveryStart()
         NotificationCenter.default.post(
             name: .AVAudioEngineConfigurationChange,
             object: engine.configurationIdentity
@@ -3424,7 +3433,7 @@ final class RecorderStartTests: XCTestCase {
         let expected = try expectedAudio([440])
 
         try engine.setFormat(44_100)
-        engine.failStartOnNext()
+        engine.failEveryStart()
         NotificationCenter.default.post(
             name: .AVAudioEngineConfigurationChange,
             object: engine.configurationIdentity
