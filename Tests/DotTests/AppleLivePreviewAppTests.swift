@@ -263,7 +263,8 @@ final class AppleLivePreviewAppTests: XCTestCase {
     private func makeRig(
         finalText: String = "the one-shot result",
         engine: ScriptedEngine? = nil,
-        assets: AppleSpeechAssets? = nil
+        assets: AppleSpeechAssets? = nil,
+        beforeDrain: (@Sendable () -> Void)? = nil
     ) throws -> Rig {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("dot-apple-live-\(UUID().uuidString)", isDirectory: true)
@@ -271,11 +272,13 @@ final class AppleLivePreviewAppTests: XCTestCase {
         let historyURL = folder.appendingPathComponent("history.json")
         let hud = HUD(offscreen: true)
         let capture = try Capture()
-        let recorder = Recorder(environment: Recorder.Environment(
+        var environment = Recorder.Environment(
             makeEngine: { capture },
             isAuthorized: { true },
             deliver: { MainThreadTick.run($0) }
-        ))
+        )
+        environment.beforeDrain = beforeDrain
+        let recorder = Recorder(environment: environment)
         let delegate = AppDelegate(hud: hud, recorder: recorder, historyURL: historyURL)
         delegate.suppressMenuRefreshForTesting(true)
         delegate.setConfigurationForTesting(provider: ProviderIdentifier.apple)
@@ -750,6 +753,51 @@ final class AppleLivePreviewAppTests: XCTestCase {
         await drainMainActor()
         await drainMainActor()
         XCTAssertEqual(history(rig), [])
+        XCTAssertEqual(rig.provider.sent.get(), [])
+    }
+
+    func testAPressRightAfterCancellingTheWordsStartsANewTake() async throws {
+        _ = NSApplication.shared
+        // The audio queue is held inside the first drain, as a slow device
+        // restart holds it.
+        let held = DispatchSemaphore(value: 0)
+        let holds = Box(true)
+        let rig = try makeRig(beforeDrain: {
+            guard holds.get() else { return }
+            holds.set(false)
+            held.wait()
+        })
+        defer {
+            held.signal()
+            clean(rig)
+        }
+
+        await record(rig, seconds: 1)
+        rig.engine.emit("cancelled words", start: 0, duration: 1)
+        rig.delegate.stopRecordingForTesting()
+        rig.delegate.cancelRecordingForTesting()
+        XCTAssertEqual(rig.delegate.state, .idle)
+
+        let second = ScriptedEngine()
+        rig.delegate.applePreviewEngineFactoryForTesting = { second }
+        rig.delegate.beginRecordingForTesting()
+        await drainMainActor()
+        XCTAssertNotEqual(rig.delegate.state, .idle, "the press after a cancel was refused")
+        held.signal()
+        await waitUntil("second recording") { rig.delegate.state == .recording }
+        await waitUntil("second engine start") { second.startCount == 1 }
+        rig.engine.emit("cancelled words again", start: 0, duration: 1)
+        await drainMainActor()
+        XCTAssertEqual(rig.hud.debugModel.liveText, "", "the cancelled take reached the new card")
+
+        await push(rig, seconds: 1, engine: second)
+        second.emit("new words", start: 0, duration: 1)
+        await drainMainActor()
+        XCTAssertEqual(rig.hud.debugModel.liveText, "new words")
+        await stopAndFinish(rig)
+
+        await waitForHistory(rig, text: "new words")
+        XCTAssertEqual(history(rig), ["new words"])
         XCTAssertEqual(rig.provider.sent.get(), [])
     }
 

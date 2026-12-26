@@ -410,10 +410,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ///
     /// The key is the one the recorder starts on and the one ``learn(from:)``
     /// writes: the microphone the engine opened, looked up through the system's
-    /// default-route aggregate (``RecordingInputIdentity``). It is read from the configuration at the moment it is
-    /// used, so a take trimmed after a stop uses the floor that take just
-    /// taught the book. A device with no entry has no floor, and a clip with no
-    /// floor is sent exactly as it was recorded rather than trimmed on a guess.
+    /// default-route aggregate (``RecordingInputIdentity``). It is read from
+    /// the configuration at the moment it is used, and a stop that has audio to
+    /// send learns the take first, so that audio is trimmed with the floor the
+    /// take just taught the book. A stop that already has its words learns after
+    /// it has delivered them. A device with no entry has no floor, and a clip
+    /// with no floor is sent exactly as it was recorded rather than trimmed on
+    /// a guess.
     private var silenceFloorDBFS: Double? {
         MicrophoneCalibrationBook
             .calibration(for: recordingDeviceUID, in: config.microphoneCalibration)?
@@ -2329,9 +2332,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ledger = nil
         if finishingWords {
             transcriptionTask?.cancel()
-        } else {
-            recorder.cancel()
         }
+        // A stopped take may still be draining. Taking its claim back lets the
+        // next press start a new take.
+        recorder.cancel()
         state = .idle
         stopOwner = nil
         refreshMenuGlyph()

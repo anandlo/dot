@@ -10,11 +10,15 @@ import Foundation
 ///
 /// A final result confirms its words. A phrase whose final the recognizer
 /// leaves out, because it would equal the last volatile result, is confirmed by
-/// what comes after it: a result that starts after it, a finalization time that
-/// reaches its end, or a session that finishes without an error. A result that
-/// would confirm words from before the confirmed end, or that runs backwards,
-/// stops the confirming for the rest of the take: the words up to the boundary
-/// stay, and the audio after it is transcribed again.
+/// what comes after it: a volatile result that starts later, a final that
+/// starts after its end, a finalization time that reaches its end, or a session
+/// that finishes without an error. The range of a volatile result can run past
+/// its words, so a later result also says where they end.
+///
+/// A final that would confirm words from before the confirmed end, that runs
+/// backwards, or that covers the open phrase without one of its words stops the
+/// confirming for the rest of the take: the words up to the boundary stay, and
+/// the audio after it is transcribed again.
 public final class AppleLiveTranscript: @unchecked Sendable {
     /// What the take holds at one moment.
     public struct Snapshot: Equatable, Sendable {
@@ -77,13 +81,18 @@ public final class AppleLiveTranscript: @unchecked Sendable {
         }
         if let phrase = open {
             let startsAfter = start >= phrase.end - Self.tolerance && start > phrase.start
-            let settledByTime = !result.isFinal
-                && through >= phrase.end && start > phrase.start + Self.tolerance
-            if startsAfter || settledByTime {
-                confirm(phrase)
+            // A volatile result only starts later once what is ahead of it is settled.
+            let movedOn = !result.isFinal && start > phrase.start + Self.tolerance
+            if startsAfter || movedOn {
+                confirm(phrase, upTo: start)
                 open = nil
             } else if abs(start - phrase.start) <= Self.tolerance
                         || (start < phrase.end && end > phrase.start + Self.tolerance) {
+                if result.isFinal, !Self.mayRevise(text, phrase.text) {
+                    // It cannot be told from a final that skipped the phrase.
+                    irregular = true
+                    unordered.append(phrase.text)
+                }
                 open = nil
             }
         }
@@ -159,14 +168,28 @@ public final class AppleLiveTranscript: @unchecked Sendable {
         TranscriptLedger.join(confirmed + unordered + (open.map { [$0.text] } ?? []))
     }
 
-    /// Confirms a phrase that got no final. The caller holds the lock.
-    private func confirm(_ phrase: Phrase) {
-        guard !irregular else { return }
-        guard phrase.start >= confirmedEnd - Self.tolerance else {
+    /// Confirms a phrase that got no final, up to the start of the result after
+    /// it. The caller holds the lock.
+    private func confirm(_ phrase: Phrase, upTo next: Int = .max) {
+        if !irregular, phrase.start >= confirmedEnd - Self.tolerance {
+            extend(with: phrase.text, from: phrase.start, to: min(phrase.end, next))
+        } else {
             irregular = true
-            return
+            unordered.append(phrase.text)
         }
-        extend(with: phrase.text, from: phrase.start, to: phrase.end)
+    }
+
+    /// Whether a final can be the last word on a phrase: they share a word,
+    /// their first words begin with the same letter, or one of them has none.
+    private static func mayRevise(_ final: String, _ phrase: String) -> Bool {
+        let after = words(final)
+        let before = words(phrase)
+        guard let new = after.first?.first, let old = before.first?.first else { return true }
+        return new == old || !Set(after).isDisjoint(with: before)
+    }
+
+    private static func words(_ text: String) -> [String] {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
     }
 
     /// Adds words and moves the boundary over them. The caller holds the lock.

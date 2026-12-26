@@ -75,9 +75,56 @@ final class AppleLiveTranscriptTests: XCTestCase {
         live.record(result("settled", final: false, 0, 2))
         live.record(result("open", final: false, 1.6, 3, through: 2))
         XCTAssertEqual(live.snapshot().text, "settled")
-        XCTAssertEqual(live.snapshot().samples, samples(2))
+        XCTAssertEqual(live.snapshot().samples, samples(1.6), "the boundary passed the start of the next phrase")
         live.record(result("open words", final: true, 2, 4))
         XCTAssertEqual(live.snapshot().text, "settled open words")
+    }
+
+    /// A volatile range runs past the end of its words, into the next phrase.
+    func testAPhraseWhoseRangeRunsIntoTheNextOneIsKept() {
+        let live = transcript()
+        live.record(result("FIRST PHRASE", final: false, 0, 13.6))
+        live.record(result("SECOND", final: false, 12.6, 14.7, through: 12.6))
+        XCTAssertEqual(live.snapshot().text, "FIRST PHRASE")
+        XCTAssertEqual(live.snapshot().samples, samples(12.6))
+        live.record(result("SECOND PHRASE", final: true, 12.6, 14.7))
+        live.finishedWithoutError()
+        XCTAssertEqual(live.snapshot().text, "FIRST PHRASE SECOND PHRASE")
+        XCTAssertFalse(live.snapshot().isIrregular)
+    }
+
+    /// Nothing tells whether such a final revises the open phrase or skipped
+    /// it, so the audio of both is transcribed again.
+    func testASkippedPhraseFollowedByAFinalWithoutItsWordsIsTranscribedAgain() {
+        let live = transcript()
+        live.record(result("Hello.", final: true, 0, 1))
+        live.record(result("we meet at noon", final: false, 1, 4))
+        live.record(result("bring the slides", final: true, 3, 5))
+        live.finishedWithoutError()
+        XCTAssertTrue(live.snapshot().isIrregular)
+        XCTAssertEqual(live.snapshot().text, "Hello.")
+        XCTAssertEqual(live.snapshot().samples, samples(1), "the boundary passed words that were not taken")
+        XCTAssertEqual(live.displayText, "Hello. we meet at noon bring the slides")
+    }
+
+    func testAFinalThatStartsLateAfterAPauseIsTheSamePhrase() {
+        let live = transcript()
+        live.record(result("see you there", final: false, 0, 21))
+        live.record(result("See you there.", final: true, 20, 20.9))
+        live.finishedWithoutError()
+        XCTAssertEqual(live.snapshot().text, "See you there.")
+        XCTAssertFalse(live.snapshot().isIrregular)
+    }
+
+    /// Real revisions that share no whole word begin with the same letter.
+    func testARespelledPhraseIsSaidOnce() {
+        for (heard, meant) in [("Ambros?", "Ambrosch?"), ("O!", "Out."), ("...", "Yes."), ("Yes", "?")] {
+            let live = transcript()
+            live.record(result(heard, final: false, 0, 2))
+            live.record(result(meant, final: true, 0.2, 1.5))
+            XCTAssertEqual(live.displayText, meant)
+            XCTAssertFalse(live.snapshot().isIrregular, "\(heard) to \(meant)")
+        }
     }
 
     func testAPhraseWithNoFinalIsThereWhenTheSessionFinishes() {

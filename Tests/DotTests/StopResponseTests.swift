@@ -405,41 +405,12 @@ final class StopResponseTests: XCTestCase {
         XCTAssertEqual(host.deliveries[0].source, .tail)
     }
 
-    func testACancelledStopPublishesAndLearnsNothing() async {
+    func testCancelledObservationCannotPublish() async {
         _ = NSApplication.shared
         let hud = HUD(offscreen: true)
         defer { hud.hide() }
         let host = Host()
         defer { host.releaseAll() }
-        host.calibrationGate.open()
-        let samples = speech(seconds: 1)
-        let handoff = host.makeHandoff(
-            hud: hud,
-            recording: Recorder.Recording(samples: samples, duration: 1, peakDBFS: -6),
-            ledger: TranscriptLedger(commitSeconds: 1),
-            deviceUID: "device",
-            book: [:]
-        )
-
-        let task = host.perform(handoff)
-        guard await waitForEntry("Final transcription", task: task, host: host, until: { host.providerCalls > 0 }) else { return }
-        task.cancel()
-        host.providerGate.open()
-        await awaitFinish(task)
-
-        XCTAssertEqual(host.deletions, ["abandon"])
-        XCTAssertTrue(host.deliveries.isEmpty)
-        XCTAssertEqual(host.calibrationCalls, 0)
-        XCTAssertTrue(host.book.isEmpty)
-    }
-
-    func testACancelWhileTheMicrophoneIsLearnedChangesNothingMore() async {
-        _ = NSApplication.shared
-        let hud = HUD(offscreen: true)
-        defer { hud.hide() }
-        let host = Host()
-        defer { host.releaseAll() }
-        host.providerGate.open()
         let samples = speech(seconds: 1)
         let handoff = host.makeHandoff(
             hud: hud,
@@ -455,12 +426,14 @@ final class StopResponseTests: XCTestCase {
         host.calibrationGate.open()
         await awaitFinish(task)
 
-        XCTAssertEqual(host.deliveries.map(\.text), ["tail words"])
-        XCTAssertTrue(host.deletions.isEmpty)
-        XCTAssertTrue(host.book.isEmpty)
+        XCTAssertEqual(host.deletions, ["abandon"])
+        XCTAssertTrue(host.deliveries.isEmpty)
+        XCTAssertEqual(host.providerCalls, 0)
     }
 
-    func testTheMicrophoneIsStillLearnedAfterATailThatFails() async {
+    /// The request is trimmed with the floor of the take it belongs to, so the
+    /// take is learned before it is sent.
+    func testTheMicrophoneIsLearnedBeforeATailIsSent() async {
         _ = NSApplication.shared
         let hud = HUD(offscreen: true)
         defer { hud.hide() }
@@ -481,7 +454,10 @@ final class StopResponseTests: XCTestCase {
 
         XCTAssertEqual(host.deletions, ["fail"])
         XCTAssertFalse(host.book.isEmpty)
-        XCTAssertEqual(host.events.map(\.name).suffix(3), ["fail", "observe", "applyCalibration"])
+        XCTAssertEqual(
+            host.events.map(\.name).filter { ["observe", "applyCalibration", "transcribe", "fail"].contains($0) },
+            ["observe", "applyCalibration", "transcribe", "fail"]
+        )
     }
 
     /// The words of a live session are only known once it has finished, so the

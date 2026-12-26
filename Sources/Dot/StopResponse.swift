@@ -217,14 +217,21 @@ enum StopResponse {
             drop(handoff)
             return
         }
-        await deliverWords(handoff, recording: recording)
-        await learn(handoff, from: recording)
+        var learned = false
+        await deliverWords(handoff, recording: recording, learned: &learned)
+        if !learned {
+            await learn(handoff, from: recording)
+        }
     }
 
     /// Settles what the stop still owes and gets the words to the card.
+    ///
+    /// - Parameter learned: set when the take was learned on the way, ahead of
+    ///   a request that is trimmed with what it taught.
     private static func deliverWords(
         _ handoff: StopHandoff,
-        recording: Recorder.Recording
+        recording: Recorder.Recording,
+        learned: inout Bool
     ) async {
         let samples = recording.sampleCount
         var ledger = handoff.ledger
@@ -293,12 +300,23 @@ enum StopResponse {
             }
         }
 
-        handoff.clearLedger()
-        switch Self.tailPlan(
+        let plan = Self.tailPlan(
             ledger: ledger,
             sampleCount: samples,
             uncoveredHasSpeech: uncoveredHasSpeech
-        ) {
+        )
+        // The request is trimmed with the floor of this microphone, which this
+        // take may be the first to teach.
+        if case .send = plan {
+            learned = true
+            await learn(handoff, from: recording)
+            guard mayContinue(handoff) else {
+                drop(handoff)
+                return
+            }
+        }
+        handoff.clearLedger()
+        switch plan {
         case .alreadyFinal(let text):
             handoff.deliver(text, .complete, samples)
         case .send(let range, let prefix):
@@ -330,9 +348,9 @@ enum StopResponse {
 
     /// Folds the take into what is known about the microphone that recorded it.
     ///
-    /// It runs once the words are on their way. The card may belong to a newer
-    /// take by then, which changes nothing about this one's audio, so only a
-    /// quit or a cancelled stop keeps it out of the book.
+    /// A stop that already has its words runs it after delivering them. The card
+    /// may belong to a newer take by then, which changes nothing about this
+    /// one's audio, so only a quit or a cancelled stop keeps it out of the book.
     private static func learn(_ handoff: StopHandoff, from recording: Recorder.Recording) async {
         // A take that ran on two devices has no single microphone to teach, and
         // a nil device has no entry in the book, so the scan is skipped.

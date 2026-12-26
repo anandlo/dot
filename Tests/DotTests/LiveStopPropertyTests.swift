@@ -5,10 +5,13 @@ import XCTest
 /// Random takes through the live transcript and the stop's own plan.
 ///
 /// The recognizer in the model is right: what it says about a stretch of audio
-/// is what was spoken there. It revises, leaves finals out, falls silent
-/// between phrases, dies or never finishes, and in some takes restates words it
-/// had already made final. Whatever it does, the stop must deliver every spoken
-/// word once, taking the audio it cannot vouch for from the old path.
+/// is what was spoken there. It revises, mishears a phrase before its final,
+/// leaves finals out, pauses for a long time, dies or never finishes, and in
+/// some takes restates words it had already made final. Its volatile ranges end
+/// up to 1.2 s after the words, as the real recognizer's do, and a final starts
+/// where the words do, long after its volatile results after a pause. Whatever
+/// it does, the stop must deliver every spoken word once, taking the audio it
+/// cannot vouch for from the old path.
 @MainActor
 final class LiveStopPropertyTests: XCTestCase {
     private struct Random: RandomNumberGenerator {
@@ -45,8 +48,8 @@ final class LiveStopPropertyTests: XCTestCase {
 
     private struct Counts {
         var sequences = 0, volatile = 0, finals = 0, empty = 0
-        var silentByStart = 0, silentByTime = 0, silentAtEnd = 0
-        var gaps = 0, contiguous = 0
+        var silent = 0, silentThenFinal = 0, silentAtEnd = 0, respelled = 0
+        var gaps = 0, contiguous = 0, pauses = 0, lateFinals = 0
         var finished = 0, died = 0, hung = 0, restated = 0, irregular = 0
         var deliveredWithoutRequest = 0, sentTheRest = 0, sentEverything = 0
     }
@@ -71,20 +74,25 @@ final class LiveStopPropertyTests: XCTestCase {
         for index in 0..<count {
             var gap = 0.0
             if index > 0 {
-                switch Int.random(in: 0..<3, using: &random) {
+                switch Int.random(in: 0..<4, using: &random) {
                 case 0: counts.contiguous += 1
                 case 1: gap = Double.random(in: 0.01...0.09, using: &random)
-                default:
+                case 2:
                     gap = Double.random(in: 0.1...1.5, using: &random)
                     counts.gaps += 1
+                default:
+                    gap = Double.random(in: 2...26, using: &random)
+                    counts.pauses += 1
                 }
             }
             let start = time + gap
             let length = Double.random(in: 0.5...4, using: &random)
             let number = Int.random(in: 1...4, using: &random)
+            // Each phrase has a first letter of its own.
+            let letter = ["a", "b", "c", "d", "e", "f", "g"][index]
             let words = (0..<number).map { word in
                 Word(
-                    text: "p\(index)w\(word)",
+                    text: "\(letter)\(index)w\(word)",
                     middle: start + length * (Double(word) + 0.5) / Double(number)
                 )
             }
@@ -94,46 +102,49 @@ final class LiveStopPropertyTests: XCTestCase {
         take.sampleCount = samples(time + Double.random(in: 0...2, using: &random))
 
         var finalized = 0.0
-        var leftOpen: Phrase?
+        var leftOpen = false
         for phrase in take.phrases {
-            var silent = Int.random(in: 0..<10, using: &random) < 3
-            var from = finalized
-            // A result that starts inside the phrase left open, and says by its
-            // finalization time alone that the phrase is settled.
-            let byTime = leftOpen != nil && !silent && Bool.random(using: &random)
-            if byTime { from = finalized - Double.random(in: 0.11...0.25, using: &random) }
+            let silent = Int.random(in: 0..<10, using: &random) < 3
+            // Now and then a result starts a hair before the words ahead of it end.
+            let from = max(0, finalized - (Int.random(in: 0..<5, using: &random) == 0
+                ? Double.random(in: 0...0.05, using: &random) : 0))
             var revisions = Int.random(in: 0...3, using: &random)
-            if silent || byTime { revisions = max(1, revisions) }
-            if leftOpen != nil {
-                if byTime { counts.silentByTime += 1 } else { counts.silentByStart += 1 }
-            }
-            if Int.random(in: 0..<8, using: &random) == 0, !byTime {
+            if silent { revisions = max(1, revisions) }
+            if leftOpen, revisions == 0 { counts.silentThenFinal += 1 }
+            // Misheard: other words that begin with the same letter.
+            let misheard = !silent && revisions > 0 && Int.random(in: 0..<7, using: &random) == 0
+            if misheard { counts.respelled += 1 }
+            if Int.random(in: 0..<8, using: &random) == 0 {
                 take.results.append(result(" ", final: false, from, phrase.start + 0.05, through: finalized))
                 counts.empty += 1
             }
             for revision in 0..<revisions {
                 let full = silent && revision == revisions - 1
                 let shown = full ? phrase.words.count : Int.random(in: 1...phrase.words.count, using: &random)
-                let to = full ? phrase.end : phrase.start + (phrase.end - phrase.start) * Double(revision + 1) / Double(revisions + 1)
+                let heard = phrase.start + (phrase.end - phrase.start) * Double(revision + 1) / Double(revisions)
+                let text = phrase.words.prefix(shown).map { misheard ? $0.text + "x" : $0.text }
                 take.results.append(result(
-                    phrase.words.prefix(shown).map(\.text).joined(separator: " "),
-                    final: false, from, max(to, finalized + 0.01), through: finalized
+                    text.joined(separator: " "),
+                    final: false,
+                    from, heard + Double.random(in: 0...1.2, using: &random),
+                    through: finalized
                 ))
                 counts.volatile += 1
             }
-            if !silent {
+            if silent {
+                counts.silent += 1
+            } else {
                 let low = max(from, finalized)
-                let begins = low < phrase.start ? Double.random(in: low...phrase.start, using: &random) : phrase.start
+                let begins = low < phrase.start && Bool.random(using: &random)
+                    ? Double.random(in: low...phrase.start, using: &random) : max(low, phrase.start)
+                if begins - from > 2 { counts.lateFinals += 1 }
                 take.results.append(result(phrase.text, final: true, begins, phrase.end, through: phrase.end))
                 counts.finals += 1
-                leftOpen = nil
-            } else {
-                leftOpen = phrase
             }
+            leftOpen = silent
             finalized = phrase.end
-            silent = false
         }
-        if leftOpen != nil { counts.silentAtEnd += 1 }
+        if leftOpen { counts.silentAtEnd += 1 }
         return take
     }
 
@@ -250,8 +261,10 @@ final class LiveStopPropertyTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(counts.sequences, 2_000)
         for (name, value) in [
             ("volatile", counts.volatile), ("finals", counts.finals), ("empty", counts.empty),
-            ("silent by start", counts.silentByStart), ("silent by time", counts.silentByTime),
-            ("silent at the end", counts.silentAtEnd), ("gaps", counts.gaps), ("died", counts.died),
+            ("silent", counts.silent), ("silent, then a final at once", counts.silentThenFinal),
+            ("silent at the end", counts.silentAtEnd), ("misheard", counts.respelled),
+            ("gaps", counts.gaps), ("long pauses", counts.pauses), ("late finals", counts.lateFinals),
+            ("died", counts.died),
             ("hung", counts.hung), ("irregular", counts.irregular), ("finished", counts.finished),
             ("sent the rest", counts.sentTheRest),
         ] {
