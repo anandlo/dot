@@ -290,6 +290,7 @@ final class HUDLiveTextTests: XCTestCase {
         XCTAssertEqual(shifts.removeFirst(), 17, "the picture before the change must show the old place")
         XCTAssertTrue(shifts.contains { $0 > 2 && $0 < 15 }, "no frame between the old place and the new: \(shifts)")
         XCTAssertLessThanOrEqual(shifts.max() ?? 99, 18, "the line moved further than one line: \(shifts)")
+        XCTAssertEqual(shifts, shifts.sorted(by: >), "a picture showed the line ahead of where it was going")
         XCTAssertEqual(shifts.last, 0)
     }
 
@@ -301,12 +302,165 @@ final class HUDLiveTextTests: XCTestCase {
         XCTAssertEqual(shifts.last, 0)
     }
 
+    /// The words keep sliding while the main thread is busy elsewhere.
+    func testANewLineKeepsSlidingWhileTheAppIsBusy() throws {
+        let (first, second) = Self.threeLinesAndFour()
+        let size = CGSize(width: HUDState.liveWidth, height: Self.height)
+        let words = Words()
+        words.text = first
+        let window = WindowCapture.show(Host(words: words, moves: true), size: size)
+        defer { WindowCapture.hide(window) }
+        let camera = Camera(window: CGWindowID(window.windowNumber), size: size)
+        // Ten times slower, so that a busy machine cannot miss the slide
+        // between the change and its first picture.
+        let view = Self.liveText(under: window.contentView)
+        view?.subviews.first?.layer?.speed = 0.1
+
+        words.text = second
+        WindowCapture.spin(0.02)
+        CATransaction.flush()
+        camera.start()
+        // Nothing runs on the main thread from here until the slide is over.
+        Thread.sleep(forTimeInterval: 2.4)
+        let pictures = camera.stop()
+
+        // Where the lines end up, seen once the main thread is back.
+        WindowCapture.spin(0.5)
+        let rest = try XCTUnwrap(WindowCapture.picture(
+            of: CGWindowID(window.windowNumber), crop: CGRect(origin: .zero, size: size), windowSize: size
+        ))
+        try Self.requireContent(rest)
+        let shifts = Self.offsets(pictures, rest: rest, height: size.height, upwards: false)
+        XCTAssertTrue(shifts.contains { $0 > 2 && $0 < 15 }, "the slide did not move: \(shifts)")
+        XCTAssertEqual(shifts, shifts.sorted(by: >), "\(shifts)")
+        XCTAssertEqual(shifts.last, 0, "the slide stopped short: \(shifts)")
+    }
+
+    /// At every frame of a slide, at 60 and at 120 a second, the lines stand
+    /// where the curve puts them, the first frame included; and a second line
+    /// during a slide adds its own without a jump.
+    func testEveryFrameOfASlideStandsOnItsCurve() throws {
+        var texts: [String] = []
+        var lines = Self.lines()
+        var text = ""
+        for word in Self.paragraph.split(separator: " ") {
+            let count = lines.count
+            text += text.isEmpty ? String(word) : " \(word)"
+            lines.update(text)
+            if lines.count == count + 1, count >= 3 {
+                texts.append(String(text.dropLast(word.count + 1)))
+                texts.append(text)
+                if texts.count == 4 { break }
+            }
+        }
+        let size = CGSize(width: HUDState.liveWidth, height: Self.height)
+        let words = Words()
+        words.text = texts[0]
+        let window = WindowCapture.show(Host(words: words, moves: true), size: size)
+        defer { WindowCapture.hide(window) }
+        let view = try XCTUnwrap(Self.liveText(under: window.contentView))
+        let layer = try XCTUnwrap(view.subviews.first?.layer)
+        // The layer's clock is held still, so every frame can be asked for.
+        let start: CFTimeInterval = 100
+        layer.speed = 0
+        layer.timeOffset = start
+
+        func show(_ text: String) {
+            words.text = text
+            while view.accessibilityValue() as? String != text {
+                RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.001))
+            }
+            CATransaction.flush()
+        }
+        func offset(at time: CFTimeInterval) -> CGFloat {
+            layer.timeOffset = start + time
+            CATransaction.flush()
+            let now = layer.presentation() ?? layer
+            return (now.value(forKeyPath: "transform.translation.y") as? CGFloat) ?? 0
+        }
+
+        show(texts[1])
+        for rate in [60.0, 120.0] {
+            for frame in 0 ... Int(0.2 * rate) {
+                let time = Double(frame) / rate
+                XCTAssertEqual(offset(at: time), 17 * (1 - Self.easeOut(time / 0.18)), accuracy: 0.1,
+                               "frame \(frame) at \(Int(rate)) a second")
+            }
+        }
+
+        layer.timeOffset = start
+        layer.removeAllAnimations()
+        show(texts[0])
+        show(texts[1])
+        layer.timeOffset = start + 0.05
+        CATransaction.flush()
+        show(texts[2])
+        show(texts[3])
+        for frame in 0 ... 30 {
+            let time = 0.05 + Double(frame) / 120
+            let first = 17 * (1 - Self.easeOut(time / 0.18))
+            let second = 17 * (1 - Self.easeOut((time - 0.05) / 0.18))
+            XCTAssertEqual(offset(at: time), first + second, accuracy: 0.1, "frame \(frame) of two slides")
+        }
+    }
+
+    /// Two lines that arrive together stand in their places at once.
+    func testLinesThatArriveTogetherDoNotSlide() throws {
+        let words = Words()
+        words.text = "Send the numbers."
+        let size = CGSize(width: HUDState.liveWidth, height: Self.height)
+        let window = WindowCapture.show(Host(words: words, moves: true), size: size)
+        defer { WindowCapture.hide(window) }
+        let view = try XCTUnwrap(Self.liveText(under: window.contentView))
+        words.text = Self.paragraph
+        WindowCapture.spin(0.02)
+        XCTAssertEqual(view.accessibilityValue() as? String, Self.paragraph)
+        XCTAssertEqual(view.subviews.first?.layer?.animationKeys() ?? [], [])
+    }
+
     /// When the take is cleared at the stop, what stood on screen does not
     /// slide back down through the card.
     func testTextTakenAwayDoesNotSlide() throws {
         let shifts = try offsetsAfterTheTextShrinks()
         XCTAssertEqual(shifts.filter { $0 > 1 && $0 < 16 }, [], "\(shifts)")
         XCTAssertEqual(shifts.last, 0)
+    }
+
+    /// Stopping changes the card's header and leaves the words' pixels alone,
+    /// on the card as the window server draws it.
+    func testTheWordsDoNotChangeAPixelAtTheStop() throws {
+        for material in [HUDMaterial.black, .glass] {
+            let hud = HUD(offscreen: true)
+            hud.material = material
+            hud.debugSetReduceMotion(false)
+            hud.debugPlace(on: HUDEmergenceTests.offscreenNotch)
+            defer { hud.hide() }
+            hud.showRecording(elapsed: "0:00")
+            hud.showLiveText(Self.paragraph)
+            WindowCapture.spin(1.5)
+            func words() throws -> [UInt8] {
+                let card = hud.debugCardFrame
+                let panel = hud.debugPanel.frame
+                let body = CGRect(
+                    x: card.minX - panel.minX + HUDTheme.padding,
+                    y: panel.maxY - card.maxY + HUDState.headerHeight,
+                    width: card.width - HUDTheme.padding * 2,
+                    height: Self.height - HUDTheme.liveBottomPadding
+                )
+                let picture = try XCTUnwrap(WindowCapture.picture(
+                    of: CGWindowID(hud.debugPanel.windowNumber), crop: body, windowSize: panel.size
+                ))
+                try Self.requireContent(picture)
+                return picture.data
+            }
+            let before = try words()
+            hud.showTranscribing()
+            for moment in [0.02, 0.1, 0.5] {
+                WindowCapture.spin(moment)
+                let differing = zip(before, try words()).filter { abs(Int($0) - Int($1)) > 8 }.count
+                XCTAssertEqual(differing, 0, "\(material), \(moment) s after the last picture")
+            }
+        }
     }
 
     /// VoiceOver reads the whole take as one element, not two lines of it.
@@ -402,6 +556,24 @@ final class HUDLiveTextTests: XCTestCase {
         }
     }
 
+    private static func liveText(under view: NSView?) -> HUDLiveTextNSView? {
+        guard let view else { return nil }
+        if let found = view as? HUDLiveTextNSView { return found }
+        return view.subviews.lazy.compactMap { liveText(under: $0) }.first
+    }
+
+    /// The curve of an ease out, control points (0, 0) and (0.58, 1).
+    private static func easeOut(_ time: Double) -> Double {
+        let x = min(1, max(0, time))
+        var low = 0.0
+        var high = 1.0
+        for _ in 0 ..< 40 {
+            let t = (low + high) / 2
+            if 3 * (1 - t) * t * t * 0.58 + t * t * t < x { low = t } else { high = t }
+        }
+        return 3 * (1 - low) * low * low + low * low * low
+    }
+
     private static func requireContent(_ picture: WindowCapture.Pixels) throws {
         if picture.isBlank {
             throw XCTSkip("the window server returned a blank picture: no screen recording right")
@@ -442,37 +614,46 @@ final class HUDLiveTextTests: XCTestCase {
         words.text = first
         let window = WindowCapture.show(Host(words: words, moves: moves), size: size)
         defer { WindowCapture.hide(window) }
-        /// The brightness of each pixel, row by row, and the pixels per point.
-        func rows() throws -> (rows: [[Int16]], scale: CGFloat) {
+        func picture() throws -> WindowCapture.Pixels {
             let picture = try XCTUnwrap(WindowCapture.picture(
                 of: CGWindowID(window.windowNumber), crop: CGRect(origin: .zero, size: size), windowSize: size
             ))
             try Self.requireContent(picture)
-            let rows = (0 ..< picture.height).map { y in
-                (0 ..< picture.width).map { Int16(picture.data[(y * picture.width + $0) * 4]) }
-            }
-            return (rows, CGFloat(picture.height) / size.height)
+            return picture
         }
-        let old = try rows()
+        let old = try picture()
         words.text = second
-        var taken: [(rows: [[Int16]], scale: CGFloat)] = []
+        var taken: [WindowCapture.Pixels] = []
         let start = Date()
         while Date().timeIntervalSince(start) < 0.6 {
             RunLoop.current.run(until: Date().addingTimeInterval(0.004))
-            taken.append(try rows())
+            taken.append(try picture())
         }
-        let rest = try XCTUnwrap(taken.last)
-        // One line is looked for in the earlier frames: the line both texts
+        return Self.offsets([old] + taken, rest: try XCTUnwrap(taken.last), height: size.height, upwards: upwards)
+    }
+
+    /// How many points each picture's line stands from its place in `rest`.
+    private static func offsets(
+        _ pictures: [WindowCapture.Pixels], rest: WindowCapture.Pixels, height: CGFloat, upwards: Bool
+    ) -> [Int] {
+        func rows(_ picture: WindowCapture.Pixels) -> [[Int16]] {
+            (0 ..< picture.height).map { y in
+                stride(from: 0, to: picture.width, by: 4).map { Int16(picture.data[(y * picture.width + $0) * 4]) }
+            }
+        }
+        let scale = CGFloat(rest.height) / height
+        let resting = rows(rest)
+        // One line is looked for in the other pictures: the line both texts
         // share, above the newest of the longer one.
         let row = upwards ? 19 : 2
-        let band = Int(CGFloat(row) * rest.scale) ..< Int(CGFloat(row + 15) * rest.scale)
-        return ([old] + taken).map { frame in
-            let way = upwards ? -1 : 1
-            let best = (0 ... Int((upwards ? 17 : 30) * rest.scale)).min { left, right in
-                Self.misfit(frame.rows, rest.rows, band, shift: way * left)
-                    < Self.misfit(frame.rows, rest.rows, band, shift: way * right)
+        let band = Int(CGFloat(row) * scale) ..< Int(CGFloat(row + 15) * scale)
+        let way = upwards ? -1 : 1
+        return pictures.map { picture in
+            let frame = rows(picture)
+            let best = (0 ... Int((upwards ? 17 : 30) * scale)).min { left, right in
+                misfit(frame, resting, band, shift: way * left) < misfit(frame, resting, band, shift: way * right)
             } ?? 0
-            return Int((CGFloat(best) / rest.scale).rounded())
+            return Int((CGFloat(best) / scale).rounded())
         }
     }
 
@@ -482,6 +663,41 @@ final class HUDLiveTextTests: XCTestCase {
             sum += Double(zip(frame[y + shift], rest[y]).reduce(0) { $0 + Int(abs($1.0 - $1.1)) })
         }
         return sum / Double(max(1, band.count))
+    }
+}
+
+/// Pictures of a window taken on a thread of its own, while the main thread
+/// does whatever it does.
+private final class Camera: @unchecked Sendable {
+    private let window: CGWindowID
+    private let size: CGSize
+    private let lock = NSLock()
+    private var pictures: [WindowCapture.Pixels] = []
+    private var running = true
+    private let finished = DispatchSemaphore(value: 0)
+
+    init(window: CGWindowID, size: CGSize) {
+        self.window = window
+        self.size = size
+    }
+
+    func start() {
+        Thread.detachNewThread { [self] in
+            while lock.withLock({ running }) {
+                if let picture = WindowCapture.picture(
+                    of: window, crop: CGRect(origin: .zero, size: size), windowSize: size
+                ) {
+                    lock.withLock { pictures.append(picture) }
+                }
+            }
+            finished.signal()
+        }
+    }
+
+    func stop() -> [WindowCapture.Pixels] {
+        lock.withLock { running = false }
+        finished.wait()
+        return lock.withLock { pictures }
     }
 }
 

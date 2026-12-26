@@ -1,6 +1,7 @@
 import AppKit
 import CoreText
 import DotCore
+import QuartzCore
 import SwiftUI
 
 /// The live text broken into lines that keep their words.
@@ -274,76 +275,125 @@ struct LiveTextLines {
 /// the one above them for as long as it takes to move out of sight.
 ///
 /// Each line is a text of its own, placed by its number in the take, so a line
-/// that is on screen is never laid out again. A new line moves them all up by
-/// one line; with reduced motion it stands in its place at once. Any other
-/// change in the number of lines, such as the take being cleared, is not
-/// animated. The words themselves appear as they arrive.
-struct HUDLiveTextView: View {
+/// that is on screen is never laid out again. A new line stands in its place at
+/// once, and the layer of the three lines slides there from one line below. The
+/// render server plays that slide, so it costs the main thread nothing and runs
+/// on while it is busy. With reduced motion, and for any other change in the
+/// number of lines, such as the take being cleared, nothing slides. The words
+/// themselves appear as they arrive.
+struct HUDLiveTextView: NSViewRepresentable {
     let text: String
     var cardWidth: CGFloat = HUDState.liveWidth
     /// Whether a new line moves in.
     let moves: Bool
 
-    @State private var kept = KeptLines()
-
-    /// How long a new line takes to move into place.
-    static let moveDuration = 0.18
-    private static let areaHeight = HUDState.liveHeight - HUDState.headerHeight
-
-    var body: some View {
-        let width = max(0, cardWidth - HUDTheme.padding * 2)
-        let lines = kept.lines(of: text, width: width)
-        // The height SwiftUI gives one line of this face.
-        let lineHeight = (lines.font.ascender - lines.font.descender).rounded()
-        let step = lineHeight + HUDTheme.liveLineSpacing
-        // Where line zero stands: the newest line rests on the card's padding.
-        let top = Self.areaHeight - HUDTheme.liveBottomPadding - lineHeight
-            - CGFloat(max(0, lines.count - 1)) * step
-        ZStack(alignment: .topLeading) {
-            ForEach(max(0, lines.count - LiveTextLines.onScreen) ..< lines.count, id: \.self) { number in
-                Text(verbatim: lines[number])
-                    .font(HUDTheme.liveFont)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .offset(y: CGFloat(number) * step)
-                    .transition(.identity)
-            }
-        }
-        .typesettingLanguage(Locale.Language(identifier: "ja"), isEnabled: lines.holdsKana)
-        .hudInk(.secondary)
-        .frame(width: width, alignment: .topLeading)
-        .transaction { $0.animation = nil }
-        // Without this each line takes the offset in its own transaction,
-        // which carries no animation, and the block would jump.
-        .geometryGroup()
-        .offset(y: top)
-        .animation(moves && kept.addedOneLine ? .easeOut(duration: Self.moveDuration) : nil, value: top)
-        .padding(.horizontal, HUDTheme.padding)
-        .frame(height: Self.areaHeight, alignment: .top)
-        .clipped()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: text))
-        .accessibilityAddTraits(.isStaticText)
+    func makeNSView(context _: Context) -> HUDLiveTextNSView {
+        HUDLiveTextNSView()
     }
 
-    /// The lines of the take, kept from one update to the next.
-    @MainActor
-    private final class KeptLines {
-        private var held: LiveTextLines?
-        /// Whether the last change of the text began exactly one line.
-        private(set) var addedOneLine = false
+    func updateNSView(_ view: HUDLiveTextNSView, context: Context) {
+        view.show(text, cardWidth: cardWidth, moves: moves, in: context.environment)
+    }
 
-        func lines(of text: String, width: CGFloat) -> LiveTextLines {
-            if held?.width != width {
-                held = LiveTextLines(font: HUDTheme.liveNSFont, width: width)
-            }
-            if text != held!.text {
-                let before = held!.count
-                held!.update(text)
-                addedOneLine = before > 0 && held!.count == before + 1
-            }
-            return held!
+    func sizeThatFits(_: ProposedViewSize, nsView _: HUDLiveTextNSView, context _: Context) -> CGSize? {
+        CGSize(width: cardWidth, height: HUDLiveTextNSView.areaHeight)
+    }
+}
+
+/// The clip of the live text, around the hosting view whose layer slides.
+final class HUDLiveTextNSView: NSView {
+    /// How long a new line takes to move into place.
+    static let moveDuration: CFTimeInterval = 0.18
+    static let areaHeight = HUDState.liveHeight - HUDState.headerHeight
+
+    private let block = NSHostingView(rootView: AnyView(EmptyView()))
+    private var lines: LiveTextLines?
+
+    override var isFlipped: Bool { true }
+
+    override func hitTest(_: NSPoint) -> NSView? { nil }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        clipsToBounds = true
+        layer?.masksToBounds = true
+        block.wantsLayer = true
+        block.sizingOptions = []
+        addSubview(block)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("HUDLiveTextNSView is built in code")
+    }
+
+    /// The lines are read as the one text they are.
+    override func accessibilityChildren() -> [Any]? { [] }
+
+    func show(_ text: String, cardWidth: CGFloat, moves: Bool, in environment: EnvironmentValues) {
+        let width = max(0, cardWidth - HUDTheme.padding * 2)
+        if lines?.width != width {
+            lines = LiveTextLines(font: HUDTheme.liveNSFont, width: width)
         }
+        let before = lines!.count
+        let changed = text != lines!.text
+        lines!.update(text)
+        let now = lines!
+        setAccessibilityValue(text)
+
+        // The height SwiftUI gives one line of this face.
+        let lineHeight = (now.font.ascender - now.font.descender).rounded()
+        let step = lineHeight + HUDTheme.liveLineSpacing
+        // The block reaches two lines above the clip, so that the line leaving
+        // it and the one above that are drawn while they slide.
+        let above = step * CGFloat(LiveTextLines.onScreen - 1)
+        let height = Self.areaHeight + above
+        // The newest line rests on the card's padding.
+        let newest = above + Self.areaHeight - HUDTheme.liveBottomPadding - lineHeight
+        block.frame = CGRect(x: 0, y: -above, width: cardWidth, height: height)
+        block.rootView = AnyView(
+            ZStack(alignment: .topLeading) {
+                ForEach(max(0, now.count - LiveTextLines.onScreen) ..< now.count, id: \.self) { number in
+                    Text(verbatim: now[number])
+                        .font(HUDTheme.liveFont)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .offset(y: newest - CGFloat(now.count - 1 - number) * step)
+                        .transition(.identity)
+                }
+            }
+            .typesettingLanguage(Locale.Language(identifier: "ja"), isEnabled: now.holdsKana)
+            .hudInk(.secondary)
+            .frame(width: width, height: height, alignment: .topLeading)
+            .padding(.horizontal, HUDTheme.padding)
+            .accessibilityHidden(true)
+            .environment(\.self, environment)
+            .transaction { $0.animation = nil }
+        )
+        guard changed else { return }
+        // The new lines are drawn now, so that they reach the screen in the
+        // same transaction as the slide that starts below their place.
+        block.layoutSubtreeIfNeeded()
+        if moves, before > 0, now.count == before + 1 {
+            slide(by: step)
+        } else if now.count != before {
+            block.layer?.removeAllAnimations()
+        }
+    }
+
+    /// Slides the block to where it now stands from `distance` below. Added to
+    /// whatever is still moving, so a second line makes nothing jump.
+    private func slide(by distance: CGFloat) {
+        let slide = CABasicAnimation(keyPath: "transform.translation.y")
+        slide.isAdditive = true
+        slide.fromValue = distance
+        slide.toValue = 0
+        slide.duration = Self.moveDuration
+        slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        block.layer?.add(slide, forKey: nil)
     }
 }
 

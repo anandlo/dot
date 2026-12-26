@@ -43,7 +43,7 @@ final class HUDLiveStopTests: XCTestCase {
     func testStoppingWithLiveWordsKeepsTheCardsSizeAndItsWords() throws {
         let hud = makeHUD()
         record(hud, words: Self.words)
-        let before = try XCTUnwrap(views(NSScrollView.self, under: hud.debugRootView).first, "no live text")
+        let before = try XCTUnwrap(views(HUDLiveTextNSView.self, under: hud.debugRootView).first, "no live text")
 
         hud.showTranscribing()
 
@@ -52,8 +52,9 @@ final class HUDLiveStopTests: XCTestCase {
         XCTAssertEqual(hud.debugModel.liveText, Self.words, "the words left the card at Stop")
         XCTAssertEqual(hud.debugWordsOpacity, 1, accuracy: 0.001, "the kept words faded out and in again")
         spin(within: 0.3)
-        let after = try XCTUnwrap(views(NSScrollView.self, under: hud.debugRootView).first, "no live text")
+        let after = try XCTUnwrap(views(HUDLiveTextNSView.self, under: hud.debugRootView).first, "no live text")
         XCTAssertTrue(before === after, "the words were laid out again, which can show their top for a frame")
+        XCTAssertEqual(after.subviews.first?.layer?.animationKeys() ?? [], [], "the words moved at Stop")
         XCTAssertTrue(
             views(LiveVisualizerNSView.self, under: hud.debugRootView).isEmpty,
             "the meter is still on the card after Stop"
