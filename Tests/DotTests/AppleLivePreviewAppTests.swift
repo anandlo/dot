@@ -249,10 +249,27 @@ final class AppleLivePreviewAppTests: XCTestCase {
         }
     }
 
+    /// The engines of a rig's takes. Each take opens one of its own, and the
+    /// last one is the one a test pushes audio into.
+    private final class Captures: @unchecked Sendable {
+        private let last: Box<Capture>
+
+        init() throws { last = Box(try Capture()) }
+
+        var latest: Capture { last.get() }
+
+        func open() throws -> Capture {
+            let capture = try Capture()
+            last.set(capture)
+            return capture
+        }
+    }
+
     private struct Rig {
         let delegate: AppDelegate
         let hud: HUD
-        let capture: Capture
+        let captures: Captures
+        var capture: Capture { captures.latest }
         let recorder: Recorder
         let historyURL: URL
         let folder: URL
@@ -271,9 +288,9 @@ final class AppleLivePreviewAppTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let historyURL = folder.appendingPathComponent("history.json")
         let hud = HUD(offscreen: true)
-        let capture = try Capture()
+        let captures = try Captures()
         var environment = Recorder.Environment(
-            makeEngine: { capture },
+            makeEngine: { try! captures.open() },
             isAuthorized: { true },
             deliver: { MainThreadTick.run($0) }
         )
@@ -295,7 +312,7 @@ final class AppleLivePreviewAppTests: XCTestCase {
         return Rig(
             delegate: delegate,
             hud: hud,
-            capture: capture,
+            captures: captures,
             recorder: recorder,
             historyURL: historyURL,
             folder: folder,

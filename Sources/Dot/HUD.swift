@@ -672,6 +672,12 @@ final class HUD {
     func setCalibration(_ calibration: MicrophoneCalibration?) {
         self.calibration = calibration?.clamped
         meter.setCalibration(calibration)
+        if case .recording = model.mode, !isPreviewingVisualizer {
+            wave.rebind(
+                windowBottomDBFS: meter.waveWindowBottomDBFS,
+                anchorDBFS: VoiceLevelMap.anchor(for: self.calibration)
+            )
+        }
         if presenterDrivesTake {
             visualizerPresenter?.setCalibration(self.calibration)
         }

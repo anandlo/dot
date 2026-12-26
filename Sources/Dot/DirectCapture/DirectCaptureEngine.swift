@@ -131,6 +131,15 @@ final class DirectCaptureEngine: CaptureEngine, @unchecked Sendable {
         guard uid == target.uid else { throw RecorderError.noInputDevice }
     }
 
+    /// Whether the device this engine runs on is still one the direct path can
+    /// open, whatever device the system's route currently names.
+    func ownDeviceUsable() -> Bool {
+        guard case .eligible(let resolved) = DirectDeviceEligibility.resolve(
+            hardware: hardware, targetUID: target.uid
+        ) else { return false }
+        return resolved.matches(target)
+    }
+
     func inputFormat(forBus bus: AVAudioNodeBus) -> AVAudioFormat {
         target.format
     }

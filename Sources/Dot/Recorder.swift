@@ -275,17 +275,22 @@ final class AudioTapProcessor: @unchecked Sendable {
     private let generation: Int
     /// The take's gate for the one `audio.tap` line.
     private let formatLog: TapFormatLog
+    /// Called with the samples this converter added to the accepted take; a
+    /// staged converter appends to its own store and passes `nil`.
+    private let onAccepted: (@Sendable ([Int16]) -> Void)?
 
     init(
         resampler: Resampler,
         store: AudioSampleStore,
         generation: Int,
-        formatLog: TapFormatLog
+        formatLog: TapFormatLog,
+        onAccepted: (@Sendable ([Int16]) -> Void)? = nil
     ) {
         self.resampler = resampler
         self.store = store
         self.generation = generation
         self.formatLog = formatLog
+        self.onAccepted = onAccepted
         let accumulator = WaveBinAccumulator(sampleRate: resampler.inputFormat.sampleRate)
         waveAccumulator = accumulator
         var initial = MetricsState()
@@ -353,7 +358,9 @@ final class AudioTapProcessor: @unchecked Sendable {
                 // processor gets the same one, so the offsets keep counting from
                 // the first sample of the recording. The generation is what keeps
                 // this processor's late buffers out of the new one's audio.
-                store.append(converted, from: generation)
+                if store.append(converted, from: generation) {
+                    onAccepted?(converted)
+                }
             } catch {
                 record(error)
             }
@@ -373,7 +380,9 @@ final class AudioTapProcessor: @unchecked Sendable {
     func finish() -> Bool {
         let tail = flushTail()
         guard !tail.isEmpty else { return false }
-        return store.append(tail, from: generation)
+        let accepted = store.append(tail, from: generation)
+        if accepted { onAccepted?(tail) }
+        return accepted
     }
 
     /// Ends the converter stream and hands its tail to the caller.
@@ -425,129 +434,6 @@ final class AudioTapProcessor: @unchecked Sendable {
     /// paired yet, from the stream and index it asks after.
     func takeWaveBins(stream: Int?, after index: Int?) -> WaveBinReading {
         lock.withLock { $0.takeWaveBins(stream: stream, after: index) }
-    }
-}
-
-/// The hand-over from a candidate input to the take's accepted samples.
-///
-/// An explicit route cannot let frames into the take before its readback has
-/// answered: the audio unit can start yielding audio before the device identity
-/// is known. The gate holds a candidate converter until verification succeeds,
-/// then flushes its samples into the accepted store in one lock. A rejected
-/// candidate is fenced by advancing its store generation, so a callback already
-/// in flight cannot land late frames in the recovered take.
-private final class FrameGate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var target: AudioTapProcessor?
-    /// Called inside the lock after a target was found for a buffer.
-    ///
-    /// Nil in the app. A test holds a callback here to prove the hand-over
-    /// cannot close the processor whose buffer is already being admitted.
-    let afterAdmission: (@Sendable () -> Void)?
-    /// Called inside the lock after the admitted buffer was handled.
-    ///
-    /// Nil in the app. A test reads the publication at the end of the callback
-    /// boundary, where a transiently published frame would still be visible.
-    let afterHandle: (@Sendable () -> Void)?
-    /// Called before the hand-over takes the gate lock.
-    ///
-    /// Nil in the app. A test pauses promotion itself and reads the take before
-    /// the candidate's frames are appended.
-    let beforePromotion: (@Sendable () -> Void)?
-
-    init(
-        target: AudioTapProcessor?,
-        afterAdmission: (@Sendable () -> Void)? = nil,
-        afterHandle: (@Sendable () -> Void)? = nil,
-        beforePromotion: (@Sendable () -> Void)? = nil
-    ) {
-        self.target = target
-        self.afterAdmission = afterAdmission
-        self.afterHandle = afterHandle
-        self.beforePromotion = beforePromotion
-    }
-
-    func handle(_ buffer: AVAudioPCMBuffer) {
-        // The lock is held for the whole callback. Promotion clears the target
-        // and flushes the candidate under this lock, so it cannot close a
-        // processor whose buffer has already been admitted: a callback either
-        // finishes before the hand-over or finds no target afterwards.
-        lock.lock()
-        defer { lock.unlock() }
-        guard let target else { return }
-        afterAdmission?()
-        target.handle(buffer)
-        afterHandle?()
-    }
-
-    /// Fences callbacks while the engine is being stopped or re-opened.
-    func suspend() {
-        lock.lock()
-        target = nil
-        lock.unlock()
-    }
-
-    func accept(
-        _ accepted: AudioTapProcessor,
-        from pending: AudioTapProcessor?,
-        pendingStore: AudioSampleStore?,
-        into store: AudioSampleStore
-    ) {
-        beforePromotion?()
-        lock.lock()
-        target = nil
-        pending?.finish()
-        if let pendingStore {
-            // The tail is now in the candidate store. Advancing its generation
-            // drops any callback that was already in flight when the swap began.
-            _ = pendingStore.beginGeneration()
-            store.append(contentsOf: pendingStore.all())
-        }
-        target = accepted
-        lock.unlock()
-    }
-
-    func discard(pending: AudioTapProcessor?, pendingStore: AudioSampleStore?) {
-        lock.lock()
-        target = nil
-        _ = pendingStore?.beginGeneration()
-        lock.unlock()
-    }
-}
-
-/// What a microphone configuration change means for a running take.
-///
-/// The decision is pure: the engine is the only part that needs a device, and
-/// its state is read before this is asked. A configuration notification also
-/// arrives when the route changed but the format did not; the engine may have
-/// stopped in that case, and the same converter can simply be started again.
-enum CaptureRouteChange {
-    /// What the take has to do about the change.
-    enum Decision: Equatable {
-        /// The engine is running and nothing the take uses has changed.
-        case ignore
-        /// The format is the same and the tap is installed; the engine stopped.
-        case restartEngine
-        /// The tap has to be installed again, with a converter for the format.
-        case rebuild
-        /// There is no usable input: the take cannot continue.
-        case endTake
-    }
-
-    /// Decides between leaving the take alone, restarting the engine,
-    /// rebuilding the converter and ending the take.
-    ///
-    /// A missing tap is rebuilt even when the format matches: starting the
-    /// engine with no tap would report a running take that captures nothing.
-    static func decision(
-        hasInput: Bool,
-        formatMatches: Bool,
-        tapInstalled: Bool,
-        engineIsRunning: Bool
-    ) -> Decision {
-        guard hasInput else { return .endTake }
-        guard tapInstalled, formatMatches else { return .rebuild }
-        return engineIsRunning ? .ignore : .restartEngine
     }
 }
 
@@ -713,90 +599,8 @@ final class LiveCaptureEngine: CaptureEngine, @unchecked Sendable {
     }
 }
 
-/// What a running take publishes for the card and the live loop.
-///
-/// The take's audio is owned by ``CaptureSession`` on the audio control queue,
-/// while the card samples the meter on every frame and the live loop asks how
-/// much audio has arrived, both from the main thread. This box is the hand-over:
-/// the session installs the processor and the store once, and the reads below
-/// take a lock. The processor's own level and spectrum are already lock
-/// protected snapshots of the audio thread's work, so no audio state is shared.
-final class CapturePublication: @unchecked Sendable {
-    private let lock = NSLock()
-    private var processor: AudioTapProcessor?
-    private var store: AudioSampleStore?
-
-    /// Installs or drops the take's audio. Called on the audio queue.
-    func publish(processor: AudioTapProcessor?, store: AudioSampleStore?) {
-        lock.lock()
-        self.processor = processor
-        self.store = store
-        lock.unlock()
-    }
-
-    /// The level of the last block of audio.
-    var level: Double {
-        lock.lock()
-        defer { lock.unlock() }
-        return processor?.level ?? 0
-    }
-
-    /// The 5-band acoustic spectrum of the last block of audio.
-    var spectrum: AudioSpectrumFrame {
-        lock.lock()
-        defer { lock.unlock() }
-        return processor?.spectrum ?? .zero
-    }
-
-    /// The level and the bands of the last block of audio, read together so
-    /// the visualizer's thread never pairs the level of one block with the
-    /// bands of the next.
-    var latest: (level: Double, spectrum: AudioSpectrumFrame) {
-        lock.lock()
-        let processor = self.processor
-        lock.unlock()
-        return processor?.latest ?? (0, .zero)
-    }
-
-    /// The tap's completed 50 ms RMS bins the Wave row's tracker has not
-    /// paired yet, from the stream and index it asks after.
-    func takeWaveBins(stream: Int?, after index: Int?) -> WaveBinReading {
-        lock.lock()
-        let processor = self.processor
-        lock.unlock()
-        return processor?.takeWaveBins(stream: stream, after: index) ?? .empty
-    }
-
-    /// The take's sample store, or `nil` when no take is running.
-    var currentStore: AudioSampleStore? {
-        lock.lock()
-        defer { lock.unlock() }
-        return store
-    }
-
-    /// How many samples the take holds.
-    var sampleCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return store?.count ?? 0
-    }
-
-    /// A copy of the samples in `range` of the take.
-    func samples(in range: Range<Int>) -> [Int16] {
-        lock.lock()
-        let store = self.store
-        lock.unlock()
-        return store?.samples(in: range) ?? []
-    }
-}
-
-/// The audio of one take, confined to the recorder's audio control queue.
-///
-/// Confinement: `open`, `reconcile` and `stopCapture` are called only from the
-/// blocks ``Recorder`` runs on its serial `audioQueue`, so the engine, the
-/// installed tap and the processor reference are touched by one thread at a
-/// time. The two values that leave are published through
-/// ``CapturePublication``, which answers under its own lock.
+/// One input of one take, confined to its own serial queue: its engine,
+/// converter, store, gate, route handling and notification identity.
 final class CaptureSession: @unchecked Sendable {
     /// The candidate converter of a start whose identity is still unverified.
     private struct Admission {
@@ -820,6 +624,8 @@ final class CaptureSession: @unchecked Sendable {
         /// A candidate input was stopped and rejected; the accepted take waits
         /// for the route to recover, with its samples and identity intact.
         case rejected
+        /// The system chose another input while the built-in microphone runs on.
+        case chosenInputChanged
         /// The take cannot continue.
         case ended(String)
     }
@@ -828,15 +634,41 @@ final class CaptureSession: @unchecked Sendable {
     struct StoppedCapture {
         /// Every 16 kHz sample the take collected.
         let samples: [Int16]
-        /// Whether the take recorded on more than one device.
-        let spanned: Bool
+        /// The samples in `samples` recorded on `deviceUID`.
+        let deviceRange: Range<Int>
         let deviceUID: String?
     }
 
     private let makeEngine: @Sendable () -> CaptureEngine
     private let readDeviceUID: @Sendable (CaptureEngine) -> String?
     private let now: @Sendable () -> TimeInterval
-    private let publication: CapturePublication
+    let queue: DispatchQueue
+    let publication = CapturePublication()
+    /// The answers read from this input, counted on its queue.
+    var answersRead = 0
+    /// The number of the last answer the handover decided, under its lock.
+    var answerDecided = 0
+    private let notificationIdentity = EngineIdentity()
+    weak var inputs: TakeInputs?
+    private struct IdentityFacts {
+        var requestedUID: String?
+        var deviceUID: String?
+        var standbyInput = false
+    }
+    private let quietLock = NSLock()
+    /// Guards the identity facts another input's queue may ask for while this
+    /// session is opening or closing.
+    private let identityLock = NSLock()
+    private var identityFacts = IdentityFacts()
+    private func withIdentity<T>(_ body: (inout IdentityFacts) -> T) -> T {
+        identityLock.lock()
+        defer { identityLock.unlock() }
+        return body(&identityFacts)
+    }
+    private var quiet = QuietRun()
+    private var quietSoundAt: TimeInterval?
+    private var lastBlockAt: TimeInterval?
+    private var lastBlockSeconds: TimeInterval = 0
     private var engine: CaptureEngine?
     private var processor: AudioTapProcessor?
     /// The current take's gate for its one `audio.tap` line.
@@ -851,6 +683,25 @@ final class CaptureSession: @unchecked Sendable {
     /// default. Kept for the life of the take so a restart or a rebuild opens the
     /// same device again.
     private var requestedDeviceUID: String?
+    /// Whether this session follows the system default input.
+    var followsSystemDefault: Bool { withIdentity { $0.requestedUID == nil } }
+    /// The device this input's audio came from, for the fallback question.
+    var deviceIdentityUID: String? { withIdentity { $0.deviceUID } }
+    /// What the person is told when this input is gone.
+    var unavailableMessage: String {
+        withIdentity { $0.standbyInput }
+            ? "The microphone was disconnected."
+            : "The chosen microphone is no longer available."
+    }
+
+    /// Writes the one warning line for an engine that opened another device.
+    func logDeviceMismatch(_ logWarning: (String, [String: LogValue]) -> Void) {
+        guard let mismatch = deviceMismatch else { return }
+        logWarning("capture.device.mismatch", [
+            "requested_device": .string(mismatch.requested),
+            "opened_device": .string(mismatch.opened),
+        ])
+    }
     /// What the engine reported when it opened a device other than the one asked
     /// for. The recorder turns this into a failed start and a warning.
     private(set) var deviceMismatch: (requested: String, opened: String)?
@@ -858,8 +709,6 @@ final class CaptureSession: @unchecked Sendable {
     private(set) var openingSteps: [(name: String, milliseconds: Int)] = []
     /// Whether an input tap is installed on bus 0.
     private var tapInstalled = false
-    /// The open this session is serving. Only touched on the audio queue.
-    private(set) var generation = 0
     /// The device the engine reports it is running on, read after each start.
     ///
     /// It is the take's identity: what the engine opened, never what the
@@ -890,19 +739,10 @@ final class CaptureSession: @unchecked Sendable {
     /// The episode gets its two seconds from this instant, not from the moment
     /// a held answer reaches the main actor and asks for the deadline.
     private(set) var rejectionStartedAt: TimeInterval?
-    /// Whether the take has recorded on more than one device.
-    ///
-    /// It is decided here, where the audio is, at the one place every start goes
-    /// through: by the time the app hears about a route change the audio may
-    /// already have crossed the device, and a stop can land before that news.
-    private(set) var spanned = false
-    /// The result of the last terminal stop of this session.
-    ///
-    /// A stop already performed on the audio queue is the take's audio. A
-    /// second caller that arrives before the next open, such as a claimed stop
-    /// that lands after a recovery deadline cut the take off, gets the same
-    /// result instead of an empty take.
-    private var lastStoppedCapture: StoppedCapture?
+    /// Where the accepted device's range in the take's samples begins.
+    private var deviceStart = 0
+    /// The result of this input's stop, handed again to a second drain.
+    private var stoppedCapture: StoppedCapture?
     /// How many reconciliation passes this session has run.
     ///
     /// Read by a test to prove a foreign notification never reached the audio
@@ -926,23 +766,90 @@ final class CaptureSession: @unchecked Sendable {
     private let afterAdmission: (@Sendable () -> Void)?
     private let afterHandle: (@Sendable () -> Void)?
     private let beforePromotion: (@Sendable () -> Void)?
+    private let beforeMove: (@Sendable () -> Void)?
 
     init(
         makeEngine: @escaping @Sendable () -> CaptureEngine,
         readDeviceUID: @escaping @Sendable (CaptureEngine) -> String?,
         now: @escaping @Sendable () -> TimeInterval = { CACurrentMediaTime() },
-        publication: CapturePublication,
         afterAdmission: (@Sendable () -> Void)? = nil,
         afterHandle: (@Sendable () -> Void)? = nil,
-        beforePromotion: (@Sendable () -> Void)? = nil
+        beforePromotion: (@Sendable () -> Void)? = nil,
+        beforeMove: (@Sendable () -> Void)? = nil
     ) {
         self.makeEngine = makeEngine
         self.readDeviceUID = readDeviceUID
         self.now = now
-        self.publication = publication
+        self.queue = DispatchQueue(
+            label: "com.anandlo.dot.capture-session",
+            qos: .userInitiated
+        )
         self.afterAdmission = afterAdmission
         self.afterHandle = afterHandle
         self.beforePromotion = beforePromotion
+        self.beforeMove = beforeMove
+    }
+
+    func noteEngine(_ engine: CaptureEngine) {
+        notificationIdentity.set(engine.configurationIdentity)
+    }
+
+    func acceptsNotification(_ candidate: ObjectIdentifier?) -> Bool {
+        notificationIdentity.accepts(candidate)
+    }
+
+    var hasNotificationIdentity: Bool { notificationIdentity.hasIdentity }
+
+    // MARK: - Quiet run of the handover
+    func acceptSamples(_ samples: [Int16]) {
+        guard !samples.isEmpty else { return }
+        quietLock.lock()
+        quiet.add(samples)
+        if quietSoundAt == nil, quiet.hasSound {
+            quietSoundAt = now()
+        }
+        lastBlockAt = now()
+        lastBlockSeconds = Double(samples.count) / Double(WAVSpec.sampleRate)
+        quietLock.unlock()
+    }
+
+    func quietReading() -> QuietReading {
+        quietLock.lock()
+        defer { quietLock.unlock() }
+        return QuietReading(
+            run: quiet,
+            soundAt: quietSoundAt,
+            lastBlockAt: lastBlockAt,
+            lastBlockSeconds: lastBlockSeconds
+        )
+    }
+
+    /// Whether this input's engine runs now. Asked by the move on its own
+    /// queue, while `moveGuard` keeps device work on this session out.
+    var engineIsRunning: Bool {
+        engine?.isRunning ?? false
+    }
+
+    func resetQuiet() {
+        quietLock.lock()
+        quiet = QuietRun()
+        quietSoundAt = nil
+        lastBlockAt = nil
+        lastBlockSeconds = 0
+        quietLock.unlock()
+    }
+
+    /// Asked once per block of the input that carries the take, when its
+    /// samples are newest.
+    private func blockDelivered() {
+        guard let inputs else { return }
+        guard let move = inputs.claimPartner(from: self, when: { current, next in
+            InputHandover.isDue(current: current, next: next)
+        }) else { return }
+        beforeMove?()
+        move.from.queue.async {
+            inputs.performHandover(from: move.from, to: move.to)
+        }
     }
 
     /// Opens the engine, installs the tap and starts the input.
@@ -951,40 +858,34 @@ final class CaptureSession: @unchecked Sendable {
     ///   - deviceUID: the microphone the configuration names, or `nil`.
     ///   - matchesDevice: whether the system still lists that microphone, asked
     ///     with the format the engine reports.
-    /// Each open takes the next generation, and an open that finds the previous
-    /// one still running drains it first: a take that was taken back while its
-    /// engine was opening leaves an engine behind, and nothing else can stop it
-    /// once the reference is replaced here.
-    ///
-    /// - Returns: the generation this open was given, which is what a
-    ///   cancellation has to name to be allowed to stop it.
     /// - Throws: ``RecorderError`` when the take cannot be opened.
     func open(
         deviceUID: String?,
         matchesDevice: (AVAudioFormat, String) -> Bool,
-        engine override: CaptureEngine? = nil
-    ) throws -> Int {
-        generation += 1
-        let mine = generation
-        if engine != nil {
-            // The open this replaces belonged to a take that is gone.
-            _ = stopCapture(deliveringInput: false)
-        }
-        lastStoppedCapture = nil
+        engine override: CaptureEngine? = nil,
+        standbyInput: Bool = false
+    ) throws {
         openingSteps = []
         let openingAt = CACurrentMediaTime()
         func done(_ step: String) {
             openingSteps.append((step, Int(((CACurrentMediaTime() - openingAt) * 1000).rounded())))
         }
         requestedDeviceUID = deviceUID
+        withIdentity {
+            $0 = IdentityFacts(
+                requestedUID: deviceUID, deviceUID: deviceUID, standbyInput: standbyInput
+            )
+        }
         deviceMismatch = nil
         acceptedDeviceUID = nil
         openedDeviceUID = nil
         inputRejected = false
         rejectionEpisode = nil
         rejectionStartedAt = nil
+        deviceStart = 0
         let engine = override ?? makeEngine()
         self.engine = engine
+        noteEngine(engine)
         if let deviceUID {
             do {
                 try engine.selectInputDevice(uid: deviceUID)
@@ -1016,7 +917,8 @@ final class CaptureSession: @unchecked Sendable {
                 resampler: try Resampler(inputFormat: format),
                 store: store,
                 generation: store.currentGeneration,
-                formatLog: tapFormatLog
+                formatLog: tapFormatLog,
+                onAccepted: { [weak self] samples in self?.acceptSamples(samples) }
             )
             // Every start stages what its engine emits before the identity is
             // known. The take's own store is what the start's span decision
@@ -1040,7 +942,8 @@ final class CaptureSession: @unchecked Sendable {
             target: pending,
             afterAdmission: afterAdmission,
             afterHandle: afterHandle,
-            beforePromotion: beforePromotion
+            beforePromotion: beforePromotion,
+            onStaged: { [weak self] samples in self?.acceptSamples(samples) }
         )
         self.gate = gate
         admission = Admission(
@@ -1059,7 +962,7 @@ final class CaptureSession: @unchecked Sendable {
             onBus: 0,
             bufferSize: 1024,
             format: format,
-            block: Self.tapBlock(for: gate)
+            block: tapBlock(for: gate)
         )
         tapInstalled = true
         done("tap")
@@ -1085,7 +988,6 @@ final class CaptureSession: @unchecked Sendable {
             }
             throw RecorderError.engineFailed(error.localizedDescription)
         }
-        return mine
     }
 
     /// Starts the engine and reads the device it is running on.
@@ -1125,10 +1027,11 @@ final class CaptureSession: @unchecked Sendable {
         // that stopped being readable, because either means the take's audio
         // came from two answers.
         if hadAcceptedAudio, accepted != previous {
-            spanned = true
+            deviceStart = store?.count ?? 0
         }
         openedDeviceUID = accepted
         acceptedDeviceUID = accepted
+        withIdentity { $0.deviceUID = accepted }
         deviceMismatch = nil
         inputRejected = false
         rejectionEpisode = nil
@@ -1173,8 +1076,7 @@ final class CaptureSession: @unchecked Sendable {
     /// What a rejected restart means for the take.
     ///
     /// The candidate's frames are discarded and the accepted take waits for the
-    /// requested device to come back. The recorder puts a deadline on that wait
-    /// and ends the take visibly when it passes.
+    /// requested device to come back. The take's deadline bounds that wait.
     private func rejectionOutcome() -> RouteOutcome {
         .rejected
     }
@@ -1201,13 +1103,34 @@ final class CaptureSession: @unchecked Sendable {
     ///
     /// - Returns: what happened, for the recorder to log or to end the take on.
     func reconcile() -> RouteOutcome {
+        let outcome = reconcilePass()
+        switch outcome {
+        case .rejected, .restarted, .reinstalled, .formatChanged: resetQuiet()
+        default: break
+        }
+        return outcome
+    }
+
+    private func reconcilePass() -> RouteOutcome {
         reconcilePassLock.lock()
         reconcilePasses += 1
         reconcilePassLock.unlock()
-        guard let engine, let processor, let store else { return .unchanged }
+        guard let engine, let processor, let store else {
+            // A stopped input never reads as recovered.
+            return stoppedCapture == nil ? .unchanged : .ended(unavailableMessage)
+        }
         let directEngine = engine as? DirectCaptureEngine
         if let direct = directEngine {
-            switch direct.routeForReconcile() {
+            let route = direct.routeForReconcile()
+            if route != .usable {
+                // A direct engine on the default route whose own device is still
+                // usable means the system chose another input while the built-in
+                // microphone runs on.
+                if requestedDeviceUID == nil, direct.ownDeviceUsable() {
+                    return .chosenInputChanged
+                }
+            }
+            switch route {
             case .usable:
                 break
             case .ineligible:
@@ -1217,7 +1140,7 @@ final class CaptureSession: @unchecked Sendable {
                 // system has named the next input. The replacement's own format
                 // read is the one place that decides whether input is left.
                 if requestedDeviceUID != nil {
-                    return .ended("The chosen microphone is no longer available.")
+                    return .ended(unavailableMessage)
                 }
                 return replaceEngineAfterRoute(direct, store: store)
             }
@@ -1234,7 +1157,7 @@ final class CaptureSession: @unchecked Sendable {
                     try engine.selectInputDevice(uid: requestedDeviceUID)
                 } catch {
                     publication.publish(processor: processor, store: store)
-                    return .ended("The chosen microphone is no longer available.")
+                    return .ended(unavailableMessage)
                 }
             }
             let format = engine.inputFormat(forBus: 0)
@@ -1333,12 +1256,8 @@ final class CaptureSession: @unchecked Sendable {
     }
 
     /// Moves a direct take to the engine after its route left the direct path.
-    ///
-    /// The direct engine still delivers what it holds through the open gate; its
-    /// IOProc is stopped and handed back, and a fresh engine is taken from the
-    /// same source every take uses. The accepted samples and their converter
-    /// stay, so the take continues on the new device and `spanned` and its
-    /// identity follow it through the ordinary rebuild path.
+    /// The direct engine hands its IOProc back and the accepted samples and
+    /// converter stay, so the new device's range and identity follow it.
     private func replaceEngineAfterRoute(
         _ direct: CaptureEngine,
         store: AudioSampleStore
@@ -1353,11 +1272,12 @@ final class CaptureSession: @unchecked Sendable {
         direct.reset()
         let replacement = makeEngine()
         engine = replacement
+        noteEngine(replacement)
         if let requestedDeviceUID {
             do {
                 try replacement.selectInputDevice(uid: requestedDeviceUID)
             } catch {
-                return .ended("The chosen microphone is no longer available.")
+                return .ended(unavailableMessage)
             }
         }
         let format = replacement.inputFormat(forBus: 0)
@@ -1432,6 +1352,7 @@ final class CaptureSession: @unchecked Sendable {
         if let previous = processor {
             let tail = previous.flushTail()
             store.append(contentsOf: tail)
+            acceptSamples(tail)
             if let error = previous.error {
                 Log.shared.error("recorder.convert.failed", ["error": .string(error)])
             }
@@ -1446,7 +1367,8 @@ final class CaptureSession: @unchecked Sendable {
             resampler: try Resampler(inputFormat: format),
             store: store,
             generation: generation,
-            formatLog: tapFormatLog
+            formatLog: tapFormatLog,
+            onAccepted: { [weak self] samples in self?.acceptSamples(samples) }
         )
         // The tap can deliver while the engine starts. The candidate store
         // holds those frames until the identity is verified, and a rejected or
@@ -1466,7 +1388,8 @@ final class CaptureSession: @unchecked Sendable {
             target: pending,
             afterAdmission: afterAdmission,
             afterHandle: afterHandle,
-            beforePromotion: beforePromotion
+            beforePromotion: beforePromotion,
+            onStaged: { [weak self] samples in self?.acceptSamples(samples) }
         )
         gate = nextGate
         admission = Admission(
@@ -1479,7 +1402,7 @@ final class CaptureSession: @unchecked Sendable {
             onBus: 0,
             bufferSize: 1024,
             format: format,
-            block: Self.tapBlock(for: nextGate)
+            block: tapBlock(for: nextGate)
         )
         tapInstalled = true
         publication.publish(processor: pending, store: store)
@@ -1503,7 +1426,7 @@ final class CaptureSession: @unchecked Sendable {
             do {
                 try engine.selectInputDevice(uid: requestedDeviceUID)
             } catch {
-                return .ended("The chosen microphone is no longer available.")
+                return .ended(unavailableMessage)
             }
             format = engine.inputFormat(forBus: 0)
         }
@@ -1532,6 +1455,40 @@ final class CaptureSession: @unchecked Sendable {
             : .formatChanged(from: details.previousRate, to: format.sampleRate)
     }
 
+    /// Fences this input and returns the take it collected; the engine's last
+    /// frames reach the store and nothing here waits for another device.
+    func prepareHandover() -> [Int16] {
+        if engine == nil, let stoppedCapture { return stoppedCapture.samples }
+        engine?.finishInput()
+        gate?.suspend()
+        if let processor {
+            let tail = processor.flushTail()
+            if !tail.isEmpty {
+                store?.append(contentsOf: tail)
+                acceptSamples(tail)
+            }
+            if let error = processor.error {
+                Log.shared.error("recorder.convert.failed", ["error": .string(error)])
+            }
+        }
+        return store?.all() ?? []
+    }
+
+    /// Whether this input can take the take over before it is fenced.
+    var canAdoptHandover: Bool { gate != nil && store != nil }
+
+    /// Replaces the store's content under its gate, so every sample index the
+    /// live loop used stays valid and the samples heard before the move are
+    /// dropped. Returns `false` when this input has no gate or store.
+    func adoptHandover(take: [Int16]) -> Bool {
+        guard let gate, let store else { return false }
+        gate.exclusively {
+            store.replace(with: take)
+            deviceStart = take.count
+        }
+        return true
+    }
+
     /// Stops the engine and hands over every sample the take collected.
     ///
     /// The gate is suspended first, so no new callback can be admitted; the tap
@@ -1541,11 +1498,11 @@ final class CaptureSession: @unchecked Sendable {
     /// buffer adding audio after the snapshot.
     ///
     /// The result is kept for a second caller that arrives before the next
-    /// open. A claimed stop that lands after a recovery deadline already cut
+    /// open. A claimed stop that lands after the deadline of a lost input already cut
     /// the take off gets the same audio instead of an empty take.
     func stopCapture(deliveringInput: Bool = true) -> StoppedCapture {
-        if let lastStoppedCapture, engine == nil, processor == nil, store == nil {
-            return lastStoppedCapture
+        if let stoppedCapture, engine == nil, processor == nil, store == nil {
+            return stoppedCapture
         }
         // The engine is still pointed at its gate here: a direct IOProc hands
         // the frames it still holds through the tap before the gate closes. A
@@ -1574,7 +1531,8 @@ final class CaptureSession: @unchecked Sendable {
         let samples = store?.all() ?? []
         // The take's identity is the device whose frames were admitted, not the
         // readback of a candidate that was stopped before verification.
-        let result = StoppedCapture(samples: samples, spanned: spanned, deviceUID: acceptedDeviceUID)
+        let range = min(deviceStart, samples.count)..<samples.count
+        let result = StoppedCapture(samples: samples, deviceRange: range, deviceUID: acceptedDeviceUID)
         processor = nil
         store = nil
         gate = nil
@@ -1582,32 +1540,15 @@ final class CaptureSession: @unchecked Sendable {
         openedDeviceUID = nil
         acceptedDeviceUID = nil
         requestedDeviceUID = nil
+        withIdentity { $0 = IdentityFacts() }
         deviceMismatch = nil
         inputRejected = false
         rejectionEpisode = nil
         rejectionStartedAt = nil
-        self.spanned = false
-        lastStoppedCapture = result
-        publication.publish(processor: nil, store: nil)
+        deviceStart = 0
+        stoppedCapture = result
+        publication.finish(with: samples)
         return result
-    }
-
-    /// Stops the open whose generation is `expected`, if it is still the one this
-    /// session serves.
-    ///
-    /// A take that was taken back while its engine was opening asks for this from
-    /// the main thread, and the request can reach the queue after the next take
-    /// has already opened. The generation is what keeps that late request from
-    /// stopping the microphone of the take that replaced it.
-    ///
-    /// - Returns: the drained audio, or `nil` when the open had already been
-    ///   replaced and nothing was touched.
-    func stopCapture(
-        generation expected: Int,
-        deliveringInput: Bool = true
-    ) -> StoppedCapture? {
-        guard expected == generation else { return nil }
-        return stopCapture(deliveringInput: deliveringInput)
     }
 
     /// What a take that has just opened found waiting for it.
@@ -1702,11 +1643,12 @@ final class CaptureSession: @unchecked Sendable {
     /// The callback runs on the audio thread, so it is built outside any actor:
     /// a closure that inherited the main actor's isolation would be reported by
     /// the concurrency runtime every time the audio thread called it.
-    private static func tapBlock(
+    private func tapBlock(
         for gate: FrameGate
     ) -> (AVAudioPCMBuffer, AVAudioTime) -> Void {
-        { buffer, _ in
+        { [weak self] buffer, _ in
             gate.handle(buffer)
+            self?.blockDelivered()
         }
     }
 }
@@ -1724,7 +1666,7 @@ final class CaptureSession: @unchecked Sendable {
 @MainActor
 final class Recorder {
     /// The result of a recording.
-    struct Recording {
+    struct Recording: Sendable {
         /// Every 16 kHz mono sample the recording produced.
         ///
         /// The whole take is kept so the tail can be cut out of it: the audio
@@ -1735,17 +1677,27 @@ final class Recorder {
         let duration: TimeInterval
         /// The loudest moment of the recording, in dBFS.
         let peakDBFS: Double
-        /// Whether the take ran on more than one input device.
-        ///
-        /// A take that did carries the floor and the peak of two microphones at
-        /// once, so it describes neither of them. The flag is decided on the
-        /// audio queue, where the audio is, and travels with the take.
-        var spannedDevices = false
+        /// The samples in `samples` recorded on `deviceUID`; a moved take's
+        /// calibration learns only from this range.
+        var deviceRange: Range<Int> = 0..<Int.max
         /// The device the take was running on when it stopped, when it is known.
         var deviceUID: String?
 
         /// How many 16 kHz samples were recorded.
         var sampleCount: Int { samples.count }
+
+        var deviceSamples: [Int16] {
+            let lower = min(max(deviceRange.lowerBound, 0), samples.count)
+            let upper = min(max(deviceRange.upperBound, lower), samples.count)
+            return Array(samples[lower..<upper])
+        }
+
+        /// How many samples the device range holds, without copying them.
+        var deviceSampleCount: Int {
+            let lower = min(max(deviceRange.lowerBound, 0), samples.count)
+            let upper = min(max(deviceRange.upperBound, lower), samples.count)
+            return upper - lower
+        }
     }
 
     /// Where a take is in its life.
@@ -1831,9 +1783,9 @@ final class Recorder {
         var logWarning: @Sendable (String, [String: LogValue]) -> Void = {
             Log.shared.warn($0, $1)
         }
-        /// Reads the clock a rejected route's recovery deadline runs on.
+        /// Reads the clock a lost input's deadline runs on.
         var now: @Sendable () -> TimeInterval = { CACurrentMediaTime() }
-        /// Schedules the recovery deadline check.
+        /// Schedules the check at that deadline.
         ///
         /// The app's schedule runs it on the audio queue, where the take's state
         /// lives. A test supplies one it can fire from its own clock.
@@ -1860,6 +1812,11 @@ final class Recorder {
         /// Nil in the app. A test holds the drain here so the take's published
         /// samples can be read before the engine is released.
         var beforeDrain: (@Sendable () -> Void)?
+        /// Called after a move is claimed and before it is scheduled.
+        ///
+        /// Nil in the app. A test pauses here so an event can reach the table
+        /// while the chosen input is moving.
+        var beforeMove: (@Sendable () -> Void)?
         /// The standby microphone of a direct take.
         ///
         /// Nil in every test that does not play a device: a live standby under
@@ -1880,19 +1837,21 @@ final class Recorder {
     /// A stop or an Escape that arrives while the engine is opening cannot wait
     /// for the open to finish, so it leaves a mark here instead. The queued start
     /// reads it when it is done and takes its own take apart.
-    private final class StartRequest: @unchecked Sendable {
+    final class StartRequest: @unchecked Sendable {
         /// The start this request belongs to.
         let generation: Int
+        let session: CaptureSession
         private let lock = NSLock()
         private var abandoned = false
-        private var openedGeneration: Int?
+        private var opened = false
         private var cleanupTaken = false
         private var completed = false
         private var cutoff: StopCutoff?
         private var abandonHandler: (@Sendable () -> Void)?
 
-        init(generation: Int) {
+        init(generation: Int, session: CaptureSession) {
             self.generation = generation
+            self.session = session
         }
 
         /// Installs the work a cancel has to do at once, such as waking a direct
@@ -1919,23 +1878,22 @@ final class Recorder {
             return abandoned
         }
 
-        /// Records the generation `open` returned, once.
-        func markOpened(_ generation: Int) {
+        func markOpened() {
             lock.lock()
-            if openedGeneration == nil { openedGeneration = generation }
+            opened = true
             lock.unlock()
         }
 
         /// Takes the one cleanup of an open that was already started.
         ///
         /// The start block and a quit can both reach the abandoned open. Only
-        /// the first caller gets the generation and performs the stop.
-        func takeCleanup() -> Int? {
+        /// the first caller gets the cleanup and performs the stop.
+        func takeCleanup() -> Bool {
             lock.lock()
             defer { lock.unlock() }
-            guard !cleanupTaken, let openedGeneration else { return nil }
+            guard !cleanupTaken, opened else { return false }
             cleanupTaken = true
-            return openedGeneration
+            return true
         }
 
         /// Installs the cutoff a quit waits for, or finishes it when the start
@@ -2037,13 +1995,19 @@ final class Recorder {
     /// of from a task that may start after a newer route callback.
     final class StopCutoff: @unchecked Sendable {
         private let lock = NSLock()
+        private var remaining: Int
         private var finished = false
         private var waiters: [CheckedContinuation<Void, Never>] = []
 
-        /// Records that the audio queue finished the drain.
+        init(_ remaining: Int = 1) {
+            self.remaining = remaining
+        }
+
+        /// Records that one audio queue finished its drain.
         func finish() {
             lock.lock()
-            guard !finished else {
+            remaining -= 1
+            guard remaining <= 0, !finished else {
                 lock.unlock()
                 return
             }
@@ -2070,118 +2034,15 @@ final class Recorder {
     }
 
     /// How long the start path waits for the device cache, off the main thread.
-    private nonisolated static let catalogWaitSeconds: TimeInterval = 2
-
-    /// The deadline a rejected route has to recover within.
-    ///
-    /// A rejection leaves the accepted take recording over a stopped engine: the
-    /// requested input has to come back or the take ends where the person sees
-    /// it. The state is a lock and a token because the timer runs on the audio
-    /// queue while the recorder that armed it lives on the main actor. Each
-    /// deadline belongs to the episode that armed it, so a deadline left over
-    /// from an older rejection can never end the episode that runs now.
-    private final class RecoveryState: @unchecked Sendable {
-        private let lock = NSLock()
-        private var deadline: TimeInterval?
-        private var episode: Int?
-        private var token = 0
-
-        /// Arms the one deadline of a rejection episode.
-        ///
-        /// - Returns: the token that owns the deadline, or `nil` when this
-        ///   episode already has one. A repeated `.rejected` of the same episode
-        ///   does not reset the clock: the take ends when that episode said it
-        ///   would. A newer episode gets a deadline of its own.
-        func arm(episode: Int, startedAt: TimeInterval, seconds: TimeInterval) -> Int? {
-            lock.lock()
-            defer { lock.unlock() }
-            guard self.episode != episode else { return nil }
-            token += 1
-            self.episode = episode
-            deadline = startedAt + seconds
-            return token
-        }
-
-        /// Clears the deadline when `token` still owns it.
-        ///
-        /// A newer arm or a teardown has a newer token, and this call must not
-        /// clear the state that belongs to it.
-        @discardableResult
-        func cancel(token: Int) -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            guard self.token == token else { return false }
-            deadline = nil
-            episode = nil
-            self.token += 1
-            return true
-        }
-
-        /// Clears whatever deadline the take has.
-        func cancel() {
-            lock.lock()
-            deadline = nil
-            episode = nil
-            token += 1
-            lock.unlock()
-        }
-
-        /// The deadline and the episode that own `token`, or `nil` when a newer
-        /// arm or a teardown has taken the state.
-        func state(for token: Int) -> (deadline: TimeInterval, episode: Int)? {
-            lock.lock()
-            defer { lock.unlock() }
-            guard self.token == token, let deadline, let episode else { return nil }
-            return (deadline, episode)
-        }
-    }
-
-    /// The identity of the engine the current start opened.
-    ///
-    /// A route notification from another engine is stale or belongs to another
-    /// take; a notification with no object is the synthetic case fixtures use
-    /// and stays accepted.
-    private final class EngineIdentity: @unchecked Sendable {
-        private let lock = NSLock()
-        private var identifier: ObjectIdentifier?
-
-        func set(_ object: AnyObject?) {
-            lock.lock()
-            identifier = object.map(ObjectIdentifier.init)
-            lock.unlock()
-        }
-
-        var hasIdentity: Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return identifier != nil
-        }
-
-        func accepts(_ candidate: ObjectIdentifier?) -> Bool {
-            guard let candidate else { return true }
-            lock.lock()
-            defer { lock.unlock() }
-            return identifier == candidate
-        }
-    }
+    nonisolated static let catalogWaitSeconds: TimeInterval = 2
 
     private let environment: Environment
-    private let engineIdentity = EngineIdentity()
-    /// How long a rejected route has to recover before the take ends visibly.
+    /// How long a lost input has before the take ends visibly.
     private nonisolated static let recoverySeconds: TimeInterval = 2.0
-    /// The one queue every engine call runs on, in the order the calls arrive.
-    private let audioQueue: DispatchQueue
-    /// Where the recovery deadline check is scheduled.
-    private let recoveryScheduler:
-        @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void
-    /// The deadline a rejected route has to recover within.
-    ///
-    /// It is a lock and a token because the timer runs on the audio queue while
-    /// the recorder that armed it lives on the main actor.
-    private let recovery = RecoveryState()
-    /// The take's audio, owned by ``CaptureSession`` on `audioQueue`.
-    private let publication: CapturePublication
-    private let session: CaptureSession
+    private var inputs: TakeInputs?
+    private nonisolated let publicationSlot = PublicationSlot()
+    private var current: CaptureSession? { inputs?.current }
+    private var nextStopCutoff: StopCutoff?
 
     /// Where the take is in its life.
     private(set) var state: State = .idle
@@ -2194,6 +2055,7 @@ final class Recorder {
     private var configurationObserver: NSObjectProtocol?
     /// The start whose route the observer belongs to.
     private var observedGeneration: Int?
+    private var standbyHandlerGeneration: Int?
     /// Whether a route change arrived while the take was still starting.
     ///
     /// The take runs the rebuild path for it as soon as it is published. It is
@@ -2221,6 +2083,7 @@ final class Recorder {
     /// The device the running take is published on, so a route change that lands
     /// it elsewhere is reported once.
     private var publishedDeviceUID: String?
+    private var takePressedAt: TimeInterval = 0
 
 
     /// Called with the microphone level (RMS) and the elapsed time.
@@ -2233,29 +2096,18 @@ final class Recorder {
 
     init(environment: Environment = .live) {
         self.environment = environment
-        let queue = DispatchQueue(
-            label: "com.anandlo.dot.audio-control",
-            qos: .userInitiated
-        )
-        self.audioQueue = queue
-        self.recoveryScheduler = environment.scheduleRecovery ?? { delay, work in
-            queue.asyncAfter(deadline: .now() + delay, execute: work)
-        }
-        let publication = CapturePublication()
-        self.publication = publication
-        let identity = self.engineIdentity
-        self.session = CaptureSession(
-            makeEngine: {
-                let engine = environment.makeEngine()
-                identity.set(engine.configurationIdentity)
-                return engine
-            },
+    }
+
+    private nonisolated static func makeSession(environment: Environment) -> CaptureSession {
+        let makeEngine = environment.makeEngine
+        return CaptureSession(
+            makeEngine: { makeEngine() },
             readDeviceUID: environment.openedDeviceUID,
             now: environment.now,
-            publication: publication,
             afterAdmission: environment.afterAdmission,
             afterHandle: environment.afterHandle,
-            beforePromotion: environment.beforePromotion
+            beforePromotion: environment.beforePromotion,
+            beforeMove: environment.beforeMove
         )
     }
 
@@ -2273,25 +2125,26 @@ final class Recorder {
     /// The HUD reads this on every frame: it is the real level of the last
     /// block of audio, not an animation.
     var level: Double {
-        publication.level
+        inputs?.publication.level ?? 0
     }
 
     /// The real-time 5-band acoustic spectrum of the microphone right now.
     var spectrum: AudioSpectrumFrame {
-        publication.spectrum
+        inputs?.publication.spectrum ?? .zero
     }
 
     /// How the visualizer's own thread reads the microphone: straight from the
-    /// take's publication, under its lock, without the main thread.
+    /// take's publication, under its lock, without the main thread. The reader
+    /// outlives takes, so each read takes the take that is current then.
     nonisolated var visualizerReader: VisualizerAudioReader {
-        let publication = publication
+        let slot = publicationSlot
         return VisualizerAudioReader(
             read: {
-                let latest = publication.latest
+                let latest = slot.current?.latest ?? (0, .zero)
                 return VisualizerAudioReading(level: latest.level, spectrum: latest.spectrum)
             },
             waveBins: { stream, index in
-                publication.takeWaveBins(stream: stream, after: index)
+                slot.current?.takeWaveBins(stream: stream, after: index) ?? .empty
             }
         )
     }
@@ -2346,7 +2199,30 @@ final class Recorder {
         let generation = startGeneration
         let requestedAt = CACurrentMediaTime()
         let pressReference = pressedAt ?? requestedAt
-        let request = StartRequest(generation: generation)
+        let startEnvironment = environment
+        let directService = startEnvironment.directCapture
+        let logWarning = startEnvironment.logWarning
+        let inputs = TakeInputs(
+            standby: directService,
+            makeSession: { Self.makeSession(environment: startEnvironment) },
+            now: startEnvironment.now,
+            recoverySeconds: Self.recoverySeconds,
+            schedule: startEnvironment.scheduleRecovery,
+            logWarning: logWarning
+        )
+        self.inputs = inputs
+        publicationSlot.set(inputs.publication)
+        let deliver = startEnvironment.deliver
+        inputs.onEvent = { [weak self, weak inputs] event in
+            deliver { [weak self] in
+                guard let self, let inputs, self.inputs === inputs else { return }
+                self.handle(event, of: inputs, take: generation)
+            }
+        }
+        let session = Self.makeSession(environment: startEnvironment)
+        inputs.install(session)
+        takePressedAt = pressReference
+        let request = StartRequest(generation: generation, session: session)
         pendingStart = request
         state = .starting
 
@@ -2354,12 +2230,8 @@ final class Recorder {
         // that arrives while the take is being reconciled is not missed: it is
         // noted here and run once the take is published.
         observeConfigurationChanges(generation: generation)
-        let session = self.session
-        let identity = self.engineIdentity
-        let directService = environment.directCapture
-        let deliver = environment.deliver
-        let logWarning = environment.logWarning
-        audioQueue.async { [weak self] in
+        installStandbyEventHandler(inputs: inputs, generation: generation)
+        session.queue.async { [weak self] in
             let queuedAt = CACurrentMediaTime()
             // The device cache is enumerated on its own queue. Waiting for it is
             // allowed here, off the main thread, and only here. A timeout never
@@ -2373,11 +2245,7 @@ final class Recorder {
             ) != nil
             if !catalogAvailable { waitedOut = true }
             let plannedDeviceUID = MicrophoneCatalog.recordingDeviceUID(configured: deviceUID)
-            // A quit or a cancel that landed while this block waited for the
-            // device cache owns the take: the microphone is not opened at all,
-            // so there is no engine to drain and no take to publish.
-            if request.isAbandoned {
-                request.complete()
+            func deliverCancelled() {
                 deliver { [weak self] in
                     guard let self else { return }
                     if self.pendingStart === request {
@@ -2392,50 +2260,116 @@ final class Recorder {
                         result: .failure(.cancelled)
                     ))
                 }
+            }
+            // A quit or cancel that landed while this block waited owns the take.
+            if request.isAbandoned {
+                request.complete()
+                deliverCancelled()
                 return
             }
             var failure: RecorderError?
-            var openGeneration: Int?
+            var opened = false
             var standby: StandbyOutcome = .missing
             var directEngine: DirectCaptureEngine?
-            let matches: (AVAudioFormat, String) -> Bool = { format, uid in
+            let matches: @Sendable (AVAudioFormat, String) -> Bool = { format, uid in
                 if catalogAvailable { return Self.formatMatchesDevice(format, deviceUID: uid) }
                 return true
+            }
+            var reconcileDeviceUID: String? = deviceUID
+            var reconcilePlannedDeviceUID = plannedDeviceUID
+            var directTargetUID: String?
+            let ownAttempt: () -> TakeInputs.ChosenOpening = {
+                let transport = directService?.transportName(uid: deviceUID)
+                    ?? MicrophoneCatalog.transportName(kAudioDeviceTransportTypeUnknown)
+                var opening = TakeInputs.ChosenOpening(
+                    context: HandoverContext(pressedAt: pressReference, deviceName: transport),
+                    deviceUID: deviceUID
+                )
+                opening.seen = directService?.chosenEnvironment(uid: deviceUID)
+                    ?? ChosenEnvironment(defaultInputUID: nil, listedAndAlive: false)
+                return opening
             }
             do {
                 let attempt = directService?.beginTake(requestedDeviceUID: deviceUID) ?? .notApplicable
                 switch attempt {
                 case .notApplicable:
-                    openGeneration = try session.open(
+                    let own = ownAttempt()
+                    try session.open(
                         deviceUID: deviceUID,
                         matchesDevice: matches
                     )
+                    inputs.setOwnOpening(own)
+                    opened = true
                 case .fallback(let reason, let status, let outcome):
                     standby = outcome
                     logWarning("capture.fallback", [
                         "reason": .string(reason),
                         "status": .int(Int(status)),
                     ])
-                    openGeneration = try session.open(
+                    let own = ownAttempt()
+                    try session.open(
                         deviceUID: deviceUID,
                         matchesDevice: matches
                     )
+                    inputs.setOwnOpening(own)
+                    opened = true
                 case .direct(let take):
                     standby = take.standby
                     directEngine = take.engine
-                    identity.set(take.engine.configurationIdentity)
+                    directTargetUID = take.uid
                     take.engine.setTakeGeneration(generation)
                     request.setAbandonHandler { take.engine.cancelStart() }
-                    do {
-                        openGeneration = try session.open(
-                            deviceUID: deviceUID,
-                            matchesDevice: matches,
-                            engine: take.engine
+                    let directMatches: (AVAudioFormat, String) -> Bool = { format, uid in
+                        if uid == take.uid { return true }
+                        if catalogAvailable { return Self.formatMatchesDevice(format, deviceUID: uid) }
+                        return true
+                    }
+                    let chosenMatches: @Sendable (AVAudioFormat, String) -> Bool = { format, uid in
+                        if deviceUID == nil, uid == take.chosenUID { return true }
+                        if catalogAvailable { return Self.formatMatchesDevice(format, deviceUID: uid) }
+                        return true
+                    }
+                    if !take.isChosenInput {
+                        // The built-in microphone is bound to its own device and
+                        // the chosen input opens beside it on its own queue.
+                        reconcileDeviceUID = take.uid
+                        reconcilePlannedDeviceUID = take.uid
+                        let nextSession = Self.makeSession(environment: startEnvironment)
+                        let opening = TakeInputs.ChosenOpening(
+                            context: HandoverContext(
+                                pressedAt: pressReference,
+                                deviceName: take.chosenTransport
+                            ),
+                            deviceUID: take.chosenUID
                         )
+                        if inputs.attachNext(nextSession, opening: opening) {
+                            nextSession.queue.async {
+                                inputs.openNext(
+                                    nextSession,
+                                    isAbandoned: { request.isAbandoned },
+                                    deviceUID: take.chosenUID,
+                                    matches: chosenMatches
+                                )
+                            }
+                        }
+                    }
+                    do {
+                        try session.open(
+                            deviceUID: reconcileDeviceUID,
+                            matchesDevice: directMatches,
+                            engine: take.engine,
+                            standbyInput: !take.isChosenInput
+                        )
+                        opened = true
                     } catch {
                         take.engine.abandon()
                         directEngine = nil
                         standby = take.standby
+                        if let abandoned = inputs.abandonHandover() {
+                            abandoned.queue.async { inputs.closeSession(abandoned) }
+                        }
+                        reconcileDeviceUID = deviceUID
+                        reconcilePlannedDeviceUID = plannedDeviceUID
                         // A cancel during the direct start owns the take: the
                         // ordinary engine must not be opened for it at all.
                         if !request.isAbandoned {
@@ -2444,49 +2378,34 @@ final class Recorder {
                                 "reason": .string(fallback.reason),
                                 "status": .int(Int(fallback.status)),
                             ])
-                            openGeneration = try session.open(
+                            let own = ownAttempt()
+                            try session.open(
                                 deviceUID: deviceUID,
                                 matchesDevice: matches
                             )
+                            inputs.setOwnOpening(own)
+                            opened = true
                         }
                     }
                 }
             } catch {
                 failure = (error as? RecorderError) ?? .engineFailed(error.localizedDescription)
             }
-            // The generation is read once here: the answers below are handed to
-            // closures that outlive this block, and a captured `var` is not
-            // something a concurrent closure may read.
-            let openedGeneration = openGeneration
-            // The open is the slow part a quit can land inside. The abandonment
-            // read is made again here, on the audio queue and immediately after
-            // the open returns, so an engine that opened while the quit was in
-            // flight is closed on this queue before anything is reconciled or
-            // published. The request takes the one cleanup of this open.
-            if let openedGeneration { request.markOpened(openedGeneration) }
+            // The abandonment read is made again right after the open returns,
+            // so an engine that opened while a quit was in flight is closed on
+            // this queue before anything is reconciled or published.
+            if opened { request.markOpened() }
+            let didOpen = opened
             if request.isAbandoned {
-                if let openedGeneration {
-                    if request.takeCleanup() != nil {
-                        _ = session.stopCapture(generation: openedGeneration, deliveringInput: false)
+                if didOpen {
+                    if request.takeCleanup() {
+                        _ = session.stopCapture(deliveringInput: false)
                         request.complete()
                     }
                 } else {
                     request.complete()
                 }
-                deliver { [weak self] in
-                    guard let self else { return }
-                    if self.pendingStart === request {
-                        self.pendingStart = nil
-                        self.state = .idle
-                        self.removeConfigurationObserver(generation: generation)
-                        self.pendingRouteCheck = false
-                    }
-                    completion(StartReport(
-                        generation: generation,
-                        openedDeviceUID: nil,
-                        result: .failure(.cancelled)
-                    ))
-                }
+                deliverCancelled()
                 return
             }
             if failure == nil {
@@ -2495,12 +2414,13 @@ final class Recorder {
                 // switched, a sample rate that settled after the engine asked
                 // for one. The take settles once here, so the converter the first
                 // buffer lands in is the one the device is running.
-                let movedDevice = MicrophoneCatalog.recordingDeviceUID(configured: deviceUID)
-                    != plannedDeviceUID
+                let movedDevice = MicrophoneCatalog.recordingDeviceUID(configured: reconcileDeviceUID)
+                    != reconcilePlannedDeviceUID
                 switch session.reconcileForStart(
                     deviceChanged: movedDevice,
-                    deviceUID: deviceUID,
+                    deviceUID: reconcileDeviceUID,
                     matchesDevice: { format, uid in
+                        if uid == directTargetUID { return true }
                         if catalogAvailable { return Self.formatMatchesDevice(format, deviceUID: uid) }
                         return true
                     }
@@ -2508,8 +2428,8 @@ final class Recorder {
                 case .ready, .reconciled:
                     break
                 case .unusable:
-                    if let openedGeneration {
-                        _ = session.stopCapture(generation: openedGeneration, deliveringInput: false)
+                    if didOpen {
+                        _ = session.stopCapture(deliveringInput: false)
                     }
                     failure = .noInputDevice
                 }
@@ -2517,14 +2437,11 @@ final class Recorder {
             // The engine is the only witness of what it opened. A take that
             // opened another device than the one asked for is unusable, even when
             // the system still lists the configured microphone.
-            if let mismatch = session.deviceMismatch {
-                logWarning("capture.device.mismatch", [
-                    "requested_device": .string(mismatch.requested),
-                    "opened_device": .string(mismatch.opened),
-                ])
+            if session.deviceMismatch != nil {
+                session.logDeviceMismatch(logWarning)
                 if failure == nil {
-                    if let openedGeneration {
-                        _ = session.stopCapture(generation: openedGeneration, deliveringInput: false)
+                    if didOpen {
+                        _ = session.stopCapture(deliveringInput: false)
                     }
                     failure = .noInputDevice
                 }
@@ -2559,33 +2476,23 @@ final class Recorder {
             // the take now: its own open is drained, and the cancellation is what
             // the caller is waiting for.
             if request.isAbandoned {
-                if let openedGeneration {
-                    if request.takeCleanup() != nil {
-                        _ = session.stopCapture(generation: openedGeneration, deliveringInput: false)
+                if didOpen {
+                    if request.takeCleanup() {
+                        _ = session.stopCapture(deliveringInput: false)
                         request.complete()
                     }
                 } else {
                     request.complete()
                 }
-                deliver { [weak self] in
-                    guard let self else { return }
-                    if self.pendingStart === request {
-                        self.pendingStart = nil
-                        self.state = .idle
-                        self.removeConfigurationObserver(generation: generation)
-                        self.pendingRouteCheck = false
-                    }
-                    completion(StartReport(
-                        generation: generation,
-                        openedDeviceUID: nil,
-                        result: .failure(.cancelled)
-                    ))
-                }
+                deliverCancelled()
                 return
             }
             if let failure {
                 // The open is over and the engine is released; a quit that
                 // waited for this start has nothing left to join.
+                if let abandoned = inputs.abandonHandover() {
+                    abandoned.queue.async { inputs.closeSession(abandoned) }
+                }
                 request.complete()
                 deliver { [weak self] in
                     guard let self else { return }
@@ -2623,10 +2530,10 @@ final class Recorder {
                     // A quit may already have taken the cleanup of this open
                     // and be waiting on it; only the path that takes the
                     // cleanup queues the stop, so the engine is released once.
-                    if let openedGeneration {
-                        if request.takeCleanup() != nil {
-                            self.audioQueue.async {
-                                _ = session.stopCapture(generation: openedGeneration, deliveringInput: false)
+                    if didOpen {
+                        if request.takeCleanup() {
+                            session.queue.async {
+                                _ = session.stopCapture(deliveringInput: false)
                                 request.complete()
                             }
                         }
@@ -2701,7 +2608,7 @@ final class Recorder {
                 samples: ended.samples,
                 duration: ended.duration,
                 peakDBFS: AudioLevel.peakDBFS(samples: ended.samples),
-                spannedDevices: ended.spanned,
+                deviceRange: ended.deviceRange,
                 deviceUID: ended.deviceUID
             )
         }
@@ -2736,14 +2643,17 @@ final class Recorder {
             claim.resolve(.drained(endedTake))
             return claim
         }
-        guard state == .recording else { return nil }
-        let claim = StopClaim(publishedSamples: publication.sampleCount)
+        guard state == .recording, let inputs = self.inputs else { return nil }
+        let publishedSamples = inputs.publication.sampleCount
+        let plan = inputs.beginStop()
+        logHandoverReport(plan.report)
+        guard let session = plan.current else { return nil }
+        let claim = StopClaim(publishedSamples: publishedSamples)
         activeStop = claim
         beginTeardown(next: .stopping)
         // The take ended when Stop was accepted, not when the queue answered.
         let duration = elapsed
         startedAt = nil
-        let session = self.session
         let deliver = environment.deliver
         // The claim's answer, prepared before the queue is asked so the closure
         // the queue runs does not have to reach back to this recorder on another
@@ -2764,8 +2674,9 @@ final class Recorder {
         // below off this turn.
         let cutoff = StopCutoff()
         stopCutoff = cutoff
+        nextStopCutoff = closeSessions(plan.next.map { [$0] } ?? [], join: true)
         let beforeDrain = environment.beforeDrain
-        audioQueue.async {
+        session.queue.async {
             // A reconcile that was queued before this block runs first, exactly
             // as the synchronous stop used to wait for it.
             beforeDrain?()
@@ -2775,6 +2686,21 @@ final class Recorder {
             cutoff.finish()
         }
         return claim
+    }
+
+    /// Closes sessions on their own queues; a quit joins the one cutoff when
+    /// `join` is set.
+    @discardableResult
+    private func closeSessions(_ sessions: [CaptureSession], join: Bool) -> StopCutoff? {
+        guard !sessions.isEmpty, let inputs = self.inputs else { return nil }
+        let cutoff = join ? StopCutoff(sessions.count) : nil
+        for session in sessions {
+            session.queue.async {
+                inputs.closeSession(session)
+                cutoff?.finish()
+            }
+        }
+        return cutoff
     }
 
     /// Puts the recorder back to idle when a claimed stop's drain answers.
@@ -2796,7 +2722,7 @@ final class Recorder {
             samples: stopped.samples,
             duration: duration,
             peakDBFS: peakDBFS,
-            spannedDevices: stopped.spanned,
+            deviceRange: stopped.deviceRange,
             deviceUID: stopped.deviceUID
         )))
     }
@@ -2809,12 +2735,15 @@ final class Recorder {
     /// not waited for, because the quit has already taken it back.
     func takePendingStopCutoff() -> Task<Void, Never>? {
         let stop = stopCutoff
+        let next = nextStopCutoff
         let start = startCutoff
         stopCutoff = nil
+        nextStopCutoff = nil
         startCutoff = nil
-        guard stop != nil || start != nil else { return nil }
+        guard stop != nil || next != nil || start != nil else { return nil }
         return Task {
             if let stop { await stop.wait() }
+            if let next { await next.wait() }
             if let start { await start.wait() }
         }
     }
@@ -2903,7 +2832,16 @@ final class Recorder {
     /// long after both, and the quit must not let the process end with the
     /// engine still running.
     private func abandonStart() {
-        if let request = pendingStart {
+        let inputs = self.inputs
+        let request = pendingStart
+        let plan: TakeInputs.StopPlan =
+            inputs?.beginStop() ?? (current: nil, next: nil, report: nil)
+        logHandoverReport(plan.report)
+        var closing: [CaptureSession] = []
+        if let current = plan.current, current !== request?.session { closing.append(current) }
+        if let next = plan.next { closing.append(next) }
+        nextStopCutoff = closeSessions(closing, join: true)
+        if let request {
             startCutoff = request.installCutoff()
             request.abandon()
             removeConfigurationObserver(generation: request.generation)
@@ -2911,10 +2849,10 @@ final class Recorder {
             // The open may already have returned on the audio queue. Close that
             // engine here rather than waiting for the held answer, and let the
             // cleanup signal the cutoff a quit joined.
-            if let generation = request.takeCleanup() {
-                let session = self.session
-                audioQueue.async {
-                    _ = session.stopCapture(generation: generation, deliveringInput: false)
+            if request.takeCleanup() {
+                let session = request.session
+                session.queue.async {
+                    _ = session.stopCapture(deliveringInput: false)
                     request.complete()
                 }
             }
@@ -2930,28 +2868,30 @@ final class Recorder {
     /// from the take's store, so it does not fall back to zero when the
     /// converter is rebuilt.
     var sampleCount: Int {
-        publication.sampleCount
+        state == .idle ? 0 : inputs?.publication.sampleCount ?? 0
     }
 
-    /// The take's locked sample store, for work that runs off the main actor.
-    var takeStore: AudioSampleStore? { publication.currentStore }
+    /// The take's samples, for work that runs off the main actor. The source
+    /// is the take's publication, which follows it across a move and a borrow
+    /// and keeps the whole take after the stop.
+    var takeSampleSource: (any AppleLiveSampleSource)? { inputs?.publication }
 
     /// How many reconciliation passes the audio queue has run.
     ///
     /// It is the observable a test uses to prove a foreign notification never
     /// reached the queue. The counter belongs to the session, where the pass
     /// runs.
-    var reconcilePassCount: Int { session.reconcilePassCount }
+    var reconcilePassCount: Int { current?.reconcilePassCount ?? 0 }
 
     #if DEBUG
-    /// Waits until every block queued on the audio queue before it has run.
-    ///
-    /// It is the completion barrier a test uses to tell a notification that
-    /// reached the queue from one that was filtered on the main actor. The
-    /// queue never waits on the main actor, so the barrier cannot deadlock.
+    /// Blocks until the open inputs' queues have run their queued work; the
+    /// queues never wait on the main actor, so it cannot deadlock.
     func drainAudioQueueForTesting() {
-        audioQueue.sync {}
+        inputs?.drainForTesting()
     }
+
+    var hasOverdueLossForTesting: Bool { inputs?.hasOverdueLoss ?? false }
+    var hasUnarmedLossForTesting: Bool { inputs?.hasUnarmedLoss ?? false }
     #endif
 
     /// How many takes ended through the synchronous `audioQueue.sync` path.
@@ -2962,7 +2902,7 @@ final class Recorder {
 
     /// A copy of the samples in `range` from the current recording.
     func samples(in range: Range<Int>) -> [Int16] {
-        publication.samples(in: range)
+        inputs?.publication.samples(in: range) ?? []
     }
 
     /// A WAV of one range of the current recording.
@@ -2971,220 +2911,148 @@ final class Recorder {
     ///   recording.
     /// - Returns: `nil` when the range holds nothing that has arrived yet.
     func wav(range: Range<Int>) -> Data? {
-        let slice = publication.samples(in: range)
+        let slice = inputs?.publication.samples(in: range) ?? []
         guard !slice.isEmpty else { return nil }
         return WAVWriter.encode(samples: slice)
     }
 
-    /// Whether the microphone's format still matches the converter.
+    /// Answers a route change of the take's own input.
     ///
-    /// A device that is unplugged ends the take. One that comes back with
-    /// another sample rate gets a new converter, and the recording continues
-    /// over the samples already collected: the take's store is the same, so
-    /// every offset the live loop used still names the same audio. A route
-    /// change that leaves the format alone but stops the engine restarts it on
-    /// the same converter instead of rebuilding a take that is still valid.
-    ///
-    /// The engine is read on the audio queue, where nothing else may be holding
-    /// it, and the outcome comes back to the main actor to be logged or to end
-    /// the take.
+    /// One that comes back with another sample rate gets a new converter, and
+    /// the recording continues over the samples already collected, so every
+    /// offset the live loop used still names the same audio. The engine is read
+    /// on the input's queue.
     func checkForFormatChange() {
         guard state == .recording else { return }
-        // The take that asks is part of the question. An answer that has been
-        // held on its way to the main actor can arrive after this take was
-        // claimed and after the next one started, and the phase alone would
-        // apply the old microphone's rebuild to the new take.
-        let take = startGeneration
-        let session = self.session
-        let deliver = environment.deliver
-        let logWarning = environment.logWarning
-        audioQueue.async { [weak self] in
-            let outcome = session.reconcile()
-            let deviceUID = session.acceptedDeviceUID
-            if let mismatch = session.deviceMismatch {
-                logWarning("capture.device.mismatch", [
-                    "requested_device": .string(mismatch.requested),
-                    "opened_device": .string(mismatch.opened),
-                ])
+        guard let session = current, let inputs = self.inputs else { return }
+        session.queue.async { inputs.answer(session) }
+    }
+
+    /// Applies what the handover table asks for; the table decides everything
+    /// about the take's inputs.
+    ///
+    /// - Parameter take: the start the inputs belong to. An event of a take
+    ///   that has been claimed or replaced cannot touch the one that runs now.
+    private func handle(_ event: TakeInputs.Event, of inputs: TakeInputs, take: Int) {
+        if case .report(let report) = event { return handoverReported(report) }
+        guard state == .recording, take == startGeneration else { return }
+        switch event {
+        case .report:
+            break
+        case .open(let opening):
+            openChosen(inputs, opening: opening, take: take)
+        case .answered(let answer, let decided):
+            let decision = decided ?? inputs.apply(answer)
+            if case .ignore = decision { return }
+            switch answer.outcome {
+            case .unchanged, .restarted, .reinstalled, .formatChanged, .ended:
+                follow(answer.deviceUID)
+            case .rejected, .chosenInputChanged:
+                break
             }
-            // The answer goes through the same delivery as a start's, so the one
-            // seam covers every hop the recorder makes to the main actor.
-            deliver { [weak self] in
-                self?.apply(outcome, deviceUID: deviceUID, take: take)
+            logOwnOutcome(answer.outcome)
+            switch decision {
+            case .openDefaultChosen: openChosen(inputs, opening: nil, take: take)
+            case .settle(let retry?): openChosen(inputs, opening: retry, take: take)
+            case .ignore, .settle, .lost: break
             }
+        case .borrowed(let deviceUID):
+            follow(deviceUID)
+        case .ended(let stopped, let peakDBFS, let report, let message):
+            fail(message, stopped: stopped, peakDBFS: peakDBFS, report: report)
         }
     }
 
-    /// Reports what a route change did, and ends the take when it could not
-    /// continue.
-    ///
-    /// - Parameter take: the start that asked for the reconciliation. It is the
-    ///   take's identity: a delivery from a take that has been claimed or
-    ///   replaced cannot touch the one that runs now.
-    private func apply(
-        _ outcome: CaptureSession.RouteOutcome,
-        deviceUID: String?,
-        take: Int
-    ) {
-        guard state == .recording, take == startGeneration else { return }
+    /// The identity follows the engine, so the app's calibration does too.
+    private func follow(_ deviceUID: String?) {
+        guard deviceUID != publishedDeviceUID else { return }
+        publishedDeviceUID = deviceUID
+        onDeviceChange?(deviceUID)
+    }
+
+    private func logOwnOutcome(_ outcome: CaptureSession.RouteOutcome) {
         switch outcome {
-        case .rejected:
-            armRecoveryDeadline(take: take)
-        case .unchanged:
-            settleOutcome(deviceUID: deviceUID)
         case .restarted(let rate):
-            settleOutcome(deviceUID: deviceUID)
             Log.shared.info("recorder.engine.restarting", ["rate": .double(rate)])
         case .reinstalled(let rate):
-            settleOutcome(deviceUID: deviceUID)
             Log.shared.info("recorder.tap.reinstalled", ["rate": .double(rate)])
         case .formatChanged(let from, let to):
-            settleOutcome(deviceUID: deviceUID)
             Log.shared.info("recorder.format.changed", [
                 "from": .double(from),
                 "to": .double(to),
             ])
-        case .ended(let message):
-            settleOutcome(deviceUID: deviceUID)
-            fail(message)
+        default:
+            break
         }
     }
 
-    /// Ends a rejection episode and follows the device the take now uses.
-    private func settleOutcome(deviceUID: String?) {
-        recovery.cancel()
-        // A rebuild can land the take on another device. The identity follows the
-        // engine, so the app's calibration does too. Whether the take crossed
-        // devices is not decided here: the audio queue decided it when it started
-        // the engine again, and the take carries it out.
-        if deviceUID != publishedDeviceUID {
-            publishedDeviceUID = deviceUID
-            onDeviceChange?(deviceUID)
-        }
-    }
-
-    /// Starts the deadline a rejected route has to recover within.
-    ///
-    /// One episode has one deadline, and the audio queue owns the episode. Main
-    /// asks the queue to arm whatever episode is live, because by the time a
-    /// held `.rejected` answer lands here the take may have recovered and
-    /// rejected again. A stale answer then arms the episode that runs now, and
-    /// the episode it belonged to cannot end it.
-    private func armRecoveryDeadline(take: Int) {
-        guard state == .recording else { return }
-        let recovery = self.recovery
-        let session = self.session
-        let queue = audioQueue
-        let deliver = environment.deliver
-        queue.async { [weak self] in
-            guard let episode = session.rejectionEpisode,
-                  let startedAt = session.rejectionStartedAt else { return }
-            guard let token = recovery.arm(
-                episode: episode,
-                startedAt: startedAt,
-                seconds: Self.recoverySeconds
-            ) else { return }
-            deliver { [weak self] in self?.scheduleRecovery(token: token, take: take) }
-        }
-    }
-
-    /// Schedules the check that ends a take no route recovered.
-    ///
-    /// The expiry runs on the audio queue, serialized with the recovery it is
-    /// racing. If the rejection is gone by the time the clock reaches the
-    /// deadline, the take is left alone. If it is still there, the queue
-    /// performs the terminal stop itself and hands the preserved capture to the
-    /// main actor, which never reaches back for the queue.
-    private func scheduleRecovery(token: Int, take: Int) {
-        guard let state = recovery.state(for: token) else { return }
-        let remaining = max(0, state.deadline - environment.now())
-        let episode = state.episode
-        let session = self.session
-        let queue = audioQueue
-        let now = environment.now
-        let deliver = environment.deliver
-        let recovery = self.recovery
-        let scheduler = recoveryScheduler
-        scheduler(remaining) { [weak self] in
-            queue.async { [weak self] in
-                guard let deadline = recovery.state(for: token)?.deadline else { return }
-                guard now() >= deadline else {
-                    // The clock has not reached the deadline yet: wait out the
-                    // rest instead of ending the take early.
-                    deliver { [weak self] in self?.scheduleRecovery(token: token, take: take) }
-                    return
-                }
-                // Recovery and expiry both run on this queue, and the episode
-                // is the queue's. A take that recovered and rejected again is a
-                // new episode: this deadline belonged to the older one and
-                // never ends the newer one.
-                guard session.rejectionEpisode == episode, session.inputRejected else {
-                    _ = recovery.cancel(token: token)
-                    return
-                }
-                // A newer arm or a teardown owns the deadline now. Clearing it
-                // here would take the take from that owner.
-                guard recovery.cancel(token: token) else { return }
-                let stopped = session.stopCapture()
-                let peakDBFS = AudioLevel.peakDBFS(samples: stopped.samples)
-                deliver { [weak self] in
-                    self?.finishExpiredCapture(
-                        stopped,
-                        peakDBFS: peakDBFS,
-                        take: take
-                    )
-                }
-            }
-        }
-    }
-
-    /// Applies the capture the audio queue already stopped at the deadline.
-    ///
-    /// It is the claimed-stop answer without the claim: the samples, the span
-    /// and the device are the ones the queue snapshotted. The take is preserved
-    /// for the stop that follows, and the engine is not touched again.
-    private func finishExpiredCapture(
-        _ stopped: CaptureSession.StoppedCapture,
-        peakDBFS: Double,
+    /// Opens a chosen input beside the take's own input. Without an opening,
+    /// the system default is read on the chosen input's queue, never on main.
+    private func openChosen(
+        _ inputs: TakeInputs,
+        opening: TakeInputs.ChosenOpening?,
         take: Int
     ) {
         guard state == .recording, take == startGeneration else { return }
-        // The audio queue already released the engine and flushed the
-        // converter. Nothing here may reach for it.
+        let standby = opening == nil ? environment.directCapture : nil
+        if opening == nil, standby == nil { return }
+        let pressedAt = takePressedAt
+        let preliminary = opening ?? TakeInputs.ChosenOpening(
+            context: HandoverContext(
+                pressedAt: pressedAt,
+                deviceName: MicrophoneCatalog.transportName(kAudioDeviceTransportTypeUnknown)
+            ),
+            deviceUID: nil
+        )
+        let next = Self.makeSession(environment: environment)
+        guard inputs.attachNext(next, opening: preliminary) else { return }
+        next.queue.async {
+            var resolved = preliminary
+            if opening == nil {
+                guard let standby else { return }
+                let uid = standby.defaultInputUID()
+                let name = standby.defaultInputTransportName()
+                resolved = TakeInputs.ChosenOpening(
+                    context: HandoverContext(pressedAt: pressedAt, deviceName: name),
+                    deviceUID: uid
+                )
+                inputs.updateOpening(next, opening: resolved)
+            }
+            inputs.openNext(
+                next,
+                isAbandoned: { false },
+                deviceUID: resolved.deviceUID,
+                matches: { format, deviceUID in
+                    if let uid = resolved.deviceUID { return deviceUID == uid }
+                    return Recorder.formatMatchesDevice(format, deviceUID: deviceUID)
+                }
+            )
+        }
+    }
+
+    /// Ends the take because no input is left to record it.
+    ///
+    /// The lost input's queue already stopped it, so nothing here reaches for
+    /// an engine. The audio waits in `endedTake` for the stop or the cancel
+    /// that follows; the failure is reported once.
+    ///
+    /// - Parameter message: what the person is told.
+    private func fail(
+        _ message: String,
+        stopped: CaptureSession.StoppedCapture,
+        peakDBFS: Double,
+        report: HandoverReport?
+    ) {
         beginTeardown(next: .idle)
-        // A claim queued before this message arrived would drain a session that
-        // is already stopped. Its delivery is dropped; the capture is kept for
-        // the stop that follows.
-        activeStop?.abandon()
+        logHandoverReport(report)
         let duration = elapsed
         startedAt = nil
         endedTake = Recording(
             samples: stopped.samples,
             duration: duration,
             peakDBFS: peakDBFS,
-            spannedDevices: stopped.spanned,
+            deviceRange: stopped.deviceRange,
             deviceUID: stopped.deviceUID
-        )
-        onFailure?("The chosen microphone is no longer available.")
-    }
-
-    /// Ends the take because its audio can no longer be converted.
-    ///
-    /// The engine is stopped and the clock is stopped with it, so the card can
-    /// never show a live meter over a microphone nothing is reading. The
-    /// samples that already arrived wait in `endedTake` for the stop or the
-    /// cancel that follows; the failure is reported once.
-    ///
-    /// - Parameter message: what the person is told.
-    private func fail(_ message: String) {
-        guard isRecording else { return }
-        let ended = endCapture()
-        endedTake = Recording(
-            samples: ended.samples,
-            duration: ended.duration,
-            peakDBFS: AudioLevel.peakDBFS(samples: ended.samples),
-            spannedDevices: ended.spanned,
-            deviceUID: ended.deviceUID
         )
         onFailure?(message)
     }
@@ -3196,18 +3064,27 @@ final class Recorder {
     private func endCapture() -> (
         samples: [Int16],
         duration: TimeInterval,
-        spanned: Bool,
+        deviceRange: Range<Int>,
         deviceUID: String?
     ) {
         beginTeardown(next: .idle)
+        let plan: TakeInputs.StopPlan =
+            inputs?.beginStop() ?? (current: nil, next: nil, report: nil)
+        logHandoverReport(plan.report)
+        closeSessions(plan.next.map { [$0] } ?? [], join: false)
         synchronousCapturePasses += 1
         // The audio queue is serial and a start that had not finished was
         // abandoned, so the engine is not in the middle of anything: this block
         // runs after the last call that touched it.
-        let stopped = audioQueue.sync { session.stopCapture() }
+        let stopped: CaptureSession.StoppedCapture
+        if let session = plan.current {
+            stopped = session.queue.sync { session.stopCapture() }
+        } else {
+            stopped = CaptureSession.StoppedCapture(samples: [], deviceRange: 0..<0, deviceUID: nil)
+        }
         let duration = elapsed
         startedAt = nil
-        return (stopped.samples, duration, stopped.spanned, stopped.deviceUID)
+        return (stopped.samples, duration, stopped.deviceRange, stopped.deviceUID)
     }
 
     /// Releases the main-actor machinery of the take that is ending.
@@ -3219,11 +3096,11 @@ final class Recorder {
     ///
     /// - Parameter next: the state the recorder is left in.
     private func beginTeardown(next: State) {
-        recovery.cancel()
         state = next
         ticker?.cancel()
         ticker = nil
         removeConfigurationObserver()
+        clearStandbyEventHandler(generation: startGeneration)
         pendingRouteCheck = false
         publishedDeviceUID = nil
     }
@@ -3263,9 +3140,19 @@ final class Recorder {
             let identity: ObjectIdentifier? = note.object.map { ObjectIdentifier($0 as AnyObject) }
             MainThreadTick.run { [weak self] in
                 guard let self else { return }
-                if let identity, self.engineIdentity.hasIdentity,
-                   !self.engineIdentity.accepts(identity) { return }
-                self.noteConfigurationChange(for: generation)
+                guard let identity else {
+                    self.noteConfigurationChange(for: generation)
+                    return
+                }
+                guard let target = self.inputs?.notifyingSession(matching: identity) else { return }
+                switch target.role {
+                case .own:
+                    self.noteConfigurationChange(for: generation)
+                case .chosen:
+                    self.checkHandoverNext(target.session)
+                case .gone:
+                    break
+                }
             }
         }
     }
@@ -3291,6 +3178,7 @@ final class Recorder {
     /// its own observer; the generation is what keeps it from taking that one
     /// away.
     private func removeConfigurationObserver(generation: Int) {
+        clearStandbyEventHandler(generation: generation)
         guard observedGeneration == generation else { return }
         removeConfigurationObserver()
     }
@@ -3308,6 +3196,45 @@ final class Recorder {
         } else if state == .starting {
             pendingRouteCheck = true
         }
+    }
+    private func checkHandoverNext(_ next: CaptureSession) {
+        guard let inputs = self.inputs else { return }
+        next.queue.async {
+            // A move made this input the take's own: the answer is its own.
+            if inputs.reconcileNext(next) { inputs.answer(next) }
+        }
+    }
+
+    private func handoverReported(_ report: HandoverReport) {
+        logHandoverReport(report)
+        guard report.outcome == .moved, state == .recording else { return }
+        publishedDeviceUID = report.deviceUID
+        onDeviceChange?(report.deviceUID)
+    }
+
+    /// Tells the table which system route events happen, on the standby queue.
+    private func installStandbyEventHandler(inputs: TakeInputs, generation: Int) {
+        guard let standby = environment.directCapture else { return }
+        standbyHandlerGeneration = generation
+        standby.setSystemEventHandler { [weak inputs] event in inputs?.systemEvent(event) }
+    }
+
+    private func clearStandbyEventHandler(generation: Int) {
+        guard standbyHandlerGeneration == generation else { return }
+        standbyHandlerGeneration = nil
+        environment.directCapture?.setSystemEventHandler(nil)
+    }
+
+    private func logHandoverReport(_ report: HandoverReport?) {
+        guard let report else { return }
+        Log.shared.info("handover", [
+            "outcome": .string(report.outcome.rawValue),
+            "device": .string(report.context.deviceName),
+            "next_sound_ms": .int(report.nextSoundMilliseconds),
+            "moved_ms": .int(report.movedMilliseconds),
+            "current_quiet_ms": .int(report.currentQuietMilliseconds),
+            "next_quiet_ms": .int(report.nextQuietMilliseconds),
+        ])
     }
 
     private func startTicker() {

@@ -64,6 +64,7 @@ final class StopResponseTests: XCTestCase {
         var deletions: [String] = []
         var deliveries: [(text: String, source: Source)] = []
         var drainedTakes: [Recorder.Recording] = []
+        var observedSamples: [Int16] = []
         var book: [String: MicrophoneCalibration] = [:]
         var providerError: Error?
         var terminated = false
@@ -126,8 +127,10 @@ final class StopResponseTests: XCTestCase {
                     self?.record("applyCalibration")
                     self?.book = nextBook
                 },
-                observe: { [weak self] _, _, _, _, at in
+                observe: { [weak self] recording, _, _, at in
                     guard let self else { return nil }
+                    let samples = recording.deviceSamples
+                    self.observedSamples = samples
                     record("observe")
                     calibrationCalls += 1
                     await calibrationGate.wait()
@@ -315,7 +318,36 @@ final class StopResponseTests: XCTestCase {
         XCTAssertEqual(host.providerCalls, 0)
     }
 
-    func testStopDoesNotLearnFromATakeThatSpannedMicrophones() async {
+    func testStopLearnsOnlyFromTheLastDevicesRangeOfATake() async {
+        _ = NSApplication.shared
+        let hud = HUD(offscreen: true)
+        defer { hud.hide() }
+        let host = Host()
+        defer { host.releaseAll() }
+        host.calibrationGate.open()
+        host.providerGate.open()
+        let samples = speech(seconds: 1)
+        let split = samples.count * 3 / 4
+        let recording = Recorder.Recording(
+            samples: samples, duration: 1, peakDBFS: -10,
+            deviceRange: split..<samples.count, deviceUID: "device"
+        )
+        let handoff = host.makeHandoff(
+            hud: hud, recording: recording, ledger: TranscriptLedger(commitSeconds: 1),
+            deviceUID: "device", book: [:]
+        )
+
+        await awaitFinish(host.perform(handoff))
+        XCTAssertEqual(host.calibrationCalls, 1)
+        XCTAssertEqual(
+            host.observedSamples, Array(samples[split...]),
+            "the calibration was not measured on the last device's range alone"
+        )
+        XCTAssertFalse(host.book.isEmpty)
+        XCTAssertEqual(host.deliveries.count, 1)
+    }
+
+    func testStopLearnsNothingFromADeviceRangeTooShortForTheBook() async {
         _ = NSApplication.shared
         let hud = HUD(offscreen: true)
         defer { hud.hide() }
@@ -325,7 +357,8 @@ final class StopResponseTests: XCTestCase {
         host.providerGate.open()
         let samples = speech(seconds: 1)
         let recording = Recorder.Recording(
-            samples: samples, duration: 1, peakDBFS: -10, spannedDevices: true, deviceUID: "device"
+            samples: samples, duration: 1, peakDBFS: -10,
+            deviceRange: 0..<100, deviceUID: "device"
         )
         let handoff = host.makeHandoff(
             hud: hud, recording: recording, ledger: TranscriptLedger(commitSeconds: 1),
@@ -335,7 +368,6 @@ final class StopResponseTests: XCTestCase {
         await awaitFinish(host.perform(handoff))
         XCTAssertEqual(host.calibrationCalls, 0)
         XCTAssertTrue(host.book.isEmpty)
-        XCTAssertEqual(host.deliveries.count, 1, "Mixed-device audio must still be transcribed.")
     }
 
     func testEmptyStopHandoffDoesNotFlashWorking() {
@@ -1102,7 +1134,7 @@ final class StopResponseTests: XCTestCase {
             "the drain lost or reordered the audio that was already published"
         )
         XCTAssertEqual(drained.deviceUID, "device-a")
-        XCTAssertFalse(drained.spannedDevices)
+        XCTAssertEqual(drained.deviceRange, 0..<drained.sampleCount)
         XCTAssertEqual(
             engine.stopCount,
             stopsBeforeDrain + 1,

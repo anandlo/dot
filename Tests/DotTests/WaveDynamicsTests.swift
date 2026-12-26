@@ -1315,6 +1315,150 @@ final class WaveDynamicsTests: XCTestCase {
         XCTAssertNotEqual(tracker.fallLimitDBPerBin, frozen, "the two calibrations ask for the same limit")
     }
 
+    /// A handover inside a pause moves the tracker to the new device's map and
+    /// fall limit: every bar already drawn keeps its share on its tick, and the
+    /// bars that pair after the move are read on the new device's map with its
+    /// own limit. A handover happens in a pause, when the row draws nothing, and
+    /// the bars still to come follow the microphone that records now.
+    func testARebindAtADeviceMoveChangesTheMapAndLimitForLaterBarsOnly() {
+        var tracker = WaveDynamicsTracker()
+        tracker.begin(windowBottomDBFS: builtInBottom, anchorDBFS: Self.builtInSpeech)
+        let before = [Double](repeating: Self.builtInSpeech, count: 12)
+        let after = [Double](repeating: Self.builtInSpeech, count: 8)
+            + [Self.builtInSpeech - 30, Self.builtInSpeech - 30]
+        let levels = before + after
+        let reboundAt = before.count
+        let ticks = levels.count * 3
+        var shares = [Double](repeating: .nan, count: levels.count)
+        var buffer = [Double](repeating: 0, count: WaveDynamicsTracker.historyLength)
+        var drawnBefore: [Double] = []
+        var drawnAfter: [Double] = []
+        let ownerMapSpan = ownerMap.topDBFS - ownerMap.gateDBFS
+        for tick in 0...ticks {
+            let mark = tick / 3
+            let delivers = tick % 3 == 0 && mark < levels.count
+            if tick == reboundAt * 3 {
+                tracker.copyOrderedShares(into: &buffer)
+                drawnBefore = buffer
+                tracker.rebind(windowBottomDBFS: ownerBottom, anchorDBFS: Self.ownerSpeech)
+                tracker.copyOrderedShares(into: &buffer)
+                drawnAfter = buffer
+                XCTAssertEqual(tracker.mapBottomDBFS, ownerBottom, accuracy: 1e-12)
+                XCTAssertEqual(tracker.mapSpanDB, ownerMapSpan, accuracy: 1e-12)
+                XCTAssertEqual(tracker.fallLimitDBPerBin, ownerFallLimit, accuracy: 1e-12)
+                XCTAssertEqual(tracker.voiceMap?.gateDBFS ?? .nan, ownerBottom, accuracy: 1e-12)
+                XCTAssertEqual(tracker.voiceMap?.effectiveAnchorDBFS ?? .nan, Self.ownerSpeech, accuracy: 1e-12)
+            }
+            let reading = WaveBinReading(
+                stream: 1,
+                bins: delivers ? [bin(mark, decibels: levels[mark])] : [],
+                completedCount: mark + 1
+            )
+            tracker.advance(writtenSamples: tick + 1, reading: reading, now: Double(tick + 1) / 60)
+            if delivers {
+                tracker.copyOrderedShares(into: &buffer)
+                shares[mark] = buffer[WaveDynamicsTracker.historyLength - 1]
+            }
+        }
+        XCTAssertEqual(drawnBefore.count, drawnAfter.count)
+        for (expected, actual) in zip(drawnBefore, drawnAfter) {
+            if expected.isNaN || actual.isNaN {
+                XCTAssertTrue(expected.isNaN && actual.isNaN, "a pending mark changed at the rebind")
+            } else {
+                XCTAssertEqual(actual, expected, accuracy: 0, "a bar already drawn moved at the rebind")
+            }
+        }
+        for index in 0..<before.count {
+            XCTAssertEqual(
+                shares[index], builtInShare(Self.builtInSpeech), accuracy: 1e-12,
+                "bar \(index) before the move"
+            )
+        }
+        for index in before.count..<(before.count + 8) {
+            XCTAssertEqual(
+                shares[index], ownerShare(Self.builtInSpeech), accuracy: 1e-12,
+                "bar \(index) after the move on the new map"
+            )
+            XCTAssertNotEqual(
+                shares[index], builtInShare(Self.builtInSpeech),
+                "bar \(index) after the move stayed on the old map"
+            )
+        }
+        let fallIndex = before.count + 8
+        XCTAssertEqual(
+            shares[fallIndex], ownerShare(Self.builtInSpeech - ownerFallLimit), accuracy: 1e-12,
+            "the first bar of a fall after the move"
+        )
+        XCTAssertEqual(
+            shares[fallIndex + 1], ownerShare(Self.builtInSpeech - 2 * ownerFallLimit), accuracy: 1e-12,
+            "the second bar of a fall after the move"
+        )
+        XCTAssertNotEqual(tracker.fallLimitDBPerBin, 5.413926749, "the built-in limit stayed after the move")
+    }
+
+    /// The visualizer's thread follows a calibration change mid-take: the meter
+    /// moves to the new device's anchor as today and the Wave row's tracker is
+    /// rebound to the new device's map and fall limit, as the main thread's own
+    /// card does through ``HUD/setCalibration(_:)``.
+    func testACalibrationChangeMidTakeRebindsTheProducersWaveRow() throws {
+        let builtIn = MicrophoneCalibration(
+            noiseFloorDBFS: Self.builtInFloor,
+            peakDBFS: -10,
+            observedSamples: 4,
+            updatedAt: Date(timeIntervalSince1970: 0),
+            speechDBFS: Self.builtInSpeech
+        ).clamped
+        let airPods = MicrophoneCalibration(
+            noiseFloorDBFS: Self.airPodsFloor,
+            peakDBFS: -4,
+            observedSamples: 4,
+            updatedAt: Date(timeIntervalSince1970: 0),
+            speechDBFS: Self.airPodsSpeech
+        ).clamped
+        let producer = VisualizerFrameProducer()
+        var config = VisualizerPresenterConfig()
+        config.take = 1
+        config.isRecording = true
+        config.visible = true
+        config.calibration = builtIn
+        let reading = VisualizerAudioReading(level: 0.01, spectrum: .zero)
+        _ = producer.step(
+            now: 1,
+            config: config,
+            read: { reading },
+            readBins: { _, _ in .empty }
+        )
+        XCTAssertEqual(producer.waveState.mapBottomDBFS, builtInBottom, accuracy: 1e-12)
+        XCTAssertEqual(producer.waveState.mapSpanDB, builtInMapSpan, accuracy: 1e-12)
+        XCTAssertEqual(producer.waveState.fallLimitDBPerBin, 5.413926749, accuracy: 1e-8)
+
+        config.calibration = airPods
+        config.calibrationRevision += 1
+        _ = producer.step(
+            now: 1.1,
+            config: config,
+            read: { reading },
+            readBins: { _, _ in .empty }
+        )
+        let expectedBottom = max(
+            LevelScale.window(for: airPods).bottomDBFS,
+            LevelScale.gate(floor: Self.builtInFloor)
+        )
+        let expectedMap = try XCTUnwrap(VoiceLevelMap(gateDBFS: expectedBottom, anchorDBFS: Self.airPodsSpeech))
+        XCTAssertEqual(producer.waveState.mapBottomDBFS, expectedBottom, accuracy: 1e-12)
+        XCTAssertEqual(
+            producer.waveState.mapSpanDB,
+            expectedMap.topDBFS - expectedMap.gateDBFS,
+            accuracy: 1e-12
+        )
+        XCTAssertEqual(producer.waveState.fallLimitDBPerBin, expectedMap.fallLimitDBPerBin, accuracy: 1e-12)
+        XCTAssertNotEqual(
+            producer.waveState.fallLimitDBPerBin,
+            5.413926749,
+            "the wave row kept the built-in microphone's limit after the move"
+        )
+    }
+
     /// A 100 ms dip of 15 dB between two syllables on the owner's built-in
     /// microphone calibration stays above share 0.05 on both dip bars: with
     /// the take's 5.41 dB per bin the bars are drawn at the speech level less

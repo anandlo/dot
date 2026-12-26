@@ -30,7 +30,7 @@ struct LiveTranscriptionWork: Sendable {
     static func prepare(
         ledger: TranscriptLedger,
         sampleCount: Int,
-        store: AudioSampleStore?,
+        store: (any AppleLiveSampleSource)?,
         noiseFloorDBFS: Double?
     ) -> LiveTranscriptionWork {
         let committed = ledger.committedSamples
@@ -68,7 +68,7 @@ struct LiveTranscriptionWork: Sendable {
     /// A WAV of one range of the take, with the room tone at its edges cut.
     private static func encodedWAV(
         range: Range<Int>,
-        store: AudioSampleStore?,
+        store: (any AppleLiveSampleSource)?,
         floor: Double?
     ) -> Data? {
         let samples = store?.samples(in: range) ?? []
@@ -156,7 +156,7 @@ actor LiveTranscriptionAnalyzer {
     func prepare(
         ledger: TranscriptLedger,
         sampleCount: Int,
-        store: AudioSampleStore?,
+        store: (any AppleLiveSampleSource)?,
         noiseFloorDBFS: Double?
     ) -> LiveTranscriptionWork {
         LiveTranscriptionWork.prepare(

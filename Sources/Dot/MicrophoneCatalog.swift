@@ -5,6 +5,20 @@ import DotCore
 
 /// The microphones the menu can switch to.
 enum MicrophoneCatalog {
+    /// The transport name of a HAL device, for log lines that may not carry a
+    /// device's UID or name.
+    static func transportName(_ transport: UInt32) -> String {
+        switch transport {
+        case kAudioDeviceTransportTypeBuiltIn: return "built_in"
+        case kAudioDeviceTransportTypeBluetooth: return "bluetooth"
+        case kAudioDeviceTransportTypeBluetoothLE: return "bluetooth_le"
+        case kAudioDeviceTransportTypeUSB: return "usb"
+        case kAudioDeviceTransportTypeAggregate: return "aggregate"
+        case kAudioDeviceTransportTypeVirtual: return "virtual"
+        default: return "other"
+        }
+    }
+
     /// Posted once, on the main thread, when the first load of the cache finishes.
     ///
     /// The menu and the settings window are both on screen by then: they read the
@@ -770,6 +784,42 @@ enum CoreAudioInput {
             initial: unknown
         )
         return device == unknown ? nil : device
+    }
+
+    static func halDeviceList() throws(AudioHALError) -> [AudioDeviceID] {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        let sizeStatus = AudioObjectGetPropertyDataSize(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &size
+        )
+        guard sizeStatus == noErr else {
+            throw AudioHALError(operation: "deviceListSize", status: sizeStatus)
+        }
+        guard size > 0 else { return [] }
+        var devices = [AudioDeviceID](
+            repeating: 0,
+            count: Int(size) / MemoryLayout<AudioDeviceID>.size
+        )
+        let status = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &size,
+            &devices
+        )
+        guard status == noErr else {
+            throw AudioHALError(operation: "deviceList", status: status)
+        }
+        return devices
     }
 
     static func halDeviceID(forUID uid: String) throws(AudioHALError) -> AudioDeviceID? {

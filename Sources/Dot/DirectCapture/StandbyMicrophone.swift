@@ -29,7 +29,6 @@ final class StandbyMicrophone: @unchecked Sendable {
         .serviceRestarted,
     ]
 
-    private var configuredUID: String?
     private var ready: Entry?
     private var borrowed: Entry?
     private var epoch = 0
@@ -39,6 +38,7 @@ final class StandbyMicrophone: @unchecked Sendable {
     /// Once per object ID and never removed.
     private var registeredProperties: Set<AudioHardwareProperty> = []
     private var routeHandler: (@Sendable () -> Void)?
+    private var systemEventHandler: (@Sendable (TakeInputs.SystemEvent) -> Void)?
     private var borrowIsDefaultRoute = false
 
     init(
@@ -143,12 +143,23 @@ final class StandbyMicrophone: @unchecked Sendable {
     }
 
     /// The borrowed engine hears only events its route depends on; other events
-    /// discard and warm again.
+    /// discard and warm again. The recorder hears every default or device list
+    /// change, whatever the borrow's route is.
     private func routeEvent(_ property: AudioHardwareProperty) {
-        let (shut, handler, borrowedTarget, onDefaultRoute) = lock.withLock {
-            (closed, routeHandler, borrowed?.target, borrowIsDefaultRoute)
+        let (shut, handler, borrowedTarget, onDefaultRoute, systemHandler) = lock.withLock {
+            (closed, routeHandler, borrowed?.target, borrowIsDefaultRoute, systemEventHandler)
         }
         guard !shut else { return }
+        if let systemHandler {
+            switch property {
+            case .defaultInputDevice:
+                systemHandler(.defaultInputChanged)
+            case .deviceList:
+                systemHandler(.deviceListChanged)
+            default:
+                break
+            }
+        }
         if let handler {
             let concernsEngine: Bool
             switch property {
@@ -189,15 +200,15 @@ final class StandbyMicrophone: @unchecked Sendable {
 
     // MARK: - Warm-up
 
-    func warm(configuredUID: String?) {
+    /// Keeps the built-in microphone's IOProc ready whatever input is chosen.
+    func warm() {
         let (token, shut) = lock.withLock { () -> (Int, Bool) in
-            self.configuredUID = configuredUID
             warmToken += 1
             return (warmToken, closed)
         }
         guard !shut else { return }
         queue.async { [weak self] in
-            self?.performWarm(configuredUID: configuredUID, token: token)
+            self?.performWarm(token: token)
         }
     }
 
@@ -234,7 +245,7 @@ final class StandbyMicrophone: @unchecked Sendable {
         queue.sync {}
     }
 
-    private func performWarm(configuredUID: String?, token: Int) {
+    private func performWarm(token: Int) {
         let (stale, shut, busy) = lock.withLock {
             (token != warmToken, closed, borrowed != nil)
         }
@@ -244,7 +255,10 @@ final class StandbyMicrophone: @unchecked Sendable {
             return
         }
 
-        let resolution = DirectDeviceEligibility.resolve(hardware: hardware, targetUID: configuredUID)
+        let resolution = DirectDeviceEligibility.resolveBuiltIn(
+            hardware: hardware,
+            preferring: try? hardware.defaultInputDevice()
+        )
         guard case .eligible(let target) = resolution else {
             if case .hardwareError(let error) = resolution {
                 Log.shared.error("capture.standby.resolve_failed", ["status": .int(Int(error.status))])
@@ -317,39 +331,79 @@ final class StandbyMicrophone: @unchecked Sendable {
     }
 
     private func discardAndRewarm() {
-        let (token, dropped, borrowedRunning, shut, uid) = lock.withLock {
-            () -> (Int, Entry?, Bool, Bool, String?) in
+        let (token, dropped, borrowedRunning, shut) = lock.withLock {
+            () -> (Int, Entry?, Bool, Bool) in
             epoch += 1
             warmToken += 1
             let dropped = ready
             ready = nil
-            return (warmToken, dropped, borrowed != nil, closed, configuredUID)
+            return (warmToken, dropped, borrowed != nil, closed)
         }
         if let dropped { destroy(dropped) }
         guard !borrowedRunning, !shut else { return }
-        performWarm(configuredUID: uid, token: token)
+        performWarm(token: token)
     }
 
     // MARK: - A press
 
     func beginTake(requestedDeviceUID: String?) -> DirectCaptureAttempt {
-        let resolution = DirectDeviceEligibility.resolve(hardware: hardware, targetUID: requestedDeviceUID)
+        let chosenDeviceID: AudioDeviceID?
+        do {
+            if let requestedDeviceUID {
+                chosenDeviceID = try hardware.deviceID(forUID: requestedDeviceUID)
+            } else {
+                chosenDeviceID = try hardware.defaultInputDevice()
+            }
+        } catch let error {
+            Log.shared.error("capture.standby.resolve_failed", ["status": .int(Int(error.status))])
+            return .fallback(reason: "hal_error", status: error.status, standby: currentOutcome())
+        }
+        let resolution = DirectDeviceEligibility.resolveBuiltIn(
+            hardware: hardware,
+            preferring: chosenDeviceID
+        )
         switch resolution {
         case .hardwareError(let error):
             Log.shared.error("capture.standby.resolve_failed", ["status": .int(Int(error.status))])
-            return .fallback(reason: "hal_error", status: error.status, standby: .missing)
+            return .fallback(reason: "hal_error", status: error.status, standby: currentOutcome())
         case .unsupportedFormat:
+            let chosenIsBuiltIn = chosenDeviceID.map { id in
+                (try? hardware.transportType(id)) == kAudioDeviceTransportTypeBuiltIn
+            } ?? false
+            guard chosenIsBuiltIn else { return .notApplicable }
             let outcome = currentOutcome()
             dropReadyOnQueue()
             return .fallback(reason: "unsupported_format", status: 0, standby: outcome)
         case .noInput, .ineligible:
             return .notApplicable
         case .eligible(let target):
-            return take(target: target, isDefaultRoute: requestedDeviceUID == nil)
+            let isChosenInput = chosenDeviceID == target.deviceID
+            let chosenTransport: String
+            if isChosenInput {
+                chosenTransport = MicrophoneCatalog.transportName(kAudioDeviceTransportTypeBuiltIn)
+            } else if let chosenDeviceID, let transport = try? hardware.transportType(chosenDeviceID) {
+                chosenTransport = MicrophoneCatalog.transportName(transport)
+            } else {
+                chosenTransport = MicrophoneCatalog.transportName(kAudioDeviceTransportTypeUnknown)
+            }
+            let chosenUID = chosenDeviceID.flatMap { try? hardware.deviceUID($0) } ?? requestedDeviceUID
+            return take(
+                target: target,
+                isDefaultRoute: isChosenInput && requestedDeviceUID == nil,
+                isChosenInput: isChosenInput,
+                chosenTransport: chosenTransport,
+                chosenUID: chosenUID
+            )
         }
     }
 
-    private func take(target: DirectDeviceTarget, isDefaultRoute: Bool) -> DirectCaptureAttempt {
+    private func take(
+        target: DirectDeviceTarget,
+        isDefaultRoute: Bool,
+        isChosenInput: Bool,
+        chosenTransport: String,
+        chosenUID: String?
+    ) -> DirectCaptureAttempt {
         guard listen(for: target) else {
             let outcome = currentOutcome()
             dropReadyOnQueue()
@@ -362,7 +416,14 @@ final class StandbyMicrophone: @unchecked Sendable {
             ready = nil
             return borrow(current, isDefaultRoute: isDefaultRoute)
         }) {
-            return .direct(DirectCaptureTake(engine: engine, standby: .used))
+            return .direct(DirectCaptureTake(
+                engine: engine,
+                standby: .used,
+                isChosenInput: isChosenInput,
+                chosenTransport: chosenTransport,
+                uid: target.uid,
+                chosenUID: chosenUID
+            ))
         }
         let (staleEntry, outcome, busy) = lock.withLock {
             () -> (Entry?, StandbyOutcome, Bool) in
@@ -400,7 +461,96 @@ final class StandbyMicrophone: @unchecked Sendable {
             queue.async { [weak self] in self?.destroy(entry) }
             return .fallback(reason: "standby_unavailable", status: 0, standby: outcome)
         }
-        return .direct(DirectCaptureTake(engine: engine, standby: outcome))
+        return .direct(DirectCaptureTake(
+            engine: engine,
+            standby: outcome,
+            isChosenInput: isChosenInput,
+            chosenTransport: chosenTransport,
+            uid: target.uid,
+            chosenUID: chosenUID
+        ))
+    }
+
+    /// The built-in microphone this owner would lend, other than those
+    /// `excludedUIDs` names. Read on the caller's queue, never the main actor.
+    func lendableBuiltIn(excluding excludedUIDs: Set<String>) -> DirectDeviceTarget? {
+        guard case .eligible(let target) = DirectDeviceEligibility.resolveBuiltIn(
+            hardware: hardware, excluding: excludedUIDs
+        ) else { return nil }
+        return target
+    }
+
+    /// Borrows that microphone whatever input is chosen, for a take whose own
+    /// input is lost.
+    func borrow(_ target: DirectDeviceTarget) -> DirectCaptureEngine? {
+        guard case .direct(let take) = take(
+            target: target,
+            isDefaultRoute: false,
+            isChosenInput: false,
+            chosenTransport: MicrophoneCatalog.transportName(kAudioDeviceTransportTypeBuiltIn),
+            chosenUID: nil
+        ) else { return nil }
+        return take.engine
+    }
+
+    /// Tells the recorder which system route events happen, regardless of the
+    /// borrowed engine's route.
+    func setSystemEventHandler(
+        _ handler: (@Sendable (TakeInputs.SystemEvent) -> Void)?
+    ) {
+        lock.withLock { systemEventHandler = handler }
+    }
+
+    /// The device `uid` names, or the system default when nil.
+    private func device(uid: String?) -> AudioDeviceID? {
+        do {
+            if let uid { return try hardware.deviceID(forUID: uid) }
+            return try hardware.defaultInputDevice()
+        } catch {
+            return nil
+        }
+    }
+
+    /// Whether the device `uid` names, or the system default when nil, is in
+    /// the HAL device list and alive.
+    func isListedAndAlive(uid: String?) -> Bool {
+        guard let device = device(uid: uid) else { return false }
+        do {
+            guard try hardware.deviceList().contains(device) else { return false }
+            return try hardware.isAlive(device)
+        } catch {
+            return false
+        }
+    }
+
+    /// What a chosen attempt saw when it started, for the retry rule.
+    func chosenEnvironment(uid: String?) -> ChosenEnvironment {
+        ChosenEnvironment(
+            defaultInputUID: defaultInputUID(),
+            listedAndAlive: isListedAndAlive(uid: uid)
+        )
+    }
+
+    /// The catalog's transport name of a device, read off the main thread.
+    func transportName(uid: String?) -> String {
+        guard let device = device(uid: uid),
+              let transport = try? hardware.transportType(device)
+        else {
+            return MicrophoneCatalog.transportName(kAudioDeviceTransportTypeUnknown)
+        }
+        return MicrophoneCatalog.transportName(transport)
+    }
+
+    /// The UID of the device the HAL reports as the system default input.
+    func defaultInputUID() -> String? {
+        guard let id = try? hardware.defaultInputDevice() else { return nil }
+        return try? hardware.deviceUID(id)
+    }
+
+    /// The catalog's transport name of the system's default input, read on the
+    /// caller's queue for a handover that starts mid-take.
+    func defaultInputTransportName() -> String {
+        transportName(uid: nil)
     }
 
     private func makeEngine(entry: Entry, isDefaultRoute: Bool) -> DirectCaptureEngine {
@@ -470,16 +620,16 @@ final class StandbyMicrophone: @unchecked Sendable {
     }
 
     private func warmAfterReturn() {
-        let (shut, busy, alreadyReady, token, uid) = lock.withLock {
-            () -> (Bool, Bool, Bool, Int, String?) in
+        let (shut, busy, alreadyReady, token) = lock.withLock {
+            () -> (Bool, Bool, Bool, Int) in
             let shut = closed
             let busy = borrowed != nil
             let alreadyReady = ready != nil
             warmToken += 1
-            return (shut, busy, alreadyReady, warmToken, configuredUID)
+            return (shut, busy, alreadyReady, warmToken)
         }
         guard !shut, !busy, !alreadyReady else { return }
-        performWarm(configuredUID: uid, token: token)
+        performWarm(token: token)
     }
 
     // MARK: - Destruction
@@ -514,7 +664,7 @@ enum DirectCaptureRuntime {
         )
     }()
 
-    static func warm(configuredUID: String?) {
-        shared?.warm(configuredUID: configuredUID)
+    static func warm() {
+        shared?.warm()
     }
 }

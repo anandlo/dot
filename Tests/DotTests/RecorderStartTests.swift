@@ -47,6 +47,7 @@ final class RecorderStartTests: XCTestCase {
         private var hasReadbackOverride = false
         private var wrappedMicrophones: [String: String] = [:]
         private var startFails = false
+        private var startAlwaysFails = false
         private var feedOnStartFailure = false
         private var deviceOnStartFailure: String?
         private let notificationIdentity = NSObject()
@@ -156,6 +157,14 @@ final class RecorderStartTests: XCTestCase {
             lock.lock()
             defer { lock.unlock() }
             return installs
+        }
+
+        /// Every start fails from now on, for a restart that is not one rejection.
+        func failEveryStart() {
+            lock.lock()
+            startFails = true
+            startAlwaysFails = true
+            lock.unlock()
         }
 
         /// Makes the next start throw, the way a device that cannot open does.
@@ -342,7 +351,7 @@ final class RecorderStartTests: XCTestCase {
             if let startError { throw startError }
             lock.lock()
             if startFails {
-                startFails = false
+                startFails = startAlwaysFails
                 lock.unlock()
                 throw StartFailure.refused
             }
@@ -1385,7 +1394,10 @@ final class RecorderStartTests: XCTestCase {
         try feed(engine)
 
         let recording = recorder.stop()
-        XCTAssertFalse(recording.spannedDevices, "a rebuild onto a new aggregate was taken for a second device")
+        XCTAssertEqual(
+            recording.deviceRange, 0..<recording.sampleCount,
+            "a rebuild onto a new aggregate started a second device's range"
+        )
         XCTAssertEqual(AppDelegate.calibrationTarget(for: recording), "BuiltInMicrophoneDevice")
     }
 
@@ -1402,13 +1414,16 @@ final class RecorderStartTests: XCTestCase {
         XCTAssertGreaterThan(recorder.sampleCount, 0, "the tap produced no samples")
 
         let recording = recorder.stop()
-        XCTAssertFalse(recording.spannedDevices, "a take on one device was marked as spanning")
+        XCTAssertEqual(
+            recording.deviceRange, 0..<recording.sampleCount,
+            "a take on one device did not carry its whole range"
+        )
         XCTAssertEqual(AppDelegate.calibrationTarget(for: recording), "device-b")
     }
 
-    /// A take that recorded on two devices teaches neither of them.
+    /// A take that recorded on two devices teaches only its last device's range.
     @MainActor
-    func testATakeThatRanOnTwoDevicesTeachesNothing() async throws {
+    func testATakeThatRanOnTwoDevicesTeachesItsLastDevicesRange() async throws {
         let engine = try StubEngine(startDelay: 0)
         engine.setDevice("device-b")
         let recorder = self.recorder(engine)
@@ -1430,11 +1445,13 @@ final class RecorderStartTests: XCTestCase {
         await fulfillment(of: [changed], timeout: 5)
 
         let recording = recorder.stop()
-        XCTAssertTrue(recording.spannedDevices, "the take did not record that it ran on two devices")
-        XCTAssertNil(
-            AppDelegate.calibrationTarget(for: recording),
-            "a take that ran on two devices would teach one of them its mixed floor"
+        XCTAssertEqual(recording.deviceUID, "device-c")
+        XCTAssertGreaterThan(
+            recording.deviceRange.lowerBound, 0,
+            "the last device's range did not start after the first device's audio"
         )
+        XCTAssertEqual(recording.deviceRange.upperBound, recording.sampleCount)
+        XCTAssertEqual(AppDelegate.calibrationTarget(for: recording), "device-c")
     }
 
     /// A stop is claimed on the main actor, not behind the audio queue.
@@ -1545,7 +1562,7 @@ final class RecorderStartTests: XCTestCase {
             "the audio that arrived behind the held restart was lost or changed"
         )
         XCTAssertEqual(recording.deviceUID, "device-a")
-        XCTAssertFalse(recording.spannedDevices, "a take that stayed on one device was marked as spanning")
+        XCTAssertEqual(recording.deviceRange, 0..<recording.sampleCount)
         XCTAssertEqual(engine.stopCount, stopsBeforeClaim + 1, "the take was drained more than once")
         XCTAssertEqual(recorder.state, .idle)
         XCTAssertTrue(
@@ -1712,8 +1729,13 @@ final class RecorderStartTests: XCTestCase {
         guard case .drained(let recording) = await claim.result else {
             return XCTFail("the claimed stop was abandoned")
         }
-        XCTAssertTrue(recording.spannedDevices, "the take recorded on A and B and was not marked as spanning")
-        XCTAssertNil(AppDelegate.calibrationTarget(for: recording))
+        XCTAssertEqual(recording.deviceUID, "device-b")
+        XCTAssertGreaterThan(
+            recording.deviceRange.lowerBound, 0,
+            "the last device's range did not start after the first device's audio"
+        )
+        XCTAssertEqual(recording.deviceRange.upperBound, recording.sampleCount)
+        XCTAssertEqual(AppDelegate.calibrationTarget(for: recording), "device-b")
         XCTAssertEqual(recorder.state, .idle)
 
         // A new take records on C, with the old route answer still held.
@@ -1783,14 +1805,20 @@ final class RecorderStartTests: XCTestCase {
     @MainActor
     func testAStopBeforeTheRouteChangeIsDeliveredStillSpans() async throws {
         let recording = try await stopWithHeldRouteChange(feedBeforeSwitch: true)
-        XCTAssertTrue(recording.spannedDevices)
-        XCTAssertNil(AppDelegate.calibrationTarget(for: recording))
+        XCTAssertEqual(recording.deviceUID, "device-b")
+        XCTAssertGreaterThan(
+            recording.deviceRange.lowerBound, 0,
+            "the audio from A was taken for the range of B"
+        )
+        XCTAssertEqual(recording.deviceRange.upperBound, recording.sampleCount)
+        XCTAssertEqual(AppDelegate.calibrationTarget(for: recording), "device-b")
     }
 
     @MainActor
     func testAStopBeforeRouteDeliveryUsesTheOnlyMicrophoneThatProducedSamples() async throws {
         let recording = try await stopWithHeldRouteChange(feedBeforeSwitch: false)
-        XCTAssertFalse(recording.spannedDevices)
+        XCTAssertEqual(recording.deviceUID, "device-b")
+        XCTAssertEqual(recording.deviceRange, 0..<recording.sampleCount)
         XCTAssertEqual(AppDelegate.calibrationTarget(for: recording), "device-b")
     }
 
@@ -1868,11 +1896,13 @@ final class RecorderStartTests: XCTestCase {
         }
         XCTAssertEqual(engine.installCount, 2, "the reconcile did not rebuild the take")
         let recording = recorder.stop()
-        XCTAssertTrue(
-            recording.spannedDevices,
-            "the take recorded on A and then on B and was not marked as spanning"
+        XCTAssertEqual(recording.deviceUID, "device-b")
+        XCTAssertGreaterThan(
+            recording.deviceRange.lowerBound, 0,
+            "the range of B was not set off after the audio of A"
         )
-        XCTAssertNil(AppDelegate.calibrationTarget(for: recording))
+        XCTAssertEqual(recording.deviceRange.upperBound, recording.sampleCount)
+        XCTAssertEqual(AppDelegate.calibrationTarget(for: recording), "device-b")
     }
 
     /// A take that stayed on one device still teaches it.
@@ -1887,12 +1917,12 @@ final class RecorderStartTests: XCTestCase {
         try feed(engine)
 
         let recording = recorder.stop()
-        XCTAssertFalse(recording.spannedDevices)
+        XCTAssertEqual(recording.deviceRange, 0..<recording.sampleCount)
         XCTAssertEqual(AppDelegate.calibrationTarget(for: recording), "device-a")
     }
 
     /// The calibration target of a take is a pure decision over the take.
-    func testTheCalibrationTargetIsTheDeviceOfATakeThatStayedOnOne() {
+    func testTheCalibrationTargetIsTheDeviceThatRecordedTheTake() {
         let single = Recorder.Recording(
             samples: [],
             duration: 0,
@@ -1901,16 +1931,17 @@ final class RecorderStartTests: XCTestCase {
         )
         XCTAssertEqual(AppDelegate.calibrationTarget(for: single), "device-a")
 
-        let spanning = Recorder.Recording(
+        let changed = Recorder.Recording(
             samples: [],
             duration: 0,
             peakDBFS: 0,
-            spannedDevices: true,
+            deviceRange: 0..<0,
             deviceUID: "device-b"
         )
-        XCTAssertNil(
-            AppDelegate.calibrationTarget(for: spanning),
-            "a take that ran on two devices was given a calibration target"
+        XCTAssertEqual(
+            AppDelegate.calibrationTarget(for: changed),
+            "device-b",
+            "a take that changed devices was given no calibration target"
         )
 
         let unnamed = Recorder.Recording(samples: [], duration: 0, peakDBFS: 0)
@@ -2832,7 +2863,7 @@ final class RecorderStartTests: XCTestCase {
 
         engine.setDevice("device-default")
         engine.stop()
-        engine.failStartOnNext()
+        engine.failEveryStart()
         NotificationCenter.default.post(
             name: .AVAudioEngineConfigurationChange,
             object: engine.configurationIdentity
@@ -2902,9 +2933,9 @@ final class RecorderStartTests: XCTestCase {
         let recording = recorder.stop()
         XCTAssertEqual(recording.samples, try expectedAudio([880]))
         XCTAssertEqual(recording.deviceUID, "device-b")
-        XCTAssertFalse(
-            recording.spannedDevices,
-            "a take whose only audio came from device-b was marked as mixed"
+        XCTAssertEqual(
+            recording.deviceRange, 0..<recording.sampleCount,
+            "a take whose only audio came from device-b lost its range"
         )
         XCTAssertEqual(
             AppDelegate.calibrationTarget(for: recording),
@@ -3059,7 +3090,7 @@ final class RecorderStartTests: XCTestCase {
 
         engine.setDevice("device-y")
         engine.stop()
-        engine.failStartOnNext()
+        engine.failEveryStart()
         NotificationCenter.default.post(
             name: .AVAudioEngineConfigurationChange,
             object: engine.configurationIdentity
@@ -3119,9 +3150,9 @@ final class RecorderStartTests: XCTestCase {
             expected,
             "the frames the replacement device emitted while it started were lost or changed"
         )
-        XCTAssertFalse(
-            recording.spannedDevices,
-            "a take whose only audio came from device-b was marked as mixed"
+        XCTAssertEqual(
+            recording.deviceRange, 0..<recording.sampleCount,
+            "a take whose only audio came from device-b lost its range"
         )
         XCTAssertEqual(recording.deviceUID, "device-b")
         XCTAssertEqual(
@@ -3180,9 +3211,9 @@ final class RecorderStartTests: XCTestCase {
             "device-a",
             "the failed start's device became the take's identity"
         )
-        XCTAssertFalse(
-            recording.spannedDevices,
-            "the take was marked mixed by a device that never contributed accepted audio"
+        XCTAssertEqual(
+            recording.deviceRange, 0..<recording.sampleCount,
+            "a device that never contributed accepted audio moved the range"
         )
         XCTAssertEqual(
             AppDelegate.calibrationTarget(for: recording),
@@ -3192,14 +3223,10 @@ final class RecorderStartTests: XCTestCase {
         XCTAssertTrue(failures.isEmpty, "the failed restart published a failure before its deadline")
     }
 
-    /// Audio from the previous device marks the take as mixed even when only a
-    /// flushed tail survived.
-    ///
-    /// The span check counts the samples the flush actually added to the take.
-    /// A buffer whose conversion produced no samples and no tail contributes
-    /// nothing and must not mark the take.
+    /// Audio from the previous device sets the last device's range off even
+    /// when only a flushed tail of that device survived.
     @MainActor
-    func testATailOnlyPrefixMarksTheTakeAsMixed() async throws {
+    func testATailOnlyPrefixKeepsTheLastDevicesRangeAfterIt() async throws {
         let engine = try StubEngine(startDelay: 0)
         engine.setDevice("device-x")
         let recorder = self.recorder(engine)
@@ -3219,14 +3246,13 @@ final class RecorderStartTests: XCTestCase {
         await waitUntil { engine.startCount == 2 }
 
         let recording = recorder.stop()
-        XCTAssertTrue(
-            recording.spannedDevices,
-            "the take's audio came from device-x but the take was not marked as mixed"
+        XCTAssertEqual(recording.deviceUID, "device-y")
+        XCTAssertGreaterThan(
+            recording.deviceRange.lowerBound, 0,
+            "the tail device-x left was taken for the range of device-y"
         )
-        XCTAssertNil(
-            AppDelegate.calibrationTarget(for: recording),
-            "a mixed take taught its calibration to one device"
-        )
+        XCTAssertEqual(recording.deviceRange.upperBound, recording.sampleCount)
+        XCTAssertEqual(AppDelegate.calibrationTarget(for: recording), "device-y")
     }
 
     /// A predecessor that delivered a buffer but contributed no samples does
@@ -3260,9 +3286,9 @@ final class RecorderStartTests: XCTestCase {
             try expectedAudio([440]),
             "the empty predecessor contributed audio to the take"
         )
-        XCTAssertFalse(
-            recording.spannedDevices,
-            "a buffer that contributed no samples marked the take as mixed"
+        XCTAssertEqual(
+            recording.deviceRange, 0..<recording.sampleCount,
+            "a buffer that contributed no samples moved the range"
         )
         XCTAssertEqual(recording.deviceUID, "device-y")
         XCTAssertEqual(
@@ -3304,7 +3330,7 @@ final class RecorderStartTests: XCTestCase {
 
         engine.setDevice("device-y")
         engine.stop()
-        engine.failStartOnNext()
+        engine.failEveryStart()
         NotificationCenter.default.post(
             name: .AVAudioEngineConfigurationChange,
             object: engine.configurationIdentity
@@ -3379,7 +3405,7 @@ final class RecorderStartTests: XCTestCase {
             "the audio after the format returned was dropped by the fenced converter"
         )
         XCTAssertEqual(recording.deviceUID, "device-a")
-        XCTAssertFalse(recording.spannedDevices)
+        XCTAssertEqual(recording.deviceRange, 0..<recording.sampleCount)
     }
 
     /// Without the format returning, the thrown rebuild ends at the deadline
@@ -3407,7 +3433,7 @@ final class RecorderStartTests: XCTestCase {
         let expected = try expectedAudio([440])
 
         try engine.setFormat(44_100)
-        engine.failStartOnNext()
+        engine.failEveryStart()
         NotificationCenter.default.post(
             name: .AVAudioEngineConfigurationChange,
             object: engine.configurationIdentity
@@ -3960,7 +3986,7 @@ final class RecorderStartTests: XCTestCase {
             samples: [Int16](repeating: 120, count: 1_600),
             duration: 0.1,
             peakDBFS: -20,
-            spannedDevices: false,
+            deviceRange: 0..<1_600,
             deviceUID: "device-a"
         )
         delegate.recoverForTesting(
@@ -4331,9 +4357,9 @@ final class RecorderStartTests: XCTestCase {
                 file: file,
                 line: line
             )
-            XCTAssertFalse(
-                recording.spannedDevices,
-                "\(cell): a single-device take was marked mixed",
+            XCTAssertEqual(
+                recording.deviceRange, 0..<recording.sampleCount,
+                "\(cell): a single-device take did not carry its whole range",
                 file: file,
                 line: line
             )

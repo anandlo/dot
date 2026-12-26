@@ -335,6 +335,12 @@ final class VisualizerFrameProducer {
         } else if config.calibrationRevision != calibrationRevision {
             calibrationRevision = config.calibrationRevision
             meter.setCalibration(config.calibration)
+            if config.isRecording, config.demonstration == nil {
+                wave.rebind(
+                    windowBottomDBFS: meter.waveWindowBottomDBFS,
+                    anchorDBFS: VoiceLevelMap.anchor(for: config.calibration)
+                )
+            }
         }
 
         if let tile {

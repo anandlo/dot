@@ -73,7 +73,7 @@ struct StopHandoff {
     let finishEmpty: () -> Void
     let applyCalibration: ([String: MicrophoneCalibration], MicrophoneCalibration) -> Void
     let observe: (
-        [Int16], Double, String?, [String: MicrophoneCalibration], Date
+        Recorder.Recording, String?, [String: MicrophoneCalibration], Date
     ) async -> StopCalibrationLearning?
     /// Sends the tail the stop still owes.
     ///
@@ -352,13 +352,13 @@ enum StopResponse {
     /// may belong to a newer take by then, which changes nothing about this
     /// one's audio, so only a quit or a cancelled stop keeps it out of the book.
     private static func learn(_ handoff: StopHandoff, from recording: Recorder.Recording) async {
-        // A take that ran on two devices has no single microphone to teach, and
-        // a nil device has no entry in the book, so the scan is skipped.
+        // A take that changed devices teaches only the range its last device
+        // recorded, and a nil device has no entry in the book.
         guard let deviceUID = AppDelegate.calibrationTarget(for: recording),
+              recording.deviceSampleCount >= MicrophoneCalibrationBook.minimumTakeSamples,
               !handoff.isTerminating(), !Task.isCancelled,
               let learning = await handoff.observe(
-                  recording.samples,
-                  recording.peakDBFS,
+                  recording,
                   deviceUID,
                   handoff.capturedBook,
                   Date()
