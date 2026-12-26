@@ -414,6 +414,7 @@ final class FrameDropMonitor: NSObject {
     ) {
         totalHitches += 1
         totalDroppedFrames += hitch.dropped
+        VisualizerPresenterStatistics.noteMainThreadGap(from: now - hitch.gapMS / 1000, to: now)
         #if DEBUG
         if debugHitches.count >= 512 { debugHitches.removeFirst() }
         debugHitches.append(DebugHitch(gapMS: hitch.gapMS, execution: execution, events: events))

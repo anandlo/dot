@@ -237,3 +237,142 @@ final class VisualizerPresenterTelemetryTests: XCTestCase {
         XCTAssertEqual(summary.skipped, 0)
     }
 }
+
+/// What the line says about frames that were late, and whose lateness it was.
+@MainActor
+final class VisualizerPresenterLateFrameTests: XCTestCase {
+    private var log: TemporaryLog!
+    private let frame = 1.0 / 60
+
+    override func setUp() async throws {
+        try await super.setUp()
+        _ = NSApplication.shared
+        log = try TemporaryLog()
+        FrameDropMonitor.shared.debugReset()
+    }
+
+    override func tearDown() async throws {
+        FrameDropMonitor.shared.debugReset()
+        log.remove()
+        try await super.tearDown()
+    }
+
+    private func line() throws -> [String: Any] {
+        try XCTUnwrap(log.lines("visualizer.presenter.frames").last)
+    }
+
+    func testTheLineCountsCallbacksThatCameMoreThanEightMillisecondsLate() throws {
+        let statistics = VisualizerPresenterStatistics()
+        statistics.beginTake()
+        var time = 7_000.0
+        // On time, 7 ms late, 13 ms late, on time, then after a pause.
+        for gap in [0, frame, frame + 0.007, frame + 0.013, frame] {
+            time += gap
+            statistics.recordCallback(at: time, interval: frame)
+        }
+        statistics.resetCadence()
+        statistics.recordCallback(at: time + 5, interval: frame)
+        statistics.recordCallback(at: time + 5 + frame, interval: frame)
+        statistics.finishTake()
+        XCTAssertEqual(try line()["late_callbacks"] as? Int, 1)
+        XCTAssertEqual(try line()["late_callbacks_with_main"] as? Int, 0)
+    }
+
+    /// The main thread's link reports its own gap after it ends, which is
+    /// after the visualizer's late callback inside it.
+    func testALateCallbackDuringALateMainThreadFrameIsSaidToCoincide() throws {
+        let statistics = VisualizerPresenterStatistics()
+        statistics.beginTake()
+        let start = 8_000.0
+        statistics.recordCallback(at: start, interval: frame)
+        statistics.recordCallback(at: start + 0.050, interval: frame)
+        statistics.resetCadence()
+        statistics.recordCallback(at: start + 2, interval: frame)
+        statistics.recordCallback(at: start + 2.050, interval: frame)
+        // A 40 ms hole of the main thread that overlaps the first alone.
+        FrameDropMonitor.shared.record(
+            FrameDropMonitor.Hitch(dropped: 1, gapMS: 40, frameMS: frame * 1000), at: start + 0.060
+        )
+        statistics.finishTake()
+        XCTAssertEqual(try line()["late_callbacks"] as? Int, 2)
+        XCTAssertEqual(try line()["late_callbacks_with_main"] as? Int, 1)
+    }
+
+    /// A frame shown after its time counts when it was committed in time, and
+    /// not when the commit was already late.
+    func testTheLineSeparatesLateCommitsFromLatePresentation() throws {
+        let statistics = VisualizerPresenterStatistics()
+        statistics.beginTake()
+        let target = 9_000.0
+        statistics.recordPresented(at: target, target: target, committedInTime: true)
+        statistics.recordPresented(at: target + 2 * frame, target: target + frame, committedInTime: true)
+        statistics.recordPresented(at: target + 4 * frame, target: target + 2 * frame, committedInTime: false)
+        statistics.recordLateCommit()
+        statistics.finishTake()
+        XCTAssertEqual(try line()["late_presented"] as? Int, 1)
+        XCTAssertEqual(try line()["late_commits"] as? Int, 1)
+    }
+
+    /// The count is taken on the thread that draws, once per refresh: it may
+    /// neither allocate nor cost more than 0.05 ms.
+    func testCountingACallbackCostsNoAllocationAndNoTime() throws {
+        try XCTSkipUnless(MainThreadAllocations.isAvailable, "malloc_logger is not available")
+        let statistics = VisualizerPresenterStatistics()
+        statistics.beginTake()
+        statistics.recordCallback(at: 100, interval: frame)
+        var time = 100.0
+        let started = CACurrentMediaTime()
+        let counted = MainThreadAllocations.count {
+            // A `while` loop: an unoptimised `for` over a range allocates
+            // once each time round, which is not what is counted here.
+            var left = 2_000
+            while left > 0 {
+                time += 0.040
+                statistics.recordCallback(at: time, interval: 1.0 / 60)
+                statistics.recordLateCommit()
+                left -= 1
+            }
+        }
+        let each = (CACurrentMediaTime() - started) / 2_000 * 1000
+        XCTAssertEqual(counted.allocations, 0)
+        XCTAssertLessThan(each, 0.05, "milliseconds a callback")
+        statistics.finishTake()
+        XCTAssertEqual(try line()["late_callbacks"] as? Int, 2_000)
+    }
+
+    /// The link's callback counts what it was given: a commit after the
+    /// commit deadline is late although the frame is not dropped.
+    func testAFrameCommittedAfterItsDeadlineIsCounted() throws {
+        let channel = VisualizerPresenterChannel()
+        let worker = VisualizerPresenterWorker(
+            channel: channel,
+            reader: VisualizerAudioReader { ScriptedVoice.reading(at: 1) },
+            options: VisualizerWorkerOptions(
+                clock: .manual, delivery: nil, reportsPresentation: { false },
+                makeDevice: { presenterTestDevice() }
+            )
+        )
+        var config = VisualizerPresenterConfig()
+        config.generation = 1
+        config.boundsSize = CGSize(width: 316, height: 26)
+        config.backingScale = 2
+        config.visualizer = .matrix
+        config.visible = true
+        config.isRecording = true
+        config.take = 1
+        let initial = config
+        channel.state.withLock { state in
+            state.config = initial
+            state.running = true
+            state.epoch = 1
+        }
+        channel.statistics.beginTake(take: 1)
+        XCTAssertTrue(worker.reconcile())
+        let now = CACurrentMediaTime()
+        worker.linkFired(at: now, commitDeadline: now - 0.001, presentation: now + 1, drawable: nil)
+        worker.linkFired(at: now + 0.040, commitDeadline: now + 2, presentation: now + 2, drawable: nil)
+        channel.statistics.finishTake()
+        XCTAssertEqual(try line()["late_commits"] as? Int, 1)
+        XCTAssertEqual(try line()["late_callbacks"] as? Int, 1)
+    }
+}

@@ -282,6 +282,10 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
     private let pool: VisualizerRasterPool
     private var link: CAMetalDisplayLink?
     private var timer: Timer?
+    /// The time the link leaves between two callbacks, at its preferred rate.
+    private var linkInterval: CFTimeInterval = 1.0 / 60
+    /// When the frame being drawn had to be committed, when a link says so.
+    private var commitDeadline: CFTimeInterval?
     private var layerHandle: VisualizerMetalLayerHandle?
     private var appliedEpoch = -1
     /// The epoch whose frames the Metal layer is showing, or `nil` while the
@@ -521,6 +525,8 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
             link.delegate = self
             let rate = Float(max(60, framesPerSecond))
             link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: rate, preferred: rate)
+            linkInterval = 1 / CFTimeInterval(rate)
+            channel.statistics.resetCadence()
             link.add(to: .current, forMode: .default)
             self.link = link
         case .timer(let interval):
@@ -545,11 +551,35 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
 
     func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
         autoreleasepool {
-            _ = step(
-                timestamp: update.targetPresentationTimestamp,
-                deadline: update.targetPresentationTimestamp,
+            linkFired(
+                at: CACurrentMediaTime(),
+                commitDeadline: update.targetTimestamp,
+                presentation: update.targetPresentationTimestamp,
                 drawable: update.drawable
             )
+        }
+    }
+
+    /// One callback of the display link: draws the frame and counts what of it
+    /// was late.
+    ///
+    /// - Parameters:
+    ///   - now: when the callback began, on the media clock.
+    ///   - commitDeadline: when the link wants the frame committed.
+    ///   - presentation: the moment the frame is for.
+    ///   - drawable: the drawable to present in, or `nil` as in ``step``.
+    func linkFired(
+        at now: CFTimeInterval,
+        commitDeadline: CFTimeInterval,
+        presentation: CFTimeInterval,
+        drawable: (any CAMetalDrawable)?
+    ) {
+        channel.statistics.recordCallback(at: now, interval: linkInterval)
+        self.commitDeadline = commitDeadline
+        defer { self.commitDeadline = nil }
+        let outcome = step(timestamp: presentation, deadline: presentation, drawable: drawable)
+        if outcome == .drawn, CACurrentMediaTime() > commitDeadline {
+            channel.statistics.recordLateCommit()
         }
     }
 
@@ -611,7 +641,9 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
             return skip()
         }
         if let drawable {
-            guard present(surface, index: index, in: drawable, canvas: canvas, epoch: epoch, take: take) else {
+            guard present(
+                surface, index: index, in: drawable, canvas: canvas, target: timestamp, epoch: epoch, take: take
+            ) else {
                 return skip()
             }
         } else {
@@ -673,6 +705,7 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
         index: Int,
         in drawable: any CAMetalDrawable,
         canvas: VisualizerRasterGeometry,
+        target: CFTimeInterval,
         epoch: Int,
         take: Int
     ) -> Bool {
@@ -703,11 +736,14 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
             claims.release(index)
         }
         let channel = self.channel
+        let committedInTime = commitDeadline.map { CACurrentMediaTime() <= $0 } ?? false
         drawable.addPresentedHandler { presented in
             // 0 for a drawable that was dropped and never reached the screen.
             let time = presented.presentedTime
             guard time > 0 else { return }
-            channel.statistics.recordPresented(at: time, take: take)
+            channel.statistics.recordPresented(
+                at: time, target: target, committedInTime: committedInTime, take: take
+            )
             // The first frame of an epoch on screen wakes the thread to hide
             // the main thread's layer.
             if channel.notePresented(epoch: epoch) { channel.ring() }
