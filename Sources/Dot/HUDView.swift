@@ -367,12 +367,11 @@ struct HUDView: View {
     @ViewBuilder
     private var modeContent: some View {
         switch model.mode {
-        case .opening, .recording:
+        case .opening, .recording, .working:
             // One branch, so the layout built while the microphone opens is the
-            // one the recording goes on with.
-            recording(elapsed: recordingElapsed)
-        case .working:
-            working
+            // one the recording goes on with, and the live words stay where
+            // they are when it stops.
+            take
         case .transcript:
             Color.clear
         case .message(let text, let symbol):
@@ -438,53 +437,19 @@ struct HUDView: View {
         return "0:00"
     }
 
-    private func recording(elapsed: String) -> some View {
+    /// The card of a take: recording, then transcribing, with the live words
+    /// under either header.
+    private var take: some View {
         let showsLiveText = !model.liveText.isEmpty
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
-                FrameLiveDot(source: frameSource, material: model.material, reduceMotion: reduceMotion)
-                    .frame(width: HUDTheme.dotDiameter, height: HUDTheme.dotDiameter)
-                    .shownWhenLive(isLive, motion: motion)
-
-                Color.clear.frame(width: 10)
-
-                Text("REC")
-                    .font(HUDTheme.labelFont)
-                    .tracking(HUDTheme.labelTracking)
-                    .hudInk(.primary)
-                    .shownWhenLive(isLive, motion: motion)
-
-                Color.clear.frame(width: 10)
-
-                FrameRecordingClock(
-                    source: frameSource,
-                    material: model.material,
-                    fallback: elapsed,
-                    useSystemInk: usesSystemInk
-                )
-                .shownWhenLive(isLive, motion: motion)
-
-                Color.clear.frame(width: 14)
-
-                FrameHUDWaveform(
-                    source: frameSource,
-                    visualizer: model.visualizer,
-                    material: model.material,
-                    reduceMotion: reduceMotion,
-                    glassRingLift: glassRingLift,
-                    glassRingInkGain: glassRingInkGain,
-                    onCanvasDraw: onCanvasDraw
-                )
-                .frame(maxWidth: .infinity)
-                .frame(height: HUDTheme.waveformHeight)
-                .shownWhenLive(isLive, motion: motion)
-
-                controlsSection([.stop, .cancel])
+            if model.mode == .working {
+                working
+                    .frame(height: showsLiveText ? HUDState.headerHeight : nil)
+            } else {
+                recordingHeader(elapsed: recordingElapsed)
+                    .frame(height: showsLiveText ? HUDState.headerHeight : HUDState.recordingHeight)
+                    .countsRecordingHeaderMounts()
             }
-            .padding(.horizontal, HUDTheme.padding)
-            .frame(maxWidth: .infinity)
-            .frame(height: showsLiveText ? HUDState.headerHeight : HUDState.recordingHeight)
-            .countsRecordingHeaderMounts()
 
             if showsLiveText {
                 FrameLiveTextBody(
@@ -495,6 +460,51 @@ struct HUDView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private func recordingHeader(elapsed: String) -> some View {
+        HStack(spacing: 0) {
+            FrameLiveDot(source: frameSource, material: model.material, reduceMotion: reduceMotion)
+                .frame(width: HUDTheme.dotDiameter, height: HUDTheme.dotDiameter)
+                .shownWhenLive(isLive, motion: motion)
+
+            Color.clear.frame(width: 10)
+
+            Text("REC")
+                .font(HUDTheme.labelFont)
+                .tracking(HUDTheme.labelTracking)
+                .hudInk(.primary)
+                .shownWhenLive(isLive, motion: motion)
+
+            Color.clear.frame(width: 10)
+
+            FrameRecordingClock(
+                source: frameSource,
+                material: model.material,
+                fallback: elapsed,
+                useSystemInk: usesSystemInk
+            )
+            .shownWhenLive(isLive, motion: motion)
+
+            Color.clear.frame(width: 14)
+
+            FrameHUDWaveform(
+                source: frameSource,
+                visualizer: model.visualizer,
+                material: model.material,
+                reduceMotion: reduceMotion,
+                glassRingLift: glassRingLift,
+                glassRingInkGain: glassRingInkGain,
+                onCanvasDraw: onCanvasDraw
+            )
+            .frame(maxWidth: .infinity)
+            .frame(height: HUDTheme.waveformHeight)
+            .shownWhenLive(isLive, motion: motion)
+
+            controlsSection([.stop, .cancel])
+        }
+        .padding(.horizontal, HUDTheme.padding)
+        .frame(maxWidth: .infinity)
     }
 
     // MARK: - Working
