@@ -118,7 +118,15 @@ struct LiveTextLines {
                 if taken < after.count {
                     // A line that starts inside a word, as in a long address,
                     // starts inside the new word too, between two characters.
-                    var inside = min(start - before[word].start, max(0, after[taken].units.count - 1))
+                    var inside = start - before[word].start
+                    // Behind the change, it moves by what the word gained or
+                    // lost, so that it keeps the letters it started with.
+                    let same = zip(before[word].units, after[taken].units).prefix { $0 == $1 }.count
+                    let gained = after[taken].units.count - before[word].units.count
+                    if inside > 0, inside > same || (inside == same && gained > 0) {
+                        inside = max(same, inside + gained)
+                    }
+                    inside = min(inside, max(0, after[taken].units.count - 1))
                     if inside > 0 {
                         inside = (String(decoding: after[taken].units, as: UTF16.self) as NSString)
                             .rangeOfComposedCharacterSequence(at: inside).location
@@ -308,6 +316,9 @@ final class HUDLiveTextNSView: NSView {
 
     private let block = NSHostingView(rootView: AnyView(EmptyView()))
     private var lines: LiveTextLines?
+    /// Numbers the slides, so that each has a key of its own: the layer does
+    /// not list an animation added without one.
+    private var slides = 0
 
     override var isFlipped: Bool { true }
 
@@ -393,7 +404,8 @@ final class HUDLiveTextNSView: NSView {
         slide.toValue = 0
         slide.duration = Self.moveDuration
         slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        block.layer?.add(slide, forKey: nil)
+        slides += 1
+        block.layer?.add(slide, forKey: "slide \(slides)")
     }
 }
 

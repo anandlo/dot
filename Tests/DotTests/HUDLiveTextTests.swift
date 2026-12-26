@@ -154,6 +154,27 @@ final class HUDLiveTextTests: XCTestCase {
         XCTAssertEqual(Array(Self.all(lines).suffix(2)), Array(before.suffix(2)))
     }
 
+    /// Thai is written without spaces, so a whole phrase is one word to the
+    /// lines. A letter put in near its start must not move the letters the
+    /// next line starts with.
+    func testALetterPutIntoAThaiPhraseLeavesTheNextLineItsWords() {
+        let sentence = "สวัสดีครับวันนี้อากาศดีมากเราจะไปประชุมกันที่สำนักงานใหญ่ในตอนบ่ายเพื่อดูตัวเลขของไตรมาสที่สาม"
+        let phrase = String(decoding: Array((sentence + sentence).utf16.prefix(100)), as: UTF16.self)
+        var lines = Self.lines()
+        lines.update(phrase)
+        let before = Self.all(lines)
+        XCTAssertGreaterThan(before.count, 1)
+        var units = Array(phrase.utf16)
+        units.insert(contentsOf: "น".utf16, at: 10)
+        let edited = String(decoding: units, as: UTF16.self)
+        XCTAssertLessThanOrEqual(
+            Self.drawnWidth((edited as NSString).substring(to: before[0].utf16.count + 1)), Self.width,
+            "the first line must have room for the letter"
+        )
+        lines.update(edited)
+        XCTAssertEqual(Self.all(lines)[1], before[1])
+    }
+
     // MARK: - Any sequence of updates
 
     /// A seeded stream of the changes an engine makes: words arrive, old words
@@ -166,8 +187,9 @@ final class HUDLiveTextTests: XCTestCase {
                           "coffee", "of", "שלום", "مرحبا", "🎉", "第三季度的数字", "Nguyễn",
                           "antidisestablishmentarianism", String(repeating: "x", count: 90)]
         var checked = 0
-        // Half the streams leave out what is longer than a line: once a word
-        // is cut over two lines, a change can no longer be held to its line.
+        // Half the streams leave out what is longer than a line, because
+        // `expected` compares whole words and has no answer once one is cut
+        // over two lines.
         let short = vocabulary.filter { $0.count < 40 && !$0.hasPrefix("第") }
         for seed in 0 ..< 120 as Range<UInt64> {
             let choice = seed.isMultiple(of: 2) ? vocabulary : short
@@ -650,9 +672,10 @@ final class HUDLiveTextTests: XCTestCase {
         let way = upwards ? -1 : 1
         return pictures.map { picture in
             let frame = rows(picture)
-            let best = (0 ... Int((upwards ? 17 : 30) * scale)).min { left, right in
-                misfit(frame, resting, band, shift: way * left) < misfit(frame, resting, band, shift: way * right)
-            } ?? 0
+            let misfits = (0 ... Int((upwards ? 17 : 30) * scale)).map {
+                misfit(frame, resting, band, shift: way * $0)
+            }
+            let best = misfits.indices.min { misfits[$0] < misfits[$1] } ?? 0
             return Int((CGFloat(best) / scale).rounded())
         }
     }
@@ -684,6 +707,8 @@ private final class Camera: @unchecked Sendable {
     func start() {
         Thread.detachNewThread { [self] in
             while lock.withLock({ running }) {
+                // Thirty a second are enough to see the slide and its order.
+                Thread.sleep(forTimeInterval: 1.0 / 30)
                 if let picture = WindowCapture.picture(
                     of: window, crop: CGRect(origin: .zero, size: size), windowSize: size
                 ) {

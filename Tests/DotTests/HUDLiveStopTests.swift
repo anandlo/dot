@@ -51,10 +51,18 @@ final class HUDLiveStopTests: XCTestCase {
         XCTAssertEqual(hud.debugModel.cardSize, HUDState.liveCard.size, "the card shrank at Stop")
         XCTAssertEqual(hud.debugModel.liveText, Self.words, "the words left the card at Stop")
         XCTAssertEqual(hud.debugWordsOpacity, 1, accuracy: 0.001, "the kept words faded out and in again")
-        spin(within: 0.3)
+        // A slide is over in 0.18 s, so it is looked for after a layout pass
+        // and then after every turn of the run loop, not once at the end.
+        var slides = Set<String>()
+        func look() {
+            slides.formUnion(before.subviews.first?.layer?.animationKeys() ?? [])
+        }
+        hud.debugRootView.layoutSubtreeIfNeeded()
+        look()
+        spin(until: { look(); return false }, within: 0.3)
+        XCTAssertEqual(slides, [], "the words moved at Stop")
         let after = try XCTUnwrap(views(HUDLiveTextNSView.self, under: hud.debugRootView).first, "no live text")
         XCTAssertTrue(before === after, "the words were laid out again, which can show their top for a frame")
-        XCTAssertEqual(after.subviews.first?.layer?.animationKeys() ?? [], [], "the words moved at Stop")
         XCTAssertTrue(
             views(LiveVisualizerNSView.self, under: hud.debugRootView).isEmpty,
             "the meter is still on the card after Stop"
