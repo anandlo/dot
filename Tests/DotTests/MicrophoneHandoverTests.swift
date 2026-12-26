@@ -822,7 +822,16 @@ final class MicrophoneHandoverTests: XCTestCase {
         await assertEventually({ harness.recorder.sampleCount > 9_000 }, "the built-in zeros did not arrive")
         harness.fallback.feed(speech(4_800))
         hardware.emitRunning([Float](repeating: 0, count: 4_800))
-        await assertEventually({ changed.get == "airpods" }, "the take did not leave the dead built-in microphone")
+        // Both microphones go on delivering, a block every 50 ms, until the move.
+        var fedAt = Date()
+        await assertEventually({
+            if changed.get != "airpods", Date().timeIntervalSince(fedAt) >= 0.05 {
+                fedAt = Date()
+                harness.fallback.feed(self.speech(4_800))
+                hardware.emitRunning([Float](repeating: 0, count: 4_800))
+            }
+            return changed.get == "airpods"
+        }, "the take did not leave the dead built-in microphone")
         XCTAssertEqual(harness.hardware.runningProcCount, 0)
         stopAndFinish(harness, hardware: hardware)
     }
@@ -1859,7 +1868,15 @@ final class MicrophoneHandoverTests: XCTestCase {
     /// Runs what the inputs, the standby and the main actor still have queued.
     private func settle(_ harness: DirectCaptureHarness) async {
         for _ in 0..<3 {
-            harness.standby.flush()
+            // Off the main thread: a route event on the standby queue posts to
+            // an observer that needs the main thread.
+            let standby = harness.standby
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                DispatchQueue.global().async {
+                    standby.flush()
+                    continuation.resume()
+                }
+            }
             harness.recorder.drainForDirectCaptureTests()
             await flushMainQueue()
         }
@@ -2027,6 +2044,33 @@ final class MicrophoneHandoverTests: XCTestCase {
         )
         XCTAssertTrue(take.events.failures.isEmpty, "the take ended: \(take.events.failures)")
         XCTAssertEqual(take.harness.recorder.stop().deviceUID, "builtin-mic-3")
+        finishTake(take.harness, hardware: take.hardware)
+    }
+
+    func testTwoBuiltInMicrophonesThatFailAtOnceDoNotTakeTurnsForEver() async throws {
+        let take = try await startOnBuiltIn(deviceUID: nil, second: true)
+        // One frame starts an engine and leaves no sample in the take.
+        take.hardware.autoEmitFrames = 1
+        var carrier: AudioDeviceID = 1
+        for _ in 0..<6 where take.events.failures.isEmpty {
+            // The microphone that carries the take stops and will not restart.
+            take.hardware.failStartByDevice = [
+                carrier: AudioHALError(operation: "AudioDeviceStart", status: -50)
+            ]
+            take.harness.fallback.setNoInput(true)
+            take.hardware.trigger(.deviceAlive(carrier))
+            await settle(take.harness)
+            take.hardware.failStartByDevice = [:]
+            carrier = take.events.changes.last == "builtin-mic-2" ? 3 : 1
+            take.clock.advance(0.5)
+            take.scheduler.fireNext()
+            await settle(take.harness)
+        }
+        XCTAssertEqual(take.events.changes, ["builtin-mic-2"], "the microphones took turns")
+        XCTAssertEqual(take.events.failures, ["The microphone was disconnected."])
+        XCTAssertEqual(
+            Array(take.harness.recorder.stop().samples.prefix(take.spoken.count)), take.spoken
+        )
         finishTake(take.harness, hardware: take.hardware)
     }
 
@@ -4081,6 +4125,9 @@ final class MicrophoneHandoverTests: XCTestCase {
             return true
         }
 
+        /// The shortest run of one value that counts as a spoken block.
+        static let plateauSamples = 2_000
+
         func requiredSamples(for frames: Int) -> Int {
             max(100, (frames / 4_800) * 1_600 - 1_200)
         }
@@ -4102,7 +4149,7 @@ final class MicrophoneHandoverTests: XCTestCase {
         }
 
         func waitForPlateau(code: Int16, frames: Int, before: Int) async -> Bool {
-            let requiredRun = max(2_000, frames / 6)
+            let requiredRun = max(Self.plateauSamples, frames / 6)
             let start = max(0, before - 100)
             return await waitFor(
                 {
@@ -4172,7 +4219,15 @@ final class MicrophoneHandoverTests: XCTestCase {
                     if harness.recorder.state != .recording
                         || !carrierMatches(input)
                         || !carrierAvailable(input) {
-                        if let code, expected.last?.value == code { expected.removeLast() }
+                        if let code, expected.last?.value == code {
+                            expected.removeLast()
+                            // A block the move cut still counts when the take
+                            // holds a plateau of it.
+                            let held = liveSamples(
+                                contain: code, run: Self.plateauSamples, from: max(0, before - 100)
+                            )
+                            if held { expected.append((code, Self.plateauSamples * 6)) }
+                        }
                     } else {
                         issue("a \(kind.rawValue) block on the carrier was not delivered")
                     }
@@ -4754,7 +4809,7 @@ final class MicrophoneHandoverTests: XCTestCase {
                     length += 1
                     continue
                 }
-                if let existing = current, length >= 2_000, codeSet.contains(existing) {
+                if let existing = current, length >= Self.plateauSamples, codeSet.contains(existing) {
                     runs.append((existing, length))
                 }
                 if codeSet.contains(sample) {
@@ -4765,7 +4820,7 @@ final class MicrophoneHandoverTests: XCTestCase {
                     length = 0
                 }
             }
-            if let existing = current, length >= 2_000, codeSet.contains(existing) {
+            if let existing = current, length >= Self.plateauSamples, codeSet.contains(existing) {
                 runs.append((existing, length))
             }
             let observed = runs.map(\.value)
@@ -4774,7 +4829,7 @@ final class MicrophoneHandoverTests: XCTestCase {
                 issue("take plateaus \(observed) do not equal expected \(wanted) (samples \(samples.count), expectedRuns \(expected), failures \(failures), state \(harness.recorder.state))")
             }
             for (run, wantedRun) in zip(runs, expected) {
-                let minimum = max(2_000, wantedRun.frames / 6)
+                let minimum = max(Self.plateauSamples, wantedRun.frames / 6)
                 let maximum = wantedRun.frames / 2
                 if run.length < minimum || run.length > maximum {
                     issue(

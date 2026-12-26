@@ -65,6 +65,8 @@ final class TakeInputs: @unchecked Sendable {
         var stopped = false
         /// Built-in microphones that did not start since the last system event.
         var refused: Set<String> = []
+        /// The take's sample count when a borrow ended this loss.
+        var samples = 0
         /// A stopped input may itself be borrowed again, as a new session.
         var excluded: Set<String> {
             stopped ? refused : refused.union([deviceUID].compactMap { $0 })
@@ -94,6 +96,9 @@ final class TakeInputs: @unchecked Sendable {
     private let moveGuard = NSLock()
     private var own: CaptureSession?
     private var loss: Loss?
+    /// The loss a borrow ended. It lasts until the take has a new sample, so
+    /// microphones that start and fail at once cannot take turns.
+    private var previous: Loss?
     private var chosen: Chosen?
     private var nextSession: CaptureSession?
     private var ending = false
@@ -142,6 +147,7 @@ final class TakeInputs: @unchecked Sendable {
         lock.withLock {
             own = session
             loss = nil
+            previous = nil
             chosen = nil
             nextSession = nil
             ending = false
@@ -272,10 +278,13 @@ final class TakeInputs: @unchecked Sendable {
                 return .lost
             }
             episodeCounter += 1
+            let unheard = previous.flatMap { publication.sampleCount <= $0.samples ? $0 : nil }
             loss = Loss(
-                episode: episodeCounter, until: answer.lostAt + recoverySeconds,
+                episode: episodeCounter,
+                until: unheard?.until ?? answer.lostAt + recoverySeconds,
                 deviceUID: session.deviceIdentityUID, message: message, ended: ended,
-                rejection: ended ? nil : answer.rejection
+                rejection: ended ? nil : answer.rejection,
+                refused: unheard.map { $0.refused.union([$0.deviceUID].compactMap { $0 }) } ?? []
             )
             return .lost
         }
@@ -371,7 +380,6 @@ final class TakeInputs: @unchecked Sendable {
         let committed = lock.withLock { () -> Bool in
             guard adopted, !ending, own === old else { return false }
             own = replacement
-            loss = nil
             ownOpening = nil
             if chosen == nil || chosen?.stage == .failed, let recalled {
                 chosen = Chosen(stage: .failed, opening: recalled)
@@ -379,6 +387,9 @@ final class TakeInputs: @unchecked Sendable {
                 chosen?.stage = .ready
             }
             publication.publish(replacement.publication)
+            previous = loss
+            previous?.samples = publication.sampleCount
+            loss = nil
             return true
         }
         guard committed else {
