@@ -18,6 +18,7 @@ DotTests.AboutRowIconStoryEvidenceTests/testTheStoriesRenderToSheetsAndClips
 DotTests.AboutRowIconTests/testTheAssembledPartsCoverTheSymbol
 DotTests.AbsoluteLevelRenderTests/testTheFiveStylesAtThreeLoudnesses
 DotTests.AbsoluteLevelRenderTests/testTheMatrixFrames
+DotTests.AppleSpeechLiveE2ETests/testARealTakeIsDeliveredAsTheRecognizersOwnFinals
 DotTests.AppleSpeechLiveE2ETests/testRealSpeechUpdatesThePreviewBeforeTheOneShotFinalText
 # Timing tests that skip themselves on a host whose one-minute load is eight or
 # more, so a busy machine cannot fail them; they run and assert on a quiet one.

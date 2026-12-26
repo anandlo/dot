@@ -13,6 +13,7 @@ enum HUDPreview: DirectoryRender {
     enum State: String, CaseIterable {
         case recording
         case live
+        case transcribingLive
         case transcribing
         case transcript
         case transcriptLong
@@ -280,6 +281,10 @@ enum HUDPreview: DirectoryRender {
         case .live:
             model.cardSize = HUDState.liveCard.size
             model.mode = .recording(elapsed: "0:07")
+            model.liveText = livePartial
+        case .transcribingLive:
+            model.cardSize = HUDState.liveCard.size
+            model.mode = .working
             model.liveText = livePartial
         case .transcribing:
             model.cardSize = CGSize(width: HUDState.recordingWidth, height: HUDState.recordingHeight)

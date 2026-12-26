@@ -35,7 +35,7 @@ final class KeyWatcher {
     /// The key that is watched.
     private var keyCode: CGKeyCode = 0
     private var timer: Timer?
-    private var isWatching = false
+    private(set) var isWatching = false
     private var currentPollInterval: TimeInterval = idlePollInterval
     /// The keyboard state said the key was down during this press.
     private var pressStateSeen = false
