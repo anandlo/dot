@@ -183,13 +183,15 @@ public final class AppleLiveTranscript: @unchecked Sendable {
     }
 
     /// Whether a final can be the last word on a phrase: one begins with the
-    /// other, or they share more than half the words of the longer one.
+    /// other, or they share more than half the words of the longer one. A final
+    /// without words only replaces a phrase without words.
     private static func mayRevise(_ final: String, _ phrase: String) -> Bool {
         let after = words(final)
         let before = words(phrase)
         let new = after.joined()
         let old = before.joined()
-        if new.hasPrefix(old) || old.hasPrefix(new) { return true }
+        if old.isEmpty { return true }
+        if !new.isEmpty, new.hasPrefix(old) || old.hasPrefix(new) { return true }
         var unmatched = before
         for word in after {
             if let index = unmatched.firstIndex(of: word) { unmatched.remove(at: index) }

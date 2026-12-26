@@ -138,6 +138,20 @@ final class AppleLiveTranscriptTests: XCTestCase {
         XCTAssertEqual(live.displayText, "Hello. We meet at noon.")
     }
 
+    func testAPhraseIsNotLostToAFinalWithoutWords() {
+        for wordless in [" ", "?"] {
+            let live = transcript()
+            live.record(result("Hello.", final: true, 0, 1))
+            live.record(result("we meet at noon", final: false, 1, 4.8))
+            live.record(result(wordless, final: true, 4, 6))
+            live.finishedWithoutError()
+            XCTAssertTrue(live.snapshot().isIrregular)
+            XCTAssertEqual(live.snapshot().text, "Hello.")
+            XCTAssertEqual(live.snapshot().samples, samples(1), "the boundary passed words that were not taken")
+            XCTAssertTrue(live.displayText.hasPrefix("Hello. we meet at noon"))
+        }
+    }
+
     func testAPhraseWhoseStartMovesPastItsFirstRangeIsNotSaidTwice() {
         let live = transcript()
         live.record(result("we", final: false, 0, 0.4, through: 0))
@@ -160,7 +174,7 @@ final class AppleLiveTranscriptTests: XCTestCase {
 
     /// Real revisions that share no whole word begin with the same letters.
     func testARespelledPhraseIsSaidOnce() {
-        for (heard, meant) in [("Ambros?", "Ambrosch?"), ("O!", "Out."), ("...", "Yes."), ("Yes", "?")] {
+        for (heard, meant) in [("Ambros?", "Ambrosch?"), ("O!", "Out."), ("...", "Yes.")] {
             let live = transcript()
             live.record(result(heard, final: false, 0, 2))
             live.record(result(meant, final: true, 0.2, 1.5))
@@ -215,7 +229,6 @@ final class AppleLiveTranscriptTests: XCTestCase {
 
     func testAnEmptyFinalMovesTheBoundaryAndAddsNothing() {
         let live = transcript()
-        live.record(result("noise", final: false, 0, 1))
         live.record(result("  ", final: true, 0, 1))
         XCTAssertEqual(live.displayText, "")
         XCTAssertEqual(live.snapshot().samples, samples(1))
