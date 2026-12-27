@@ -48,7 +48,7 @@ func dispatchTranscriptAsync(
     config: DotConfig,
     atPress: FrontmostApp?,
     atDelivery: () -> FrontmostApp?,
-    accessibilityGranted: () -> Bool,
+    accessibilityGranted: () async -> Bool,
     ownBundleIdentifier: String,
     shouldCaptureAnchor: () -> Bool,
     captureAnchor: (String) async -> InsertionAnchor?,
@@ -64,10 +64,13 @@ func dispatchTranscriptAsync(
     let plan = formatted.plan
     copy(plan.clipboard)
     let capture = shouldCaptureAnchor()
+    // Asked first, so that the frontmost app below is the one that is there
+    // after the wait. With auto-paste off the answer decides nothing.
+    let granted = config.autoPaste ? await accessibilityGranted() : false
     let decision = PasteDecision.decide(
         atPress: atPress,
         atDelivery: atDelivery(),
-        accessibilityGranted: accessibilityGranted(),
+        accessibilityGranted: granted,
         autoPasteEnabled: config.autoPaste,
         ownBundleIdentifier: ownBundleIdentifier
     )
@@ -97,7 +100,7 @@ func dispatchTranscriptAsync(
             return DispatchedTranscript(
                 grammar: formatted.grammar,
                 plan: plan,
-                decision: outcome.copyReason.map(PasteDecision.copy) ?? decision,
+                decision: decision,
                 delivery: .copied,
                 anchor: nil
             )

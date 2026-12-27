@@ -77,11 +77,9 @@ final class RewriteRunner {
     private let textFields: any TextFieldAccess
     private let copyToClipboard: (String) -> Void
     /// The Command-V the card's Paste sends to the frontmost application.
-    private let sendPasteCommand: @MainActor () async -> Paste.Outcome
-    /// Both permission answers, for the log of a paste that did not go out.
-    private let permissionFields: () -> [String: LogValue]
-    /// Whether Dot may post a synthetic key event.
-    private let accessibilityGranted: () -> Bool
+    private let sendPasteCommand: @MainActor (Paste.Access) async -> Paste.Outcome
+    /// Asks whether Dot may post a synthetic key event.
+    private let askAccess: @MainActor () async -> Paste.Access
     /// The bundle id of a running process, so a paste command never goes to Dot.
     private let bundleIdentifier: (Int32) -> String?
     private let frontmost: () -> Int32?
@@ -164,9 +162,10 @@ final class RewriteRunner {
         factory: any RewriteProviderFactory,
         textFields: any TextFieldAccess,
         copy: @escaping (String) -> Void,
-        sendPasteCommand: @escaping @MainActor () async -> Paste.Outcome,
-        accessibilityGranted: @escaping () -> Bool = { Paste.accessibilityGranted },
-        permissionFields: @escaping () -> [String: LogValue] = { Paste.System().permissionFields },
+        sendPasteCommand: @escaping @MainActor (Paste.Access) async -> Paste.Outcome,
+        askAccess: @escaping @MainActor () async -> Paste.Access = {
+            await Paste.System().access()
+        },
         bundleIdentifier: @escaping (Int32) -> String? = {
             NSRunningApplication(processIdentifier: $0)?.bundleIdentifier
         },
@@ -186,8 +185,7 @@ final class RewriteRunner {
         self.textFields = textFields
         self.copyToClipboard = copy
         self.sendPasteCommand = sendPasteCommand
-        self.accessibilityGranted = accessibilityGranted
-        self.permissionFields = permissionFields
+        self.askAccess = askAccess
         self.bundleIdentifier = bundleIdentifier
         self.frontmost = frontmost
         self.now = now
@@ -762,9 +760,9 @@ final class RewriteRunner {
     /// application is frontmost (`no_frontmost_app`), the frontmost application
     /// is Dot (`dot_frontmost`), the focused element is secure
     /// (`focused_secure`) or is owned by a process other than the frontmost one
-    /// (`focus_in_other_app`). A Command-V that macOS does not take
-    /// (`post_refused`) or that cannot be sent (`command_failed`) falls back the
-    /// same way, since the words are already on the clipboard.
+    /// (`focus_in_other_app`). A Command-V that cannot be sent
+    /// (`command_failed`) falls back the same way, since the words are already on
+    /// the clipboard.
     ///
     /// Every fallback puts the version on the clipboard and logs its reason,
     /// and the card shows the note too unless it has moved on to another take
@@ -816,12 +814,16 @@ final class RewriteRunner {
         _ text: String,
         version: RewriteVersion
     ) async -> RewriteDeliveryOutcome {
-        guard accessibilityGranted() else {
+        // Asked first, so that every check below still holds when the key goes
+        // out.
+        let access = await askAccess()
+        guard access.granted else {
             fallBackToClipboard(
                 text,
                 version: version,
                 note: RewriteCard.pasteFailedNote,
-                reason: "accessibility_missing"
+                reason: "accessibility_missing",
+                access: access
             )
             return .fallbackCopied
         }
@@ -830,7 +832,8 @@ final class RewriteRunner {
                 text,
                 version: version,
                 note: RewriteCard.pasteFailedNote,
-                reason: "no_frontmost_app"
+                reason: "no_frontmost_app",
+                access: access
             )
             return .fallbackCopied
         }
@@ -841,7 +844,8 @@ final class RewriteRunner {
                 text,
                 version: version,
                 note: RewriteCard.pasteFailedNote,
-                reason: "dot_frontmost"
+                reason: "dot_frontmost",
+                access: access
             )
             return .fallbackCopied
         }
@@ -851,7 +855,8 @@ final class RewriteRunner {
                     text,
                     version: version,
                     note: RewriteCard.pasteFailedNote,
-                    reason: "focused_secure"
+                    reason: "focused_secure",
+                    access: access
                 )
                 return .fallbackCopied
             }
@@ -860,7 +865,8 @@ final class RewriteRunner {
                     text,
                     version: version,
                     note: RewriteCard.pasteFailedNote,
-                    reason: "focus_in_other_app"
+                    reason: "focus_in_other_app",
+                    access: access
                 )
                 return .fallbackCopied
             }
@@ -869,7 +875,7 @@ final class RewriteRunner {
         // The words have to be on the clipboard before the keystroke is posted,
         // because that is how the cursor receives them.
         copyToClipboard(text)
-        if let reason = await sendPasteCommand().failureReason {
+        if let reason = await sendPasteCommand(access).failureReason {
             // The words are already on the clipboard: only the card is left to
             // tell the person the paste did not go out, and only while that
             // card is still the one the click was made on.
@@ -877,10 +883,11 @@ final class RewriteRunner {
                 showClipboardFallback(
                     version: version,
                     note: RewriteCard.pasteFailedNote,
-                    reason: reason
+                    reason: reason,
+                    access: access
                 )
             } else {
-                logFallback(version: version, reason: reason, cardChanged: true)
+                logFallback(version: version, reason: reason, access: access, cardChanged: true)
             }
             return .fallbackCopied
         }
@@ -1622,21 +1629,27 @@ final class RewriteRunner {
         _ text: String,
         version: RewriteVersion,
         note: String,
-        reason: String
+        reason: String,
+        access: Paste.Access
     ) {
         copyToClipboard(text)
-        showClipboardFallback(version: version, note: note, reason: reason)
+        showClipboardFallback(version: version, note: note, reason: reason, access: access)
     }
 
     /// Marks the card as fallen back and logs why, for a version that is
     /// already on the clipboard.
-    private func showClipboardFallback(version: RewriteVersion, note: String, reason: String) {
+    private func showClipboardFallback(
+        version: RewriteVersion,
+        note: String,
+        reason: String,
+        access: Paste.Access
+    ) {
         // The note this one replaces is gone with its countdown: a countdown
         // still running would take this note away early.
         cancelNoteCountdown()
         card?.phase = .copied(versionID: version.id)
         card?.showNote(note)
-        logFallback(version: version, reason: reason)
+        logFallback(version: version, reason: reason, access: access)
     }
 
     /// Logs a clipboard fallback. `cardChanged` marks a fallback that was not
@@ -1645,9 +1658,10 @@ final class RewriteRunner {
     private func logFallback(
         version: RewriteVersion,
         reason: String,
+        access: Paste.Access,
         cardChanged: Bool = false
     ) {
-        var fields = permissionFields()
+        var fields = access.logFields
         fields["version"] = .int(version.id)
         fields["reason"] = .string(reason)
         if cardChanged { fields["card_changed"] = .bool(true) }

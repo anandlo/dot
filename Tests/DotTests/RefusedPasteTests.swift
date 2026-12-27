@@ -1,4 +1,5 @@
 import AppKit
+import IOKit.hid
 import XCTest
 
 @testable import Dot
@@ -12,43 +13,81 @@ private final class FakeMac: @unchecked Sendable {
         var command: Bool
     }
 
+    enum Counting {
+        case atOnce, onRequest, never
+    }
+
     private let lock = NSLock()
-    private var answers = (trusted: true, mayPost: true)
-    private var takesKeys = true
-    private var readsBeforeCount = 0
+    private let trusted: Bool
+    private let postAccess: IOHIDAccessType
+    private let window: Duration
+    /// Runs while the second answer is being read, when the person might act.
+    private let duringTheAsk: (@Sendable (FakeMac) -> Void)?
+    private var counting: Counting
     private var count: UInt32 = 0
-    private var uncounted = 0
+    private var uncounted: UInt32 = 0
     private var keys: [Key] = []
     private var requests = 0
-    /// How many times `mayPost` still says yes before it says no.
-    private var yesAnswersLeft: Int
+    private var mainThreadReads: [Bool] = []
+    private var answersRead = 0
+    private var front = RefusedPasteTests.mail
 
     init(
         trusted: Bool = true,
-        mayPost: Bool = true,
-        takesKeys: Bool = true,
-        readsBeforeCount: Int = 0,
-        yesAnswersLeft: Int = .max
+        postAccess: IOHIDAccessType = kIOHIDAccessTypeGranted,
+        counting: Counting = .atOnce,
+        window: Duration = .seconds(1),
+        duringTheAsk: (@Sendable (FakeMac) -> Void)? = nil
     ) {
-        self.yesAnswersLeft = yesAnswersLeft
-        answers = (trusted, mayPost)
-        self.takesKeys = takesKeys
-        self.readsBeforeCount = readsBeforeCount
+        self.trusted = trusted
+        self.postAccess = postAccess
+        self.counting = counting
+        self.window = window
+        self.duringTheAsk = duringTheAsk
     }
 
     var posted: [Key] { locked { keys } }
-    var asked: Int { locked { requests } }
+    var promptsShown: Int { locked { requests } }
+    var accessAsks: Int { locked { answersRead } }
+    var readsOnTheMainThread: [Bool] { locked { mainThreadReads } }
+    var frontmost: FrontmostApp { locked { front } }
+
+    func switchTo(_ app: FrontmostApp) {
+        locked { front = app }
+    }
+
+    func countTheKeyDown() {
+        locked { counting = .atOnce }
+    }
 
     var system: Paste.System {
         var system = Paste.System()
-        system.trusted = { [self] in locked { answers.trusted } }
-        system.mayPost = { [self] in
-            locked {
-                defer { yesAnswersLeft -= 1 }
-                return answers.mayPost && yesAnswersLeft > 0
+        system.trusted = { [self] in
+            let onMain = Thread.isMainThread
+            return locked {
+                mainThreadReads.append(onMain)
+                return trusted
             }
         }
-        system.keyDowns = { [self] in locked { read() } }
+        system.postAccess = { [self] in
+            let onMain = Thread.isMainThread
+            duringTheAsk?(self)
+            return locked {
+                mainThreadReads.append(onMain)
+                answersRead += 1
+                return postAccess
+            }
+        }
+        system.keyDowns = { [self] in
+            locked {
+                if counting == .atOnce {
+                    count += uncounted
+                    uncounted = 0
+                }
+                return count
+            }
+        }
+        system.countWindow = window
         system.post = { [self] event in
             let key = Key(
                 code: event.getIntegerValueField(.keyboardEventKeycode),
@@ -57,25 +96,12 @@ private final class FakeMac: @unchecked Sendable {
             )
             locked {
                 keys.append(key)
-                if key.down, takesKeys { uncounted += 1 }
+                if key.down { uncounted += 1 }
             }
         }
         system.askForAccess = { [self] in locked { requests += 1 } }
-        system.frontmost = { RefusedPasteTests.mail }
+        system.frontmost = { [self] in frontmost }
         return system
-    }
-
-    /// The count, which may show a taken key down only after some reads.
-    private func read() -> UInt32 {
-        if uncounted > 0 {
-            if readsBeforeCount > 0 {
-                readsBeforeCount -= 1
-            } else {
-                count += UInt32(uncounted)
-                uncounted = 0
-            }
-        }
-        return count
     }
 
     private func locked<Value>(_ work: () -> Value) -> Value {
@@ -131,129 +157,117 @@ final class RefusedPasteTests: XCTestCase {
         try await super.tearDown()
     }
 
-    // MARK: - The key press
+    // MARK: - The answers and the key press
 
     private static let commandV = [
         FakeMac.Key(code: 9, down: true, command: true),
         FakeMac.Key(code: 9, down: false, command: true),
     ]
 
-    func testACountedKeyDownIsSent() async {
+    /// An entry removed while Dot runs leaves the first answer saying yes and
+    /// turns the second to unknown. A disabled one turns it to denied.
+    func testBothAnswersAreNeededToPost() async {
+        let cases: [(trusted: Bool, post: IOHIDAccessType, granted: Bool)] = [
+            (true, kIOHIDAccessTypeGranted, true),
+            (true, kIOHIDAccessTypeUnknown, false),
+            (true, kIOHIDAccessTypeDenied, false),
+            (false, kIOHIDAccessTypeGranted, false),
+        ]
+        for (trusted, post, granted) in cases {
+            let mac = FakeMac(trusted: trusted, postAccess: post)
+
+            let access = await mac.system.access()
+            let outcome = await Paste.pasteCommandAsync(mac.system, access: access)
+
+            let name = "trusted \(trusted), post access \(post.rawValue)"
+            XCTAssertEqual(access.granted, granted, name)
+            XCTAssertEqual(access.trusted, trusted, name)
+            XCTAssertEqual(access.postAccess, post == kIOHIDAccessTypeGranted, name)
+            XCTAssertEqual(outcome, granted ? .sent : .notPermitted, name)
+            XCTAssertEqual(mac.posted, granted ? Self.commandV : [], name)
+        }
+    }
+
+    func testTheAnswersAreReadOffTheMainThread() async {
         let mac = FakeMac()
 
-        let outcome = await Paste.pasteCommandAsync(mac.system)
+        _ = await mac.system.access()
+
+        XCTAssertEqual(mac.readsOnTheMainThread, [false, false])
+    }
+
+    func testTheCountIsLoggedAfterwardsWithoutHoldingThePaste() async throws {
+        let mac = FakeMac(counting: .onRequest, window: .seconds(10))
+
+        let outcome = await Paste.pasteCommandAsync(mac.system, access: await mac.system.access())
 
         XCTAssertEqual(outcome, .sent)
-        XCTAssertEqual(mac.posted, Self.commandV)
+        XCTAssertEqual(try countLines().count, 0, "the paste waited for the count")
+        mac.countTheKeyDown()
+        await waitUntil("counted") { ((try? self.countLines()) ?? []).count == 1 }
+        let line = try XCTUnwrap(countLines().first)
+        XCTAssertEqual(Set(line.keys), ["ts", "level", "event", "counted", "ms"])
+        XCTAssertEqual(line["counted"] as? Bool, true)
+        let milliseconds = try XCTUnwrap(line["ms"] as? Int)
+        XCTAssertTrue((0 ..< 10000).contains(milliseconds), "\(milliseconds)")
     }
 
-    func testAKeyDownThatIsNeverCountedIsRefusedAndStillReleased() async {
-        let mac = FakeMac(takesKeys: false)
+    func testAKeyDownThatIsNeverCountedIsStillSentAndSaidSo() async throws {
+        let mac = FakeMac(counting: .never)
 
-        let outcome = await Paste.pasteCommandAsync(mac.system)
-
-        XCTAssertEqual(outcome, .refused)
-        XCTAssertEqual(mac.posted, Self.commandV)
-    }
-
-    func testACountThatRisesLateIsStillSent() async {
-        let mac = FakeMac(readsBeforeCount: 4)
-
-        let outcome = await Paste.pasteCommandAsync(mac.system)
+        let outcome = await Paste.pasteCommandAsync(mac.system, access: await mac.system.access())
 
         XCTAssertEqual(outcome, .sent)
-    }
-
-    /// A cancelled task cannot wait for the count, so it claims no refusal.
-    func testACancelledPasteClaimsNoRefusal() async {
-        let mac = FakeMac(takesKeys: false)
-        let system = mac.system
-
-        let task = Task { await Paste.pasteCommandAsync(system) }
-        task.cancel()
-        let outcome = await task.value
-
-        XCTAssertEqual(outcome, .sent)
-        XCTAssertEqual(mac.posted, Self.commandV)
-    }
-
-    func testEitherPermissionAnswerStopsThePost() async {
-        for mac in [FakeMac(trusted: false), FakeMac(mayPost: false)] {
-            XCTAssertFalse(mac.system.granted)
-            let outcome = await Paste.pasteCommandAsync(mac.system)
-            XCTAssertEqual(outcome, .notPermitted)
-            XCTAssertEqual(mac.posted, [])
-        }
-        XCTAssertTrue(FakeMac().system.granted)
+        await waitUntil("given up") { ((try? self.countLines()) ?? []).count == 1 }
+        let line = try XCTUnwrap(countLines().first)
+        XCTAssertEqual(line["counted"] as? Bool, false)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(line["ms"] as? Int), 1000)
     }
 
     // MARK: - The routes
 
-    /// Both answers still say yes, and macOS drops the event.
-    func testEveryRouteReportsAPasteMacOSDropsAsNotPasted() async throws {
+    /// The permission was there at launch and the entry has since been removed
+    /// or disabled.
+    func testEveryRouteSeesARemovedOrDisabledEntryBeforePosting() async throws {
         for route in Route.allCases {
-            let mac = FakeMac(takesKeys: false)
-            let rig = makeRig(mac)
+            for post in [kIOHIDAccessTypeUnknown, kIOHIDAccessTypeDenied] {
+                let mac = FakeMac(postAccess: post)
+                let rig = makeRig(mac)
 
-            await run(route, on: rig)
+                await run(route, on: rig)
 
-            try assertCopiedInstead(route, rig, reason: "post_refused", trusted: true, mayPost: true)
-            XCTAssertEqual(mac.posted, Self.commandV, "\(route)")
-            XCTAssertEqual(mac.asked, asksForAccess(route) ? 1 : 0, "\(route): Accessibility request")
-        }
-    }
-
-    /// The permission was there at launch and one answer now says it is gone.
-    func testEveryRouteSeesAWithdrawnPermissionBeforePosting() async throws {
-        for route in Route.allCases {
-            let mac = FakeMac(mayPost: false)
-            let rig = makeRig(mac)
-
-            await run(route, on: rig)
-
-            try assertCopiedInstead(
-                route, rig, reason: "accessibility_missing", trusted: true, mayPost: false
-            )
-            XCTAssertEqual(mac.posted, [], "\(route)")
-            XCTAssertEqual(mac.asked, asksForAccess(route) ? 1 : 0, "\(route): Accessibility request")
-        }
-    }
-
-    /// The permission goes between the route's own check and the post.
-    func testEveryRouteReportsAPermissionWithdrawnBeforeThePost() async throws {
-        for route in Route.allCases {
-            let mac = FakeMac(yesAnswersLeft: 1)
-            let rig = makeRig(mac)
-
-            await run(route, on: rig)
-
-            try assertCopiedInstead(
-                route, rig, reason: "accessibility_missing", trusted: true, mayPost: false
-            )
-            XCTAssertEqual(mac.posted, [], "\(route)")
-            XCTAssertEqual(mac.asked, asksForAccess(route) ? 1 : 0, "\(route): Accessibility request")
+                try assertCopiedInstead(route, rig)
+                XCTAssertEqual(mac.posted, [], "\(route)")
+                XCTAssertEqual(mac.promptsShown, asksForAccess(route) ? 1 : 0, "\(route): prompt")
+                XCTAssertEqual(mac.accessAsks, 1, "\(route)")
+                XCTAssertEqual(mac.readsOnTheMainThread, [false, false], "\(route)")
+                XCTAssertEqual(try countLines().count, 0, "\(route)")
+            }
         }
     }
 
     func testTheAccessibilityPromptIsShownOnceASession() async throws {
-        let mac = FakeMac(takesKeys: false)
+        let mac = FakeMac(postAccess: kIOHIDAccessTypeUnknown)
         let rig = makeRig(mac)
 
         await run(.palette, on: rig)
         await run(.autoPaste, on: rig)
 
-        XCTAssertEqual(mac.asked, 1)
+        XCTAssertEqual(mac.promptsShown, 1)
     }
 
-    func testEveryRouteReportsATakenPasteAsPasted() async throws {
+    func testEveryRouteReportsAPasteThatWentOutAsPasted() async throws {
         for route in Route.allCases {
             let mac = FakeMac()
             let rig = makeRig(mac)
 
             await run(route, on: rig)
+            await waitUntil("\(route) counted") { ((try? self.countLines()) ?? []).count == 1 }
 
             XCTAssertEqual(mac.posted, Self.commandV, "\(route)")
-            XCTAssertEqual(mac.asked, 0, "\(route)")
+            XCTAssertEqual(mac.promptsShown, 0, "\(route)")
+            XCTAssertEqual(mac.accessAsks, 1, "\(route)")
+            XCTAssertEqual(mac.readsOnTheMainThread, [false, false], "\(route)")
             XCTAssertEqual(rig.clipboard.writes, [route == .cardPaste ? Self.version : Self.words], "\(route)")
             let lines = try logLines()
             // Auto-paste has never logged a line of its own for a paste that went out.
@@ -279,19 +293,50 @@ final class RefusedPasteTests: XCTestCase {
         }
     }
 
+    // MARK: - The wait for the answers
+
+    func testAnAutoPasteDoesNotFollowThePersonToAnotherApp() async throws {
+        let safari = FrontmostApp(processIdentifier: 43, bundleIdentifier: "com.apple.Safari")
+        let mac = FakeMac(duringTheAsk: { $0.switchTo(safari) })
+        let rig = makeRig(mac)
+
+        await run(.autoPaste, on: rig)
+
+        XCTAssertEqual(mac.posted, [])
+        XCTAssertEqual(delivery(rig), .copied)
+        XCTAssertTrue(try events(logLines()).contains("autopaste.skipped.appChanged"))
+    }
+
+    func testTheCardPasteSeesDotComingForwardDuringTheWait() async throws {
+        let dot = FrontmostApp(processIdentifier: 1_000_000, bundleIdentifier: "com.example.dot")
+        let mac = FakeMac(duringTheAsk: { $0.switchTo(dot) })
+        let rig = makeRig(mac)
+
+        await run(.cardPaste, on: rig)
+
+        XCTAssertEqual(mac.posted, [])
+        XCTAssertEqual(rig.runner.card?.phase, .copied(versionID: 1))
+        XCTAssertTrue(try logLines().contains { $0["reason"] as? String == "dot_frontmost" })
+    }
+
+    func testAutoPasteSwitchedOffAsksNothing() async throws {
+        let mac = FakeMac()
+        let rig = makeRig(mac, autoPaste: false)
+
+        await run(.autoPaste, on: rig)
+
+        XCTAssertEqual(mac.accessAsks, 0)
+        XCTAssertEqual(mac.posted, [])
+        XCTAssertEqual(delivery(rig), .copied)
+    }
+
     // MARK: - Support
 
     private func asksForAccess(_ route: Route) -> Bool {
         route == .autoPaste || route == .palette
     }
 
-    private func assertCopiedInstead(
-        _ route: Route,
-        _ rig: Rig,
-        reason: String,
-        trusted: Bool,
-        mayPost: Bool
-    ) throws {
+    private func assertCopiedInstead(_ route: Route, _ rig: Rig) throws {
         let text = route == .cardPaste ? Self.version : Self.words
         XCTAssertEqual(rig.clipboard.writes.last, text, "\(route): the words are not on the clipboard")
         XCTAssertEqual(feedback(rig), .fallbackCopied, "\(route): the card does not say it could not paste")
@@ -303,13 +348,17 @@ final class RefusedPasteTests: XCTestCase {
         }
         let lines = try logLines()
         XCTAssertFalse(lines.contains { isPastedLine($0) }, "\(route): \(events(lines))")
-        let named = lines.filter { $0["reason"] as? String == reason }
+        let named = lines.filter { $0["reason"] as? String == "accessibility_missing" }
         XCTAssertEqual(named.count, 1, "\(route): \(events(lines))")
-        XCTAssertEqual(named.first?["ax_trusted"] as? Bool, trusted, "\(route)")
-        XCTAssertEqual(named.first?["post_access"] as? Bool, mayPost, "\(route)")
+        XCTAssertEqual(named.first?["ax_trusted"] as? Bool, true, "\(route)")
+        XCTAssertEqual(named.first?["post_access"] as? Bool, false, "\(route)")
         for line in lines {
             XCTAssertFalse("\(line)".contains(text), "\(route): a log line carries the words")
         }
+    }
+
+    private func countLines() throws -> [[String: Any]] {
+        try logLines().filter { $0["event"] as? String == "paste.counted" }
     }
 
     private func isPastedLine(_ line: [String: Any]) -> Bool {
@@ -330,13 +379,13 @@ final class RefusedPasteTests: XCTestCase {
         return feedback.outcome
     }
 
-    private func makeRig(_ mac: FakeMac) -> Rig {
+    private func makeRig(_ mac: FakeMac, autoPaste: Bool = true) -> Rig {
         let historyURL = directory.appendingPathComponent("history-\(UUID().uuidString).json")
         HistoryStore.saveEntries(
             [HistoryStore.Entry(text: Self.words, addedAt: Date())], to: historyURL, limit: 10
         )
         var config = DotConfig.default
-        config.autoPaste = true
+        config.autoPaste = autoPaste
         config.outputGrammarEnabled = false
         // With chips on the card, the feedback has to outlast the layer arriving.
         config.assistant.rewrite.enabled = true
@@ -350,11 +399,10 @@ final class RefusedPasteTests: XCTestCase {
             factory: RewriteFactorySpy(provider: RewriteStreamSpy(deltas: [])),
             textFields: fields,
             copy: { clipboard.writes.append($0) },
-            sendPasteCommand: { await Paste.pasteCommandAsync(system) },
-            accessibilityGranted: { system.granted },
-            permissionFields: { system.permissionFields },
+            sendPasteCommand: { await Paste.pasteCommandAsync(system, access: $0) },
+            askAccess: { await system.access() },
             bundleIdentifier: { _ in "com.apple.mail" },
-            frontmost: { 42 },
+            frontmost: { mac.frontmost.processIdentifier },
             ownProcessIdentifier: 1_000_000,
             ownBundleIdentifier: "com.example.dot",
             applicationName: { _ in "Mail" }

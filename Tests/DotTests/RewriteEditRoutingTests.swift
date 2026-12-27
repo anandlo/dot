@@ -50,7 +50,7 @@ final class RewriteEditRoutingTests: XCTestCase {
             factory: factory,
             textFields: fields,
             copy: copy,
-            sendPasteCommand: { .failed },
+            sendPasteCommand: { _ in .failed },
             frontmost: { 42 },
             versionEditFlushDelay: delay
         )
@@ -371,10 +371,12 @@ final class RewriteEditRoutingTests: XCTestCase {
     /// any chance of reaching the real one.
     func testTheCardPasteCommandRefusesUnderXCTest() async {
         let spy = PasteCommandSpy()
+        let access = Paste.Access(trusted: true, postAccess: true)
 
         let underTest = await AppDelegate.cardPasteCommand(
+            access: access,
             underXCTest: { true },
-            paste: { await spy.send() }
+            paste: { _ in await spy.send() }
         )
         XCTAssertEqual(underTest, .failed, "the card's paste command posted a real Command-V under XCTest")
         XCTAssertEqual(spy.calls, 0, "the key event was asked for under XCTest")
@@ -383,18 +385,20 @@ final class RewriteEditRoutingTests: XCTestCase {
 
         spy.answer = .sent
         let sent = await AppDelegate.cardPasteCommand(
+            access: access,
             underXCTest: { false },
-            paste: { await spy.send() }
+            paste: { _ in await spy.send() }
         )
         XCTAssertEqual(sent, .sent)
         XCTAssertEqual(spy.calls, 1)
 
-        spy.answer = .refused
+        spy.answer = .notPermitted
         let refused = await AppDelegate.cardPasteCommand(
+            access: access,
             underXCTest: { false },
-            paste: { await spy.send() }
+            paste: { _ in await spy.send() }
         )
-        XCTAssertEqual(refused, .refused)
+        XCTAssertEqual(refused, .notPermitted)
         XCTAssertEqual(spy.calls, 2)
     }
 

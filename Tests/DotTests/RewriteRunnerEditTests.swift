@@ -29,11 +29,11 @@ final class RewriteRunnerEditTests: XCTestCase {
             factory: factory,
             textFields: fields,
             copy: { [weak self] text in self?.copied.append(text) },
-            sendPasteCommand: { [weak self] in
+            sendPasteCommand: { [weak self] _ in
                 self?.pasteCommands += 1
                 return .sent
             },
-            accessibilityGranted: { true },
+            askAccess: { Paste.Access(trusted: true, postAccess: true) },
             frontmost: { 42 },
             now: Date.init,
             timing: RewriteRunner.Timing(total: 2, firstToken: 1, failureNote: 0.2),
