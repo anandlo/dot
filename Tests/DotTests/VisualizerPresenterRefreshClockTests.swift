@@ -296,6 +296,107 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         XCTAssertEqual(summary?.skipped, 3)
     }
 
+    // MARK: - The grid's phase
+
+    /// Drives a rig as its timer would, against a display that refreshes
+    /// `phase` seconds after the clock's first guess and shows each frame two
+    /// refreshes after the one it was committed in. `late` is how long after
+    /// its time each wake-up comes.
+    private struct DisplayRun {
+        /// The display's refresh each wake-up that drew fell in.
+        var drewIn: [Int] = []
+        /// How long after that refresh it was.
+        var after: [Double] = []
+        var shown: [Int: Double] = [:]
+        var now = 0.0
+    }
+
+    private func drive(
+        _ rig: Rig, _ run: inout DisplayRun, wakes: Int, phase: Double, late: Double,
+        free: Bool = true, dropped: Bool = false
+    ) throws {
+        let origin = start + phase
+        for _ in 0..<wakes {
+            for (frame, time) in run.shown.sorted(by: { $0.key < $1.key }) where time <= run.now {
+                rig.worker.debugReports.report(frame: frame, presentedTime: time)
+                run.shown[frame] = nil
+            }
+            rig.display.time = run.now
+            let before = rig.display.frames.count
+            let next = try XCTUnwrap(rig.worker.refreshFired(at: run.now))
+            let count = rig.display.frames.count
+            if count > before {
+                let refresh = Int(((run.now - origin) / period).rounded(.down))
+                run.drewIn.append(refresh)
+                run.after.append(run.now - origin - Double(refresh) * period)
+                if dropped {
+                    rig.worker.debugReports.report(frame: count, presentedTime: 0)
+                } else {
+                    run.shown[count] = origin + Double(refresh + 2) * period
+                }
+            }
+            XCTAssertGreaterThan(next, run.now, "the clock asked for a wake-up in the past")
+            run.now = next + late
+        }
+    }
+
+    /// The phase the clock starts with is a guess. The first frame shown says
+    /// what it is: from then on the clock wakes just after each of the
+    /// display's refreshes, no refresh gets two frames or none because of the
+    /// shift, and the drawn moment steps on as before.
+    func testTheFirstFrameShownSetsThePhaseAtOnce() throws {
+        for phase in [-0.0075, -0.0045, -0.002, 0.003, 0.0055, 0.0075] {
+            for late in [0.0, 0.004, 0.011] {
+                let rig = makeRig()
+                var run = DisplayRun(now: start + 0.001 + late)
+                try drive(rig, &run, wakes: 90, phase: phase, late: late)
+                let name = "phase \(Int(phase * 1000)) ms, \(Int(late * 1000)) ms late"
+                for (a, b) in zip(run.drewIn, run.drewIn.dropFirst()) {
+                    XCTAssertEqual(b - a, 1, "a refresh drawn twice or left out, \(name)")
+                }
+                for value in run.after.suffix(80) {
+                    XCTAssertEqual(value, 0.001 + late, accuracy: 0.0005, name)
+                }
+                for (a, b) in zip(rig.display.moments, rig.display.moments.dropFirst()) {
+                    XCTAssertEqual(b - a, period, accuracy: 0.0005 + 1e-9, name)
+                }
+                XCTAssertEqual(rig.channel.statistics.finishTake()?.skipped, 0, name)
+            }
+        }
+    }
+
+    /// The display's phase can be another after a rest: the first frame shown
+    /// then sets it at once again.
+    func testTheFirstFrameShownAfterARestSetsThePhaseAgain() throws {
+        let rig = makeRig()
+        var run = DisplayRun(now: start + 0.001)
+        try drive(rig, &run, wakes: 30, phase: 0, late: 0)
+        run.shown = [:]
+        try drive(rig, &run, wakes: 45, phase: 0, late: 0, dropped: true)
+        let rested = run.after.count
+        try drive(rig, &run, wakes: 1, phase: 0.006, late: 0)
+        rig.worker.reconcile()
+        try drive(rig, &run, wakes: 30, phase: 0.006, late: 0)
+        XCTAssertGreaterThan(run.after.count, rested + 20)
+        for value in run.after.suffix(20) { XCTAssertEqual(value, 0.001, accuracy: 0.0005) }
+    }
+
+    /// The report that sets the phase can come between the two asks for a
+    /// drawable. The refresh asked for twice is then known by its new index,
+    /// and is not asked for a third time.
+    func testAPhaseSetBetweenTheTwoAsksAllowsNoThird() throws {
+        let rig = makeRig()
+        rig.worker.refreshFired(at: start + 0.001)
+        rig.display.free = false
+        let again = try XCTUnwrap(rig.worker.refreshFired(at: moment(1) + 0.001))
+        rig.worker.debugReports.report(frame: 1, presentedTime: moment(1) + 0.008)
+        let next = try XCTUnwrap(rig.worker.refreshFired(at: again))
+        XCTAssertEqual(next, moment(1) + 0.009, accuracy: 1e-9)
+        let summary = rig.channel.statistics.finishTake()
+        XCTAssertEqual(summary?.noDrawable, 1)
+        XCTAssertEqual(summary?.lateCallbacks, 0)
+    }
+
     // MARK: - A card that is not seen
 
     /// Frames that are all reported dropped for half a second belong to a
@@ -327,7 +428,10 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         // Seen again: the next wake is at the next refresh.
         let shown = rig.display.frames.count
         try fire()
-        rig.worker.debugReports.report(frame: shown + 1, presentedTime: now)
+        // Shown at a refresh.
+        rig.worker.debugReports.report(
+            frame: shown + 1, presentedTime: start + ((now - start) / period).rounded(.down) * period
+        )
         rig.display.time = now - 0.09
         XCTAssertTrue(rig.worker.reconcile())
         let soon = try XCTUnwrap(rig.worker.debugNextWake)
@@ -703,11 +807,16 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
 
     // MARK: - The app's clock through the card's changes
 
+    /// What the thread did with each frame on the app's clock, for the message
+    /// of a test that waited for frames and did not get them.
+    private let steps = OSAllocatedUnfairLock(initialState: [(at: Double, what: String)]())
+
     /// A presenter on the app's clock, in a window off every display, with the
     /// watchdogs held: nothing there is ever reported on screen.
     private func makeAppPresenter(
         device: (any MTLDevice)? = presenterTestDevice(),
-        held: Bool = true
+        held: Bool = true,
+        gate: HoldGate? = nil
     ) -> (presenter: VisualizerPresenter, drawn: OSAllocatedUnfairLock<Int>) {
         _ = NSApplication.shared
         let drawn = OSAllocatedUnfairLock(initialState: 0)
@@ -715,7 +824,21 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         environment.isOnScreen = { _ in true }
         environment.maximumFramesPerSecond = { _ in 60 }
         environment.refreshInterval = { _ in 1.0 / 60 }
-        environment.frameDelivered = { drawn.withLock { $0 += 1 } }
+        environment.frameDelivered = {
+            drawn.withLock { $0 += 1 }
+            gate?.pass()
+        }
+        environment.trace = { [steps] event in
+            let what: String
+            switch event {
+            case .committed(let id, _, let woke, let obtained, _, _, _):
+                what = "committed \(id), drawable after \(Int((obtained - woke) * 1000)) ms"
+            case .presented(let id, let time): what = "\(time > 0 ? "shown" : "dropped") \(id)"
+            case .noDrawable: what = "no drawable"
+            }
+            let at = CACurrentMediaTime()
+            steps.withLock { $0.append((at, what)) }
+        }
         environment.makeDevice = { device }
         if held {
             environment.fallbackDelay = 3600
@@ -728,12 +851,20 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         _ presenter: VisualizerPresenter, _ drawn: OSAllocatedUnfairLock<Int>, _ message: String, line: UInt = #line
     ) {
         let before = drawn.withLock { $0 }
-        let drew = spinMainRunLoop(upTo: 5) { drawn.withLock { $0 } >= before + 5 }
+        let started = CACurrentMediaTime()
+        steps.withLock { $0.removeAll() }
+        // A deadline for a clock that draws nothing, far above the time five
+        // frames take when each waits for its drawable.
+        let drew = spinMainRunLoop(upTo: 30) { drawn.withLock { $0 } >= before + 5 }
         let figures = presenter.statistics.current()
         XCTAssertTrue(
             drew,
             "\(message): \(drawn.withLock { $0 } - before) frames, \(figures.longWaits) long waits,"
-                + " \(figures.noDrawable) refreshes without a drawable, display asleep \(CGDisplayIsAsleep(CGMainDisplayID()))",
+                + " \(figures.noDrawable) refreshes without a drawable, display asleep"
+                + " \(CGDisplayIsAsleep(CGMainDisplayID())), steps "
+                + steps.withLock { steps in
+                    steps.prefix(40).map { "\(Int(($0.at - started) * 1000)): \($0.what)" }.joined(separator: "; ")
+                },
             line: line
         )
     }
@@ -787,6 +918,66 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         liveTake(presenter)
         presenter.show(on: view)
         drawsOn(presenter, drawn, "after a hand-back")
+    }
+
+    /// With every drawable of the layer held elsewhere, as by a window server
+    /// that is slow to give them back, the clock of a new show starts and
+    /// asks. The layer answers each ask only after its timeout of a second, so
+    /// the frames come slowly, and at the full rate once the drawables are back.
+    func testDrawablesHeldBackSlowTheAppsClockAndDoNotStopIt() throws {
+        _ = try requirePresenterTestDevice()
+        let (presenter, drawn) = makeAppPresenter()
+        defer { presenter.shutdown() }
+        let (window, view) = offscreenView()
+        defer { window.orderOut(nil) }
+        liveTake(presenter)
+        presenter.show(on: view)
+        drawsOn(presenter, drawn, "the first show")
+        presenter.pause()
+        spinMainRunLoop(upTo: 0.1)
+
+        let layer = try XCTUnwrap(presenter.debugMetalLayer)
+        var taken: [any CAMetalDrawable] = []
+        let deadline = Date().addingTimeInterval(10)
+        while taken.count < layer.maximumDrawableCount, Date() < deadline {
+            if let drawable = layer.nextDrawable() { taken.append(drawable) }
+        }
+        XCTAssertEqual(taken.count, 3)
+        let before = drawn.withLock { $0 }
+        presenter.show(on: view)
+        XCTAssertTrue(
+            spinMainRunLoop(upTo: 30) { drawn.withLock { $0 } > before }, "the clock of the new show drew nothing"
+        )
+        XCTAssertGreaterThan(presenter.statistics.current().longWaits, 0, "no drawable was waited for")
+
+        taken.removeAll()
+        drawsOn(presenter, drawn, "after the drawables came back")
+    }
+
+    /// A pause and a show that come while the thread is inside a frame, with
+    /// its old timer falling due: the old clock is left and the new one starts.
+    func testTheAppsClockStartsAfterAPauseAndShowWhileItsThreadIsBusy() throws {
+        _ = try requirePresenterTestDevice()
+        let gate = HoldGate()
+        let (presenter, drawn) = makeAppPresenter(gate: gate)
+        defer {
+            gate.release()
+            presenter.shutdown()
+        }
+        let (window, view) = offscreenView()
+        defer { window.orderOut(nil) }
+        liveTake(presenter)
+        presenter.show(on: view)
+        drawsOn(presenter, drawn, "the first show")
+        gate.close()
+        XCTAssertTrue(gate.waitUntilHeld(seconds: 30), "the thread drew no further frame")
+        presenter.pause()
+        presenter.show(on: view)
+        let epoch = presenter.channel.state.withLock { $0.epoch }
+        spinMainRunLoop(upTo: 0.1)
+        gate.release()
+        drawsOn(presenter, drawn, "after a pause and show while the thread was busy")
+        XCTAssertEqual(presenter.reading().publication?.epoch, epoch)
     }
 
     func testTheAppsClockStartsAgainAfterTheDisplaysSleep() throws {

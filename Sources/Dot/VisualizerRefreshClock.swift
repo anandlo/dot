@@ -5,10 +5,10 @@ import QuartzCore
 /// `period` seconds, counted from `origin`.
 ///
 /// The period comes from the screen. The phase starts as a guess, the moment
-/// the clock started, and follows the times at which the display says it showed
-/// the thread's frames, by small steps. It says when to wake and which refresh
-/// it is; the moment a frame is drawn for comes from
-/// ``VisualizerDrawnMoments``.
+/// the clock started. The first time at which the display says it showed a
+/// frame sets it, and so does the first after a rest; later times move it by
+/// small steps. It says when to wake and which refresh it is; the moment a
+/// frame is drawn for comes from ``VisualizerDrawnMoments``.
 struct VisualizerRefreshGrid: Equatable, Sendable {
     /// The most one reported time moves the phase, in seconds.
     static let maximumStep = 0.00025
@@ -24,6 +24,12 @@ struct VisualizerRefreshGrid: Equatable, Sendable {
     /// The last refresh at or before `time`.
     func index(at time: CFTimeInterval) -> Int {
         Int(((time - origin) / period + 1e-6).rounded(.down))
+    }
+
+    /// Sets the phase to that of a time at which a frame was shown. The
+    /// indices of the refreshes change by it, by less than one either way.
+    mutating func align(presentedAt time: CFTimeInterval) {
+        origin += (time - origin).remainder(dividingBy: period)
     }
 
     /// Moves the phase a step toward a time at which a frame was shown.

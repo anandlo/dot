@@ -325,6 +325,14 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
     private var moments: VisualizerDrawnMoments?
     /// The last refresh the refresh clock drew or gave up on.
     private var lastRefresh: Int?
+    /// When the frame of that refresh was committed, or given up, from which
+    /// its index is found again when the grid's phase is set.
+    private var lastFrameAt: CFTimeInterval = 0
+    /// When the drawable that is asked for a second time was first asked for.
+    private var askedAt: CFTimeInterval = 0
+    /// Whether the next frame reported shown sets the grid's phase: none was
+    /// since the clock started or last came out of a rest.
+    private var phaseUnknown = true
     /// When the refresh clock asked to be woken.
     private var nextWake: CFTimeInterval?
     /// How long the refresh clock is resting, when the card is not seen.
@@ -642,6 +650,7 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
         lastRefresh = nil
         nextWake = nil
         resting = nil
+        phaseUnknown = true
         channel.statistics.resetCadence()
         guard options.clock == .refresh else { return }
         // Repeats only so that it outlives its first shot; each shot sets the
@@ -679,11 +688,27 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
             (running: state.running, epoch: state.epoch, config: state.config)
         }
         guard snapshot.running, snapshot.epoch == appliedEpoch, var grid else { return nil }
+        var aligned = false
         reports.drain { shown in
-            grid.correct(presentedAt: shown.time)
+            if phaseUnknown {
+                grid.align(presentedAt: shown.time)
+                phaseUnknown = false
+                aligned = true
+            } else {
+                grid.correct(presentedAt: shown.time)
+            }
             moments?.shown(frame: shown.frame, at: shown.time)
         }
         self.grid = grid
+        if aligned {
+            // The refreshes have other indices now, and other times.
+            if lastRefresh != nil {
+                let last = grid.index(at: lastFrameAt)
+                lastRefresh = last
+                nextWake = grid.moment(last + 1) + Self.wakeAfterRefresh
+            }
+            if askedAgain != nil { askedAgain = grid.index(at: askedAt) }
+        }
         let current = grid.index(at: now)
         if let last = lastRefresh, current <= last {
             return nextWake
@@ -703,12 +728,14 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
             let again = now + Self.askAgainAfter
             if askedAgain != current, again < next {
                 askedAgain = current
+                askedAt = now
                 nextWake = again
                 return again
             }
             channel.statistics.recordNoDrawable()
             options.trace?(.noDrawable(due: grid.moment(current) + Self.wakeAfterRefresh, woke: now))
             lastRefresh = current
+            lastFrameAt = now
             resting = nil
             nextWake = next
             return next
@@ -716,6 +743,8 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
         lastRefresh = drawn
         let refreshes = reports.isUnseen ? max(1, Int((Self.unseenInterval / grid.period).rounded())) : 1
         resting = refreshes > 1 ? Double(refreshes) * grid.period : nil
+        // The display's phase may be another when the card is seen again.
+        if resting != nil { phaseUnknown = true }
         let wake = grid.moment(drawn + refreshes) + Self.wakeAfterRefresh
         nextWake = wake
         return wake
@@ -777,6 +806,8 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
             traced = nil
         }
         let outcome = step(timestamp: timestamp, deadline: nil, drawable: drawable)
+        // The time of the commit, which a late one has in the next refresh.
+        lastFrameAt = options.drawableObtained == nil ? CACurrentMediaTime() : obtained
         if drawable != nil, outcome == .drawn, CACurrentMediaTime() > deadline {
             channel.statistics.recordLateCommit()
         }
