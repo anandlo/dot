@@ -44,6 +44,7 @@ final class RewriteRunnerTests: XCTestCase {
             factory: factory ?? self.factory,
             textFields: fields ?? self.fields,
             copy: { [weak self] text in self?.copied.append(text) },
+            clipboardChanges: { [weak self] in self?.copied.count ?? 0 },
             sendPasteCommand: { _ in await pasteSender.send() },
             askAccess: { Paste.Access(trusted: true, postAccess: accessibilityGranted()) },
             bundleIdentifier: bundleIdentifier,

@@ -34,7 +34,8 @@ private final class FakeMac: @unchecked Sendable {
     private var requests = 0
     private var mainThreadReads: [Bool] = []
     private var answersRead = 0
-    private var front = RefusedPasteTests.mail
+    private var front: FrontmostApp? = RefusedPasteTests.mail
+    private var changeCountReads = 0
 
     init(
         trusted: Bool = true,
@@ -54,7 +55,12 @@ private final class FakeMac: @unchecked Sendable {
     var promptsShown: Int { locked { requests } }
     var accessAsks: Int { locked { answersRead } }
     var readsOnTheMainThread: [Bool] { locked { mainThreadReads } }
-    var frontmost: FrontmostApp { locked { front } }
+    var frontmost: FrontmostApp? { locked { front } }
+    var changesRead: Int { locked { changeCountReads } }
+
+    func loseTheFrontmostApp() {
+        locked { front = nil }
+    }
 
     func switchTo(_ app: FrontmostApp) {
         locked { front = app }
@@ -137,7 +143,12 @@ private final class FakeMac: @unchecked Sendable {
         }
         system.askForAccess = { [self] in locked { requests += 1 } }
         system.frontmost = { [self] in frontmost }
-        system.clipboardChanges = { [self] in locked { changes } }
+        system.clipboardChanges = { [self] in
+            locked {
+                changeCountReads += 1
+                return changes
+            }
+        }
         return system
     }
 
@@ -165,6 +176,7 @@ final class RefusedPasteTests: XCTestCase {
         let hud: HUD
         let runner: RewriteRunner
         let mac: FakeMac
+        let fields: FakeTextFieldAccess
     }
 
     private var directory: URL!
@@ -447,6 +459,7 @@ final class RefusedPasteTests: XCTestCase {
             XCTAssertEqual(outcome, .ignored, "\(quit)")
             XCTAssertEqual(runner.card, before, "\(quit)")
             XCTAssertEqual(mac.clipboard, Self.version, "\(quit)")
+            XCTAssertGreaterThan(mac.changesRead, 0, "\(quit): not the delegate's pasteboard")
         }
     }
 
@@ -469,7 +482,6 @@ final class RefusedPasteTests: XCTestCase {
         }
     }
 
-    /// The card's Paste is left out: its fallback is to copy the version.
     func testWhatWasCopiedMeanwhileSurvivesAPasteThatDoesNotGoOut() async throws {
         for route in [Route.pasteAgain, .shortcut, .autoPaste, .palette] {
             let mac = FakeMac(postAccess: kIOHIDAccessTypeUnknown)
@@ -481,9 +493,100 @@ final class RefusedPasteTests: XCTestCase {
             XCTAssertEqual(mac.posted, [], "\(route)")
             XCTAssertEqual(mac.clipboard, Self.meanwhile, "\(route)")
         }
+        for stop in CardStop.allCases {
+            let mac = FakeMac(postAccess: stop.postAccess)
+            let rig = makeRig(mac)
+            arrange(stop, rig)
+            act(during: .cardPaste, on: rig) {
+                XCTAssertEqual(mac.clipboard, Self.version, "\(stop): not there from the click")
+                mac.personCopies(Self.meanwhile)
+                if stop == .quit { mac.beginQuit() }
+            }
+            XCTAssertTrue(restoreCard(rig.runner))
+            startLog()
+
+            let outcome = await rig.runner.pasteSelectedOutcome(versionID: 1, take: rig.runner.currentTake)
+
+            XCTAssertEqual(outcome, stop == .quit ? .ignored : .fallbackCopied, "\(stop)")
+            XCTAssertEqual(mac.posted, [], "\(stop)")
+            XCTAssertEqual(mac.clipboard, Self.meanwhile, "\(stop)")
+            XCTAssertTrue(try logLines().contains { $0["reason"] as? String == stop.rawValue }, "\(stop)")
+        }
+    }
+
+    /// The card's own Copy is something copied meanwhile too.
+    func testAnotherVersionCopiedFromTheCardStaysUnlessAKeyGoesOut() async throws {
+        let stops: [CardStop?] = CardStop.allCases + [nil]
+        for stop in stops {
+            let name = stop?.rawValue ?? "pasted"
+            let mac = FakeMac(postAccess: stop?.postAccess ?? kIOHIDAccessTypeGranted)
+            let rig = makeRig(mac)
+            if let stop { arrange(stop, rig) }
+            let runner = rig.runner
+            act(during: .cardPaste, on: rig) {
+                runner.select(versionID: 3)
+                XCTAssertTrue(runner.copySelected(versionID: 3, take: runner.currentTake), name)
+                if stop == .quit { mac.beginQuit() }
+            }
+            let texts = [Self.version, "The second version.", "The third version."]
+            XCTAssertTrue(runner.restore(
+                original: Self.words,
+                saved: RewriteSnapshot(
+                    versions: texts.enumerated().map { index, text in
+                        RewriteVersion(
+                            id: index + 1, origin: .style("concise"), title: "Concise", text: text
+                        )
+                    },
+                    selectedVersionID: 2
+                ),
+                configuration: .default
+            ))
+
+            _ = await runner.pasteSelectedOutcome(versionID: 2, take: runner.currentTake)
+
+            if stop == nil {
+                XCTAssertEqual(mac.posted, Self.commandV, name)
+                XCTAssertEqual(mac.clipboardAtKeyDown, texts[1], name)
+            } else {
+                XCTAssertEqual(mac.posted, [], name)
+                XCTAssertEqual(mac.clipboard, texts[2], name)
+            }
+        }
     }
 
     // MARK: - Support
+
+    /// What the card's Paste can end on without posting a key, by the reason it
+    /// logs.
+    private enum CardStop: String, CaseIterable {
+        case accessibilityMissing = "accessibility_missing"
+        case noFrontmostApp = "no_frontmost_app"
+        case dotFrontmost = "dot_frontmost"
+        case focusedSecure = "focused_secure"
+        case focusInOtherApp = "focus_in_other_app"
+        case quit = "quitting"
+
+        var postAccess: IOHIDAccessType {
+            self == .accessibilityMissing ? kIOHIDAccessTypeUnknown : kIOHIDAccessTypeGranted
+        }
+    }
+
+    private func arrange(_ stop: CardStop, _ rig: Rig) {
+        switch stop {
+        case .accessibilityMissing, .quit:
+            break
+        case .noFrontmostApp:
+            rig.mac.loseTheFrontmostApp()
+        case .dotFrontmost:
+            rig.mac.switchTo(
+                FrontmostApp(processIdentifier: 1_000_000, bundleIdentifier: "com.example.dot")
+            )
+        case .focusedSecure:
+            rig.fields.elementOwner = FocusedElementOwner(processIdentifier: 42, isSecure: true)
+        case .focusInOtherApp:
+            rig.fields.elementOwner = FocusedElementOwner(processIdentifier: 43, isSecure: false)
+        }
+    }
 
     private func restoreCard(_ runner: RewriteRunner) -> Bool {
         runner.restore(
@@ -564,11 +667,12 @@ final class RefusedPasteTests: XCTestCase {
             factory: RewriteFactorySpy(provider: RewriteStreamSpy(deltas: [])),
             textFields: fields,
             copy: { mac.write($0) },
+            clipboardChanges: { system.clipboardChanges() },
             sendPasteCommand: { await Paste.pasteCommandAsync(system, access: $0) },
             askAccess: { await system.access() },
             isQuitting: { mac.quitBegun },
             bundleIdentifier: { _ in "com.apple.mail" },
-            frontmost: { mac.frontmost.processIdentifier },
+            frontmost: { mac.frontmost?.processIdentifier },
             ownProcessIdentifier: 1_000_000,
             ownBundleIdentifier: "com.example.dot",
             applicationName: { _ in "Mail" }
@@ -586,7 +690,7 @@ final class RefusedPasteTests: XCTestCase {
         delegate.pasteSystem = system
         if !ownRunner { delegate.setRewriteRunnerForTesting(runner) }
         delegate.installHUDActions()
-        return Rig(delegate: delegate, hud: hud, runner: runner, mac: mac)
+        return Rig(delegate: delegate, hud: hud, runner: runner, mac: mac, fields: fields)
     }
 
     /// Each route writes its own log, so one route's lines cannot satisfy another.

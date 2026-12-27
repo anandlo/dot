@@ -29,6 +29,7 @@ final class RewriteRunnerEditTests: XCTestCase {
             factory: factory,
             textFields: fields,
             copy: { [weak self] text in self?.copied.append(text) },
+            clipboardChanges: { [weak self] in self?.copied.count ?? 0 },
             sendPasteCommand: { [weak self] _ in
                 self?.pasteCommands += 1
                 return .sent

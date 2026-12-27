@@ -50,6 +50,7 @@ final class RewriteEditRoutingTests: XCTestCase {
             factory: factory,
             textFields: fields,
             copy: copy,
+            clipboardChanges: { 0 },
             sendPasteCommand: { _ in .failed },
             frontmost: { 42 },
             versionEditFlushDelay: delay
@@ -416,6 +417,7 @@ final class RewriteEditRoutingTests: XCTestCase {
             textFields: fields,
             copyToClipboard: { copied.append($0) }
         )
+        delegate.pasteSystem.clipboardChanges = { 0 }
         delegate.installHUDActions()
         hud.showTranscript(text: original, delivery: .pasted, elapsed: "0:05")
         let saved = RewriteSnapshot(

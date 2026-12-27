@@ -383,6 +383,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ),
         textFields: textFields,
         copy: copyToClipboard,
+        clipboardChanges: { [weak self] in self?.pasteSystem.clipboardChanges() ?? 0 },
         sendPasteCommand: { await AppDelegate.cardPasteCommand(access: $0) },
         isQuitting: { [weak self] in self?.isQuitting ?? true }
     )
