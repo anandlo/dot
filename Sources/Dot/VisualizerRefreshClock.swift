@@ -6,8 +6,9 @@ import QuartzCore
 ///
 /// The period comes from the screen. The phase starts as a guess, the moment
 /// the clock started, and follows the times at which the display says it showed
-/// the thread's frames, by small steps: a frame is drawn for a moment of this
-/// grid, so a jump of the grid would be a jump of the picture.
+/// the thread's frames, by small steps. It says when to wake and which refresh
+/// it is; the moment a frame is drawn for comes from
+/// ``VisualizerDrawnMoments``.
 struct VisualizerRefreshGrid: Equatable, Sendable {
     /// The most one reported time moves the phase, in seconds.
     static let maximumStep = 0.00025
@@ -32,34 +33,95 @@ struct VisualizerRefreshGrid: Equatable, Sendable {
     }
 }
 
-/// How many refreshes after the one a frame is committed in the display shows
-/// it, which is how far ahead of its wake-up the refresh clock draws.
+/// The moment each frame of the refresh clock is drawn for.
 ///
-/// It is learned from the frames shown. It changes only once many frames in a
-/// row were shown at the same other distance: a change moves the drawn moments
-/// by a refresh, which a single late frame must not do.
-struct VisualizerPresentationLag: Equatable, Sendable {
-    static let initial = 2
-    static let range = 1...3
-    /// How many frames in a row must agree on another distance.
-    static let agreement = 30
+/// The picture moves evenly when the drawn moments of two frames are as far
+/// apart as the times at which they are shown. So each frame is drawn for the
+/// time it is expected on screen: a refresh after the one before, and no
+/// earlier than the second refresh from now, on the phase of the last time the
+/// display reported. A report that shows the expectation was wrong by whole
+/// refreshes corrects it at once. The drawn moment follows by at most
+/// ``slew`` a frame, and jumps only when it is more than ``limit`` refreshes
+/// behind. It never steps back, so being ahead is only ever made up slowly.
+///
+/// Only a fixed number of frames waiting for their report is kept.
+struct VisualizerDrawnMoments: Sendable {
+    /// The most one frame's step differs from the refreshes it covers, in
+    /// seconds.
+    static let slew = 0.0005
+    /// How far behind the drawn moment may fall, in refreshes, before it is
+    /// brought up at once.
+    static let limit = 2.5
+    /// How many frames can wait for their report.
+    static let capacity = 8
 
-    private(set) var refreshes = Self.initial
-    private var candidate = Self.initial
-    private var count = 0
+    private struct Pending: Sendable {
+        let frame: Int
+        /// When it is expected on screen.
+        var showing: CFTimeInterval
+    }
 
-    mutating func observe(_ distance: Int) {
-        let distance = min(max(distance, Self.range.lowerBound), Self.range.upperBound)
-        guard distance != refreshes else {
-            count = 0
-            return
+    let period: CFTimeInterval
+    /// A time at which the display refreshes.
+    private var phase: CFTimeInterval
+    private var pending: [Pending] = []
+    /// When the last frame is expected on screen.
+    private var expected: CFTimeInterval?
+    /// The moment the last frame was drawn for, of this clock or the one
+    /// before.
+    private(set) var last: CFTimeInterval?
+
+    /// - Parameters:
+    ///   - period: the time between two refreshes.
+    ///   - phase: a guess at a time of a refresh, until a frame is reported.
+    ///   - last: the moment the clock before drew last.
+    init(period: CFTimeInterval, phase: CFTimeInterval, after last: CFTimeInterval? = nil) {
+        self.period = period
+        self.phase = phase
+        self.last = last
+        pending.reserveCapacity(Self.capacity)
+    }
+
+    /// When the frame asked for last is expected on screen.
+    var expectedShowing: CFTimeInterval? { expected }
+
+    /// Takes in the display's report that `frame` was shown at `time`. A
+    /// dropped frame needs no report: it is let go with the next one shown.
+    mutating func shown(frame: Int, at time: CFTimeInterval) {
+        while let first = pending.first, first.frame < frame { pending.removeFirst() }
+        guard let first = pending.first, first.frame == frame else { return }
+        pending.removeFirst()
+        phase = time
+        let error = time - first.showing
+        guard abs(error) > period / 2 else { return }
+        let shift = (error / period).rounded() * period
+        if let expected { self.expected = expected + shift }
+        for index in pending.indices { pending[index].showing += shift }
+    }
+
+    /// The moment to draw `frame` for, asked at `now`.
+    mutating func moment(frame: Int, at now: CFTimeInterval) -> CFTimeInterval {
+        let refresh = phase + ((now - phase) / period - 0.001).rounded(.up) * period
+        let earliest = refresh + period
+        let showing = expected.map { max($0 + period, earliest) } ?? earliest
+        var moment: CFTimeInterval
+        if let last, let expected {
+            moment = last + ((showing - expected) / period).rounded() * period
+            let error = showing - moment
+            if error > Self.limit * period {
+                moment = showing
+            } else {
+                moment += min(max(error, -Self.slew), Self.slew)
+            }
+        } else {
+            // A new clock: not before what the clock before it drew.
+            moment = max(showing, last ?? showing)
         }
-        count = distance == candidate ? count + 1 : 1
-        candidate = distance
-        if count >= Self.agreement {
-            refreshes = distance
-            count = 0
-        }
+        expected = showing
+        last = moment
+        if pending.count == Self.capacity { pending.removeFirst() }
+        pending.append(Pending(frame: frame, showing: showing))
+        return moment
     }
 }
 
@@ -72,60 +134,88 @@ final class VisualizerPresentationReports: Sendable {
     /// How many drawables the layer has.
     static let drawableCount = 3
     /// How long after the last commit drawables still unreported are given up:
-    /// a report that never comes must not stop the clock for good.
+    /// reports that stop coming must not stop the clock for good.
     static let lostAfter: CFTimeInterval = 1
 
     struct Shown: Sendable, Equatable {
-        /// The refresh the frame was committed in.
-        let refresh: Int
+        let frame: Int
         /// When the display showed it, on the media clock.
         let time: CFTimeInterval
     }
 
     private struct State {
-        var committed = 0
-        var reported = 0
+        /// The frames committed and neither reported nor given up.
+        var outstanding: [Int] = []
         var shown: [Shown] = []
         var lastCommitAt: CFTimeInterval = 0
+        var commits = 0
+        var droppedInARow = 0
+        var everShown = false
     }
 
     private let state: OSAllocatedUnfairLock<State>
+    /// How many frames dropped in a row mean the card is no longer seen.
+    private let unseenAfter: Int
 
-    init() {
+    init(unseenAfter: Int = 30) {
+        self.unseenAfter = unseenAfter
         var initial = State()
+        initial.outstanding.reserveCapacity(8)
         initial.shown.reserveCapacity(8)
         state = OSAllocatedUnfairLock(initialState: initial)
+    }
+
+    /// How many drawables were committed.
+    var commits: Int { state.withLock { $0.commits } }
+
+    /// Whether the card was seen and then had every frame dropped for a
+    /// while. A card never seen is the presenter's to judge.
+    var isUnseen: Bool {
+        state.withLock { $0.everShown && $0.droppedInARow >= unseenAfter }
     }
 
     /// Whether every drawable of the layer is committed and not yet reported,
     /// so that asking the layer for one could wait.
     func allUnreported(at now: CFTimeInterval) -> Bool {
         state.withLock { state in
-            guard state.committed - state.reported >= Self.drawableCount else { return false }
+            guard state.outstanding.count >= Self.drawableCount else { return false }
             guard now - state.lastCommitAt >= Self.lostAfter else { return true }
-            state.reported = state.committed
+            state.outstanding.removeAll(keepingCapacity: true)
             return false
         }
     }
 
-    func commit(at now: CFTimeInterval) {
+    func commit(frame: Int, at now: CFTimeInterval) {
         state.withLock { state in
-            state.committed += 1
+            if state.outstanding.count == 8 { state.outstanding.removeFirst() }
+            state.outstanding.append(frame)
+            state.commits += 1
             state.lastCommitAt = now
         }
     }
 
-    /// Records what became of a drawable committed in `refresh`: the time it
-    /// was shown, or `0` when it was dropped.
-    func report(refresh: Int, presentedTime: CFTimeInterval) {
+    /// Records what became of the drawable of `frame`: the time it was shown,
+    /// or `0` when it was dropped.
+    ///
+    /// - Returns: whether this frame shows a card that was not seen again.
+    @discardableResult
+    func report(frame: Int, presentedTime: CFTimeInterval) -> Bool {
         state.withLock { state in
-            // A report of a drawable given up already is not counted twice.
-            state.reported = min(state.reported + 1, state.committed)
-            guard presentedTime > 0 else { return }
+            // A frame two or more behind a reported one has no report coming.
+            // One behind may only be out of order.
+            state.outstanding.removeAll { $0 == frame || $0 < frame - 1 }
+            guard presentedTime > 0 else {
+                state.droppedInARow += 1
+                return false
+            }
+            let back = state.everShown && state.droppedInARow >= unseenAfter
+            state.everShown = true
+            state.droppedInARow = 0
             // The thread reads them every refresh; more than a few waiting
             // means it was away, and the oldest tell nothing new.
             if state.shown.count == 8 { state.shown.removeFirst() }
-            state.shown.append(Shown(refresh: refresh, time: presentedTime))
+            state.shown.append(Shown(frame: frame, time: presentedTime))
+            return back
         }
     }
 

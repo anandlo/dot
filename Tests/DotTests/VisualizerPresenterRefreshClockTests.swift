@@ -23,11 +23,23 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
             var frames: [VisualizerDeliveredFrame] = []
             var free = true
             var reads = 0
+            var time = 500.0
+            var wait = 0.0
         }
         private let state = OSAllocatedUnfairLock(initialState: State())
 
         var frames: [VisualizerDeliveredFrame] { state.withLock { $0.frames } }
         var moments: [Double] { frames.map(\.timestamp) }
+        /// What the thread reads as the time now.
+        var time: Double {
+            get { state.withLock { $0.time } }
+            set { state.withLock { $0.time = newValue } }
+        }
+        /// How long the next drawable is waited for.
+        var wait: Double {
+            get { state.withLock { $0.wait } }
+            set { state.withLock { $0.wait = newValue } }
+        }
         var free: Bool {
             get { state.withLock { $0.free } }
             set { state.withLock { $0.free = newValue } }
@@ -63,7 +75,6 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
     ) -> Rig {
         let channel = VisualizerPresenterChannel()
         let display = Display()
-        let start = self.start
         let worker = VisualizerPresenterWorker(
             channel: channel,
             reader: VisualizerAudioReader { display.read() },
@@ -75,8 +86,9 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
                 },
                 reportsPresentation: { true },
                 makeDevice: { device },
-                now: { start },
-                drawableIsFree: countsReports ? nil : drawableIsFree ?? { display.free }
+                now: { display.time },
+                drawableIsFree: countsReports ? nil : drawableIsFree ?? { display.free },
+                drawableObtained: { $0 + display.wait }
             )
         )
         var config = VisualizerPresenterConfig()
@@ -154,39 +166,192 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         XCTAssertEqual(rig.channel.statistics.finishTake()?.skipped, 2)
     }
 
-    /// A display that shows frames a refresh later than the clock reckons with
-    /// moves the moments on only once it has done so for half a second, and
-    /// one late frame moves nothing.
-    func testTheDistanceToTheDisplayChangesOnlyWhenItHasReallyChanged() {
-        var lag = VisualizerPresentationLag()
-        XCTAssertEqual(lag.refreshes, 2)
-        for _ in 0..<100 { lag.observe(2) }
-        lag.observe(3)
-        lag.observe(2)
-        for _ in 0..<29 { lag.observe(3) }
-        XCTAssertEqual(lag.refreshes, 2)
-        lag.observe(3)
-        XCTAssertEqual(lag.refreshes, 3)
-        for _ in 0..<60 { lag.observe(9) }
-        XCTAssertEqual(lag.refreshes, 3, "bounded")
-        for _ in 0..<30 { lag.observe(1) }
-        XCTAssertEqual(lag.refreshes, 1)
+    // MARK: - The drawn moment
+
+    /// A display that shows every frame a refresh later than the clock first
+    /// reckons with: the drawn moments reach what it shows by at most half a
+    /// millisecond a frame, so the picture never jumps.
+    func testTheDrawnMomentReachesTheDisplayWithoutAJump() {
+        let rig = makeRig()
+        for index in 0..<90 {
+            rig.worker.refreshFired(at: wake(index))
+            rig.worker.debugReports.report(frame: index + 1, presentedTime: moment(index + 3))
+        }
+        let drawn = rig.display.moments
+        XCTAssertEqual(drawn.count, 90)
+        XCTAssertEqual(drawn[0], moment(2), accuracy: 1e-9)
+        for (a, b) in zip(drawn, drawn.dropFirst()) {
+            XCTAssertEqual(b - a, period, accuracy: 0.0005 + 1e-9)
+        }
+        XCTAssertEqual(drawn[89], moment(89 + 3), accuracy: 1e-9)
     }
 
-    /// The presented times the display reports move the frames' moments to
-    /// what the display does, a refresh at a time.
-    func testTheClockFollowsTheDistanceTheDisplayReports() {
-        let rig = makeRig()
-        for index in 0..<60 {
-            rig.worker.refreshFired(at: wake(index))
-            // Shown three refreshes after the one it was committed in.
-            rig.worker.debugReports.report(refresh: index, presentedTime: moment(index + 3))
+    /// A prediction more than two refreshes behind is made up at once, one
+    /// too far ahead only slowly: the moments never step back.
+    func testALargeErrorIsMadeUpAtOnceForwardOnly() {
+        var forward = VisualizerDrawnMoments(period: period, phase: start)
+        let first = forward.moment(frame: 1, at: wake(0))
+        forward.shown(frame: 1, at: first + 6 * period)
+        XCTAssertEqual(forward.moment(frame: 2, at: wake(1)), first + 7 * period, accuracy: 1e-9)
+
+        var backward = VisualizerDrawnMoments(period: period, phase: start)
+        var drawn: [Double] = []
+        for index in 0..<8 { drawn.append(backward.moment(frame: index + 1, at: wake(index))) }
+        // The first is reported shown late by 8 refreshes, then the next ones
+        // on time again.
+        backward.shown(frame: 1, at: drawn[0] + 8 * period)
+        drawn.append(backward.moment(frame: 9, at: wake(8)))
+        backward.shown(frame: 9, at: moment(10))
+        for index in 9..<600 { drawn.append(backward.moment(frame: index + 1, at: wake(index))) }
+        for (a, b) in zip(drawn, drawn.dropFirst()) { XCTAssertGreaterThan(b, a) }
+    }
+
+    /// Reports of dropped or lost frames, wake-ups that draw nothing and a new
+    /// clock never move the drawn moment back.
+    func testTheDrawnMomentNeverStepsBack() {
+        var moments = VisualizerDrawnMoments(period: period, phase: start)
+        var drawn: [Double] = []
+        for index in 0..<200 where index % 7 != 3 {
+            drawn.append(moments.moment(frame: index + 1, at: wake(index) + (index == 50 ? 0.2 : 0)))
+            if index % 5 == 0 { moments.shown(frame: index + 1, at: moment(index + 2 + (index / 40) % 3)) }
         }
-        let drawn = indices(rig.display.moments)
-        XCTAssertEqual(drawn.first, 2)
-        XCTAssertEqual(drawn.last, 59 + 3)
-        let steps = zip(drawn, drawn.dropFirst()).map { $1 - $0 }
-        XCTAssertEqual(steps.filter { $0 != 1 }, [2], "one step of two refreshes, once")
+        let next = VisualizerDrawnMoments(period: period, phase: wake(0), after: moments.last)
+        var restarted = next
+        drawn.append(restarted.moment(frame: 1, at: wake(100)))
+        for (a, b) in zip(drawn, drawn.dropFirst()) { XCTAssertGreaterThanOrEqual(b, a) }
+    }
+
+    /// Four seconds of a take the timer drew on screen, as recorded: when each
+    /// frame had its drawable and was committed, and when it was shown, in
+    /// milliseconds from the start of the clock. The rule gives the same uneven
+    /// steps as the analysis that chose it (late-probe/policy.py): 4 gaps over
+    /// 25 ms and 5 uneven steps, against 9 for what the build drew.
+    func testARecordedTakeHasTheUnevenStepsTheRuleWasChosenWith() {
+        let recorded: [(obtained: Double, committed: Double, shown: Double)] = Self.recordedTake
+        var moments = VisualizerDrawnMoments(period: period, phase: 0)
+        var oldest = 0
+        var shown: [(time: Double, moment: Double)] = []
+        for (index, frame) in recorded.enumerated() {
+            while oldest < index {
+                let time = recorded[oldest].shown / 1000
+                if time > 0 {
+                    // A report arrives a few milliseconds after the refresh.
+                    guard time + 0.004 <= frame.obtained / 1000 else { break }
+                    moments.shown(frame: oldest + 1, at: time)
+                }
+                oldest += 1
+            }
+            let moment = moments.moment(frame: index + 1, at: frame.committed / 1000)
+            if frame.shown > 0 { shown.append((frame.shown / 1000, moment)) }
+        }
+        shown.sort { $0.time < $1.time }
+        var gaps = 0, off = 0, events = 0
+        for (a, b) in zip(shown, shown.dropFirst()) {
+            let gap = b.time - a.time > 0.025
+            let uneven = abs((b.moment - a.moment) - (b.time - a.time)) > period / 2
+            gaps += gap ? 1 : 0
+            off += uneven ? 1 : 0
+            events += gap || uneven ? 1 : 0
+        }
+        XCTAssertEqual([gaps, off, events], [4, 5, 5])
+    }
+
+    /// A display three refreshes behind, with the drawables counted as the app
+    /// counts them: no frame is lost, no drawable is missed and no step of the
+    /// picture is a jump.
+    func testADisplayThreeRefreshesBehindCostsNoFrameAndNoJump() {
+        let rig = makeRig(countsReports: true)
+        var held: [Int: Double] = [:]
+        for index in 0..<600 {
+            for (frame, time) in held.sorted(by: { $0.key < $1.key }) where time <= wake(index) - 0.001 {
+                rig.worker.debugReports.report(frame: frame, presentedTime: time)
+                held[frame] = nil
+            }
+            rig.worker.refreshFired(at: wake(index))
+            let frame = rig.display.frames.count
+            guard frame == index + 1 else { return XCTFail("refresh \(index) drew no frame") }
+            rig.worker.debugReports.commit(frame: frame, at: wake(index))
+            held[frame] = moment(index + 3)
+        }
+        let drawn = rig.display.moments
+        for (a, b) in zip(drawn, drawn.dropFirst()) { XCTAssertEqual(b - a, period, accuracy: 0.0005 + 1e-9) }
+        XCTAssertEqual(drawn[599], moment(599 + 3), accuracy: 1e-9)
+        XCTAssertEqual(rig.channel.statistics.finishTake()?.noDrawable, 0)
+    }
+
+    /// A wait for a drawable runs past refreshes: the clock is read again and
+    /// the frame drawn for the refresh it is then, and the wait is counted.
+    func testAWaitForADrawableDrawsForTheRefreshItIsThen() throws {
+        let rig = makeRig()
+        for index in 0..<10 { rig.worker.refreshFired(at: wake(index)) }
+        rig.display.wait = 0.050
+        let next = try XCTUnwrap(rig.worker.refreshFired(at: wake(10)))
+        XCTAssertEqual(next, moment(14) + 0.001, accuracy: 1e-9)
+        XCTAssertEqual(rig.display.moments.last ?? 0, moment(15), accuracy: 1e-9)
+        rig.display.wait = 0
+        rig.worker.refreshFired(at: wake(14))
+        XCTAssertEqual(rig.display.moments.last ?? 0, moment(16), accuracy: 1e-9)
+        let summary = rig.channel.statistics.finishTake()
+        XCTAssertEqual(summary?.longWaits, 1)
+        XCTAssertEqual(summary?.skipped, 3)
+    }
+
+    // MARK: - A card that is not seen
+
+    /// Frames that are all reported dropped for half a second belong to a
+    /// card that is not seen: it is drawn ten times a second, which keeps the
+    /// voice's history going, and at the full rate as soon as one is shown.
+    func testAnUnseenCardIsDrawnTenTimesASecondUntilAFrameIsShown() throws {
+        let rig = makeRig()
+        var now = wake(0)
+        func fire() throws {
+            rig.display.time = now
+            now = try XCTUnwrap(rig.worker.refreshFired(at: now)) + 0.001
+        }
+        try fire()
+        rig.worker.debugReports.report(frame: 1, presentedTime: moment(2))
+        for frame in 2...31 {
+            try fire()
+            rig.worker.debugReports.report(frame: frame, presentedTime: 0)
+        }
+        let drawnBefore = rig.display.frames.count
+        let began = now
+        while now < began + 2 {
+            try fire()
+            rig.worker.debugReports.report(frame: rig.display.frames.count, presentedTime: 0)
+        }
+        XCTAssertEqual(rig.display.frames.count - drawnBefore, 20, accuracy: 1)
+        let unseen = Array(rig.display.moments.suffix(10))
+        for (a, b) in zip(unseen, unseen.dropFirst()) { XCTAssertEqual(b - a, 0.1, accuracy: 0.002) }
+
+        // Seen again: the next wake is at the next refresh.
+        let shown = rig.display.frames.count
+        try fire()
+        rig.worker.debugReports.report(frame: shown + 1, presentedTime: now)
+        rig.display.time = now - 0.09
+        XCTAssertTrue(rig.worker.reconcile())
+        let soon = try XCTUnwrap(rig.worker.debugNextWake)
+        XCTAssertLessThanOrEqual(soon - rig.display.time, period + 0.001)
+        now = soon
+        try fire()
+        XCTAssertEqual(now - soon, period, accuracy: 0.002)
+        let last = Array(rig.display.moments.suffix(2))
+        XCTAssertLessThan(last[1] - last[0], 0.1)
+        XCTAssertGreaterThan(last[1], last[0])
+        let summary = rig.channel.statistics.finishTake()
+        XCTAssertEqual(summary?.skipped, 0)
+        XCTAssertEqual(summary?.lateCallbacks, 0)
+    }
+
+    /// A take that has not been seen yet is not slowed down: the presenter's
+    /// own check hands it back after a second.
+    func testATakeNotYetSeenKeepsTheFullRate() throws {
+        let rig = makeRig()
+        for index in 0..<100 {
+            let next = try XCTUnwrap(rig.worker.refreshFired(at: wake(index)))
+            XCTAssertEqual(next, moment(index + 1) + 0.001, accuracy: 1e-9)
+            rig.worker.debugReports.report(frame: index + 1, presentedTime: 0)
+        }
     }
 
     /// The same take at the same moments is the same pixels, whether the
@@ -194,23 +359,29 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
     /// callbacks make.
     func testTheRefreshClockDrawsTheLinksPixels() throws {
         let styles: [HUDVisualizer] = [.stretch, .filament, .silk, .matrix, .haloEdge]
+        // With no reports, a frame is for two refreshes after the one it was
+        // woken in. One wake-up stalls for 70 ms, so both sides step over a gap.
+        var wakes: [Double] = []
+        var expected: [Double] = []
+        var index = 0
+        while index < 90 {
+            wakes.append(wake(index) + (index == 40 ? 0.070 : 0))
+            expected.append(moment(index + 2 + (index == 40 ? 4 : 0)))
+            index += index == 40 ? 5 : 1
+        }
         for style in styles {
             let refresh = makeRig(style: style)
-            var index = 0
-            while index < 90 {
-                // One stall, so both sides also step over a gap.
-                refresh.worker.refreshFired(at: wake(index) + (index == 40 ? 0.070 : 0))
-                index += index == 40 ? 5 : 1
-            }
+            for now in wakes { refresh.worker.refreshFired(at: now) }
             let link = makeRig(clock: .manual, style: style)
-            for moment in refresh.display.moments {
+            for moment in expected {
                 XCTAssertEqual(link.worker.step(timestamp: moment, deadline: nil, drawable: nil), .drawn)
             }
             XCTAssertEqual(refresh.display.frames.count, link.display.frames.count, "\(style)")
             XCTAssertGreaterThan(refresh.display.frames.count, 80)
             for (a, b) in zip(refresh.display.frames, link.display.frames) {
+                XCTAssertEqual(a.timestamp, b.timestamp, accuracy: 1e-9)
                 XCTAssertFalse(a.pixels.isEmpty)
-                XCTAssertTrue(a.pixels == b.pixels, "\(style) at \(a.timestamp)")
+                XCTAssertTrue(a.pixels == b.pixels, "\(style) at \(b.timestamp)")
             }
         }
     }
@@ -271,7 +442,7 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
 
     /// With no drawable free the thread asks once more a few milliseconds
     /// later, when the report of the frame just shown has come, and then
-    /// leaves the refresh. It never waits in the layer.
+    /// leaves the refresh. It does not ask the layer meanwhile.
     func testARefreshWithoutADrawableIsAskedForAgainAndThenLeft() throws {
         let rig = makeRig()
         rig.worker.refreshFired(at: wake(0))
@@ -310,7 +481,7 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         let rig = makeRig(device: device, layer: layer)
         for index in 0..<30 {
             rig.worker.refreshFired(at: wake(index))
-            rig.worker.debugReports.report(refresh: index, presentedTime: moment(index + 2))
+            rig.worker.debugReports.report(frame: index + 1, presentedTime: moment(index + 2))
         }
         for index in 30..<240 { rig.worker.refreshFired(at: wake(index)) }
         XCTAssertEqual(rig.worker.debugClockName, "refresh")
@@ -337,7 +508,7 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         let rig = makeRig(countsReports: true)
         for index in 0..<3 {
             rig.worker.refreshFired(at: wake(index))
-            rig.worker.debugReports.commit(at: wake(index))
+            rig.worker.debugReports.commit(frame: index + 1, at: wake(index))
         }
         for index in 3..<62 { rig.worker.refreshFired(at: wake(index)) }
         XCTAssertEqual(rig.display.frames.count, 3, "all three drawables are out")
@@ -408,6 +579,31 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         XCTAssertEqual(line["clock"] as? String, "refresh")
         XCTAssertEqual(line["late_callbacks"] as? Int, 1)
         XCTAssertEqual(line["no_drawable"] as? Int, 0)
+        XCTAssertEqual(line["long_waits"] as? Int, 0)
+    }
+
+    /// The second ask for a drawable is not a wake-up of its own: a late
+    /// wake-up after it is still counted late.
+    func testALateWakeAfterASecondAskIsCounted() throws {
+        let rig = makeRig()
+        rig.worker.refreshFired(at: wake(0))
+        rig.display.free = false
+        let again = try XCTUnwrap(rig.worker.refreshFired(at: wake(1)))
+        rig.worker.refreshFired(at: again)
+        rig.display.free = true
+        rig.worker.refreshFired(at: moment(2) + 0.012)
+        XCTAssertEqual(rig.channel.statistics.finishTake()?.lateCallbacks, 1)
+    }
+
+    /// A take whose clock never ran is not named for the clock of the take
+    /// before.
+    func testTheClocksNameIsNotCarriedIntoTheNextTake() {
+        let statistics = VisualizerPresenterStatistics(countsPresentedFrames: false)
+        statistics.beginTake(take: 1)
+        statistics.recordCallback(at: start, interval: period, clock: "refresh")
+        XCTAssertEqual(statistics.finishTake()?.clock, "refresh")
+        statistics.beginTake(take: 2)
+        XCTAssertEqual(statistics.finishTake()?.clock, "none")
     }
 
     // MARK: - The grid
@@ -434,19 +630,36 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
     /// and none has been reported: it would hold the thread.
     func testThreeUnreportedFramesAreAllTheDrawables() {
         let reports = VisualizerPresentationReports()
-        for _ in 0..<3 {
+        for frame in 1...3 {
             XCTAssertFalse(reports.allUnreported(at: start))
-            reports.commit(at: start)
+            reports.commit(frame: frame, at: start)
         }
         XCTAssertTrue(reports.allUnreported(at: start))
-        reports.report(refresh: 1, presentedTime: 0)
+        reports.report(frame: 1, presentedTime: 0)
         XCTAssertFalse(reports.allUnreported(at: start))
-        reports.commit(at: start)
-        reports.report(refresh: 2, presentedTime: start)
+        reports.commit(frame: 4, at: start)
+        reports.report(frame: 2, presentedTime: start)
         var shown: [VisualizerPresentationReports.Shown] = []
         reports.drain { shown.append($0) }
         reports.drain { shown.append($0) }
-        XCTAssertEqual(shown, [.init(refresh: 2, time: start)])
+        XCTAssertEqual(shown, [.init(frame: 2, time: start)])
+    }
+
+    /// A report that never comes is given up once later frames are reported,
+    /// so lost reports do not add up, and one given up that comes after all
+    /// frees no newer drawable.
+    func testLostReportsDoNotAddUp() {
+        let reports = VisualizerPresentationReports()
+        for frame in 1...3 { reports.commit(frame: frame, at: start) }
+        reports.report(frame: 3, presentedTime: start)
+        for frame in 4...5 { reports.commit(frame: frame, at: start) }
+        reports.report(frame: 4, presentedTime: start)
+        reports.commit(frame: 6, at: start)
+        XCTAssertFalse(reports.allUnreported(at: start), "frames 1 and 2 were given up")
+        reports.commit(frame: 7, at: start)
+        XCTAssertTrue(reports.allUnreported(at: start))
+        reports.report(frame: 1, presentedTime: start)
+        XCTAssertTrue(reports.allUnreported(at: start))
     }
 
     func testTheAppsClockIsTheRefreshClock() {
@@ -487,4 +700,233 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         let rate = Double(drawn.withLock { $0 } - before) / (CACurrentMediaTime() - started)
         XCTAssertEqual(rate, 60, accuracy: 6)
     }
+
+    // MARK: - The app's clock through the card's changes
+
+    /// A presenter on the app's clock, in a window off every display, with the
+    /// watchdogs held: nothing there is ever reported on screen.
+    private func makeAppPresenter(
+        device: (any MTLDevice)? = presenterTestDevice(),
+        held: Bool = true
+    ) -> (presenter: VisualizerPresenter, drawn: OSAllocatedUnfairLock<Int>) {
+        _ = NSApplication.shared
+        let drawn = OSAllocatedUnfairLock(initialState: 0)
+        var environment = VisualizerPresenter.Environment()
+        environment.isOnScreen = { _ in true }
+        environment.maximumFramesPerSecond = { _ in 60 }
+        environment.refreshInterval = { _ in 1.0 / 60 }
+        environment.frameDelivered = { drawn.withLock { $0 += 1 } }
+        environment.makeDevice = { device }
+        if held {
+            environment.fallbackDelay = 3600
+            environment.presentationDelay = 3600
+        }
+        return (VisualizerPresenter(reader: ScriptedVoice.liveReader, environment: environment), drawn)
+    }
+
+    private func drawsOn(
+        _ presenter: VisualizerPresenter, _ drawn: OSAllocatedUnfairLock<Int>, _ message: String, line: UInt = #line
+    ) {
+        let before = drawn.withLock { $0 }
+        let drew = spinMainRunLoop(upTo: 5) { drawn.withLock { $0 } >= before + 5 }
+        let figures = presenter.statistics.current()
+        XCTAssertTrue(
+            drew,
+            "\(message): \(drawn.withLock { $0 } - before) frames, \(figures.longWaits) long waits,"
+                + " \(figures.noDrawable) refreshes without a drawable, display asleep \(CGDisplayIsAsleep(CGMainDisplayID()))",
+            line: line
+        )
+    }
+
+    private func offscreenView() -> (window: NSWindow, view: NSView) {
+        let frame = NSRect(x: 0, y: 0, width: 316, height: 26)
+        let window = OffscreenWindow(size: frame.size, styleMask: [.borderless])
+        let view = NSView(frame: frame)
+        view.wantsLayer = true
+        window.contentView = view
+        window.orderFrontRegardless()
+        return (window, view)
+    }
+
+    private func liveTake(_ presenter: VisualizerPresenter) {
+        presenter.beginTake(calibration: nil)
+        presenter.update { config in
+            config.visualizer = .matrix
+            config.visible = true
+            config.isRecording = true
+            config.revealTarget = 1
+        }
+    }
+
+    func testTheAppsClockStartsAgainAfterAPauseATakeAndAHandBack() throws {
+        _ = try requirePresenterTestDevice()
+        let (presenter, drawn) = makeAppPresenter()
+        defer { presenter.shutdown() }
+        let (window, view) = offscreenView()
+        defer { window.orderOut(nil) }
+        liveTake(presenter)
+        presenter.show(on: view)
+        drawsOn(presenter, drawn, "the first show")
+
+        presenter.pause()
+        spinMainRunLoop(upTo: 0.1)
+        let paused = drawn.withLock { $0 }
+        spinMainRunLoop(upTo: 0.2)
+        XCTAssertEqual(drawn.withLock { $0 }, paused, "frames were drawn while paused")
+        presenter.show(on: view)
+        drawsOn(presenter, drawn, "after hide and show")
+
+        presenter.pause()
+        liveTake(presenter)
+        presenter.show(on: view)
+        drawsOn(presenter, drawn, "a new take")
+        XCTAssertEqual(presenter.reading().publication?.generation, presenter.currentConfig.generation)
+
+        _ = presenter.takeBack()
+        XCTAssertTrue(spinMainRunLoop(upTo: 2) { presenter.collectHandoff() != nil }, "the take never came back")
+        liveTake(presenter)
+        presenter.show(on: view)
+        drawsOn(presenter, drawn, "after a hand-back")
+    }
+
+    func testTheAppsClockStartsAgainAfterTheDisplaysSleep() throws {
+        _ = try requirePresenterTestDevice()
+        let log = try TemporaryLog()
+        defer { log.remove() }
+        HUD.debugResetPresenterFallback()
+        let (presenter, drawn) = makeAppPresenter()
+        let hud = HUD(offscreen: true)
+        defer {
+            hud.hide()
+            presenter.shutdown()
+            HUD.debugResetPresenterFallback()
+        }
+        hud.visualizer = .matrix
+        hud.setLevelProvider { ScriptedVoice.reading(at: CACurrentMediaTime()).level }
+        hud.setSpectrumProvider { ScriptedVoice.reading(at: CACurrentMediaTime()).spectrum }
+        hud.debugInstallVisualizerPresenter(presenter)
+        hud.debugPlace(on: HUDEmergenceTests.offscreenNotch)
+        hud.showRecording(elapsed: "0:00")
+        hud.debugRootView.layoutSubtreeIfNeeded()
+        drawsOn(presenter, drawn, "the take")
+        hud.debugDisplaysDidSleep()
+        spinMainRunLoop(upTo: 0.1)
+        let asleep = drawn.withLock { $0 }
+        spinMainRunLoop(upTo: 0.2)
+        XCTAssertEqual(drawn.withLock { $0 }, asleep, "frames were drawn for a sleeping display")
+        hud.debugDisplaysDidWake()
+        drawsOn(presenter, drawn, "after waking")
+    }
+
+    func testTheAppsClockSaysThereIsNoMetalDevice() {
+        let (presenter, _) = makeAppPresenter(device: nil, held: false)
+        defer { presenter.shutdown() }
+        var reasons: [String] = []
+        presenter.onFallback = { reasons.append($0) }
+        let (window, view) = offscreenView()
+        defer { window.orderOut(nil) }
+        liveTake(presenter)
+        presenter.show(on: view)
+        XCTAssertTrue(spinMainRunLoop(upTo: 2) { !reasons.isEmpty }, "it never fell back")
+        XCTAssertEqual(reasons.first, "no_metal_device")
+    }
+
+    /// Each drawable the app's clock commits is counted, which is what keeps
+    /// it from asking the layer for a fourth.
+    func testTheAppsClockCountsWhatItCommits() throws {
+        let device = try requirePresenterTestDevice()
+        let layer = VisualizerPresenter.makeLayer()
+        layer.device = device
+        let rig = makeRig(clock: .refresh, device: device, layer: layer, countsReports: true)
+        defer { rig.worker.stopClock() }
+        for index in 0..<3 {
+            let now = CACurrentMediaTime() + Double(index) * period
+            rig.display.time = now
+            rig.worker.refreshFired(at: now)
+        }
+        XCTAssertEqual(rig.worker.debugReports.commits, 3)
+    }
+
+    private static let recordedTake: [(obtained: Double, committed: Double, shown: Double)] = [
+        (5.545, 17.572, 0), (18.460, 19.631, 0), (35.024, 36.232, 0),
+        (51.571, 52.578, 0), (68.784, 69.527, 0), (85.429, 86.157, 0),
+        (102.090, 102.852, 0), (117.825, 118.532, 0), (138.334, 139.059, 182.030),
+        (152.677, 155.730, 198.697), (168.817, 173.772, 215.363), (185.345, 186.796, 232.030),
+        (201.105, 203.041, 248.696), (217.972, 221.309, 265.363), (235.070, 239.693, 282.029),
+        (251.648, 252.857, 298.695), (268.322, 269.839, 315.362), (285.577, 289.749, 348.695),
+        (301.418, 304.329, 382.028), (318.610, 323.076, 398.694), (351.258, 352.687, 415.361),
+        (386.904, 391.328, 432.027), (401.604, 408.371, 465.360), (417.882, 420.782, 482.027),
+        (436.697, 437.290, 498.693), (467.189, 468.324, 515.359), (484.465, 486.380, 532.026),
+        (501.115, 503.085, 548.692), (517.711, 518.453, 565.359), (534.311, 534.921, 582.025),
+        (551.014, 552.507, 598.692), (567.672, 568.467, 615.358), (583.597, 584.450, 632.025),
+        (600.739, 601.470, 648.691), (617.583, 618.023, 665.358), (633.589, 634.297, 682.024),
+        (650.384, 651.059, 698.691), (667.525, 667.969, 715.357), (684.247, 685.482, 732.024),
+        (700.860, 701.442, 748.690), (716.794, 717.252, 765.356), (734.009, 734.499, 782.023),
+        (749.973, 750.787, 798.689), (767.486, 767.939, 815.356), (784.174, 784.757, 832.022),
+        (800.817, 801.400, 848.689), (817.289, 817.768, 865.355), (834.135, 834.560, 882.022),
+        (850.729, 851.683, 898.688), (867.521, 868.761, 915.355), (884.135, 890.961, 932.021),
+        (900.805, 904.954, 948.687), (917.543, 918.794, 965.354), (934.168, 935.238, 982.020),
+        (950.839, 953.514, 998.687), (967.535, 968.027, 1015.353), (987.335, 988.549, 1032.020),
+        (1000.845, 1004.142, 1048.686), (1017.449, 1018.482, 1065.353), (1034.090, 1036.673, 1082.019),
+        (1049.967, 1052.845, 1098.686), (1067.324, 1068.890, 1115.352), (1083.778, 1084.634, 1132.019),
+        (1100.770, 1102.878, 1148.685), (1117.496, 1118.726, 1165.351), (1133.623, 1135.344, 1182.018),
+        (1150.774, 1152.913, 1198.684), (1167.445, 1167.944, 1215.351), (1184.245, 1184.857, 1232.017),
+        (1200.771, 1201.469, 1248.684), (1216.620, 1217.154, 1265.350), (1233.747, 1234.368, 1282.017),
+        (1250.763, 1251.485, 1298.683), (1267.439, 1268.101, 1315.350), (1283.923, 1284.781, 1332.016),
+        (1300.297, 1302.288, 1348.682), (1317.348, 1319.101, 1365.349), (1334.106, 1336.075, 1382.015),
+        (1350.855, 1355.377, 1398.682), (1367.198, 1369.770, 1415.348), (1384.150, 1384.878, 1432.015),
+        (1400.773, 1401.385, 1448.681), (1416.610, 1417.053, 1465.348), (1434.101, 1434.577, 1482.014),
+        (1450.767, 1451.918, 1498.681), (1467.457, 1468.840, 1515.347), (1484.107, 1484.506, 1532.014),
+        (1500.757, 1501.157, 1548.680), (1517.467, 1518.172, 1565.347), (1534.091, 1534.526, 1582.013),
+        (1550.788, 1551.171, 1598.679), (1567.432, 1567.922, 1615.346), (1584.125, 1585.073, 1632.012),
+        (1600.761, 1601.210, 1648.679), (1617.431, 1617.904, 1665.345), (1634.097, 1634.536, 1682.012),
+        (1649.891, 1650.636, 1698.678), (1667.452, 1668.105, 1715.345), (1684.113, 1684.497, 1732.011),
+        (1700.755, 1701.176, 1748.678), (1717.449, 1718.202, 1765.344), (1734.133, 1734.781, 1782.011),
+        (1750.772, 1751.311, 1798.677), (1766.624, 1767.466, 1815.343), (1783.193, 1783.871, 1832.010),
+        (1800.344, 1800.823, 1848.676), (1816.517, 1817.190, 1865.343), (1834.090, 1835.905, 1882.009),
+        (1850.059, 1850.603, 1898.676), (1867.452, 1867.909, 1915.342), (1884.130, 1885.272, 1932.009),
+        (1900.673, 1901.171, 1948.675), (1917.421, 1918.863, 1965.342), (1934.108, 1934.893, 1982.008),
+        (1950.386, 1951.203, 1998.674), (1967.568, 1968.076, 2015.341), (1984.172, 1985.495, 2032.007),
+        (2000.758, 2001.265, 2048.674), (2017.474, 2018.202, 2065.340), (2034.113, 2038.706, 2082.007),
+        (2049.863, 2053.326, 2098.673), (2067.433, 2068.061, 2115.340), (2084.102, 2084.630, 2132.006),
+        (2100.759, 2101.378, 2148.673), (2117.510, 2118.413, 2165.339), (2134.091, 2134.657, 2182.006),
+        (2150.761, 2151.481, 2198.672), (2167.424, 2167.827, 2215.338), (2184.108, 2184.938, 2232.005),
+        (2200.314, 2200.804, 2248.671), (2217.422, 2217.923, 2265.338), (2234.078, 2234.653, 2282.004),
+        (2250.790, 2251.475, 2298.671), (2267.422, 2267.872, 2315.337), (2284.091, 2284.644, 2332.004),
+        (2300.270, 2300.919, 2348.670), (2317.462, 2317.986, 2365.337), (2334.155, 2334.968, 2382.003),
+        (2350.058, 2350.760, 2398.669), (2367.524, 2368.326, 2415.336), (2384.099, 2384.946, 2432.002),
+        (2400.984, 2402.120, 2448.669), (2417.367, 2417.832, 2465.335), (2433.650, 2434.434, 2482.002),
+        (2450.759, 2451.400, 2498.668), (2467.424, 2468.206, 2532.001), (2484.269, 2487.123, 2548.668),
+        (2500.763, 2503.698, 2565.334), (2533.788, 2535.658, 2582.001), (2550.754, 2551.262, 2598.667),
+        (2567.423, 2568.113, 2615.334), (2583.614, 2584.625, 2632.000), (2600.787, 2601.431, 2648.666),
+        (2617.422, 2617.907, 2665.333), (2633.802, 2634.427, 2681.999), (2650.828, 2651.471, 2698.666),
+        (2666.680, 2667.470, 2715.332), (2684.088, 2684.854, 2731.999), (2700.147, 2700.839, 2748.665),
+        (2717.454, 2718.149, 2765.332), (2734.131, 2735.139, 2781.998), (2750.818, 2751.494, 2798.665),
+        (2767.306, 2770.645, 2815.331), (2784.296, 2785.901, 2831.997), (2800.777, 2801.656, 2848.664),
+        (2817.059, 2817.816, 2865.330), (2834.172, 2834.952, 2881.997), (2850.376, 2851.383, 2898.663),
+        (2867.427, 2868.106, 2915.330), (2884.097, 2884.881, 2931.996), (2900.227, 2902.110, 2948.663),
+        (2917.493, 2918.418, 2965.329), (2934.091, 2934.556, 2981.996), (2950.788, 2951.511, 2998.662),
+        (2967.431, 2968.518, 3015.329), (2984.133, 2985.528, 3031.995), (3000.774, 3001.613, 3048.661),
+        (3017.098, 3018.772, 3065.328), (3034.093, 3034.960, 3081.994), (3050.784, 3052.840, 3098.661),
+        (3067.461, 3068.799, 3115.327), (3084.105, 3084.797, 3131.994), (3100.800, 3101.530, 3148.660),
+        (3117.450, 3118.275, 3165.327), (3133.313, 3134.074, 3181.993), (3150.360, 3151.346, 3198.660),
+        (3167.465, 3168.266, 3215.326), (3183.972, 3184.498, 3231.992), (3200.750, 3201.348, 3248.659),
+        (3217.453, 3218.151, 3265.325), (3234.086, 3234.565, 3281.992), (3250.832, 3251.719, 3298.658),
+        (3267.424, 3267.889, 3315.325), (3284.081, 3284.546, 3331.991), (3300.746, 3301.318, 3348.658),
+        (3317.072, 3318.269, 3365.324), (3334.070, 3334.608, 3381.991), (3350.820, 3351.668, 3398.657),
+        (3366.629, 3367.278, 3415.324), (3384.092, 3384.562, 3431.990), (3400.769, 3401.418, 3448.656),
+        (3417.745, 3419.492, 3465.323), (3434.087, 3435.163, 3481.989), (3450.790, 3451.882, 3498.656),
+        (3467.469, 3468.506, 3515.322), (3483.885, 3484.778, 3531.989), (3500.934, 3503.154, 3548.655),
+        (3517.542, 3518.824, 3565.322), (3534.115, 3534.622, 3581.988), (3550.754, 3551.793, 3598.655),
+        (3567.339, 3567.822, 3615.321), (3584.077, 3584.601, 3631.988), (3600.778, 3601.580, 3648.654),
+        (3617.282, 3618.528, 3665.320), (3634.103, 3635.138, 3681.987), (3650.864, 3651.951, 3698.653),
+        (3666.907, 3667.729, 3715.320), (3684.151, 3685.083, 3731.986), (3700.781, 3701.798, 3748.653),
+        (3717.423, 3717.943, 3765.319), (3733.770, 3734.663, 3781.986), (3750.872, 3751.743, 3798.652),
+        (3767.466, 3768.208, 3815.319), (3784.011, 3784.969, 3831.985), (3800.965, 3801.421, 3848.652),
+        (3817.690, 3818.719, 3865.318), (3834.155, 3834.975, 3881.984), (3850.754, 3851.589, 3898.651),
+        (3867.417, 3868.393, 3915.317), (3883.856, 3884.531, 3931.984), (3900.782, 3901.885, 3948.650),
+        (3917.432, 3918.127, 3965.317), (3934.088, 3934.819, 3981.983), (3950.785, 3951.617, 3998.650),
+        (3967.539, 3968.486, 4015.316), (3984.119, 3985.067, 4031.983), (4000.833, 4001.622, 4048.649),
+        (4017.461, 4018.405, 4065.316), (4034.102, 4034.946, 4081.982), (4050.814, 4051.710, 4098.648),
+    ]
 }

@@ -40,19 +40,22 @@ final class VisualizerPresenterStatistics: Sendable {
         /// How many frames the main thread drew while the thread's layer was
         /// shown and its frames had not yet taken the card over.
         let overlapFrames: Int
-        /// Display link callbacks that came more than
+        /// Wake-ups of the thread's clock that came more than
         /// ``lateAllowance`` after their time.
         let lateCallbacks: Int
         /// Those of them that fell in a gap of the main thread's link.
         let lateCallbacksWithMain: Int
-        /// Frames committed after the link's commit deadline.
+        /// Frames committed after their clock's commit deadline.
         let lateCommits: Int
-        /// Frames committed in time and shown a refresh after their target.
+        /// Frames committed in time and shown a refresh after they were
+        /// expected.
         let latePresented: Int
         /// The clock the callbacks came from: `refresh` or `link`.
         let clock: String
         /// Refreshes left without a frame because no drawable was free.
         let noDrawable: Int
+        /// Frames whose drawable was waited for longer than a refresh.
+        let longWaits: Int
     }
 
     /// How late a callback may come before it counts, in seconds.
@@ -147,8 +150,9 @@ final class VisualizerPresenterStatistics: Sendable {
         var lateGaps = Gaps()
         var lateCommits = 0
         var latePresented = 0
-        var clock = "link"
+        var clock = "none"
         var noDrawable = 0
+        var longWaits = 0
 
         /// Starts over without letting go of the rings.
         mutating func reset(active: Bool) {
@@ -172,7 +176,9 @@ final class VisualizerPresenterStatistics: Sendable {
             lateGaps.stored = 0
             lateCommits = 0
             latePresented = 0
+            clock = "none"
             noDrawable = 0
+            longWaits = 0
         }
 
         /// The figures of the take so far. The stored values are copied out,
@@ -195,7 +201,8 @@ final class VisualizerPresenterStatistics: Sendable {
                 lateCommits: lateCommits,
                 latePresented: latePresented,
                 clock: clock,
-                noDrawable: noDrawable
+                noDrawable: noDrawable,
+                longWaits: longWaits
             )
         }
     }
@@ -218,6 +225,7 @@ final class VisualizerPresenterStatistics: Sendable {
         let latePresented: Int
         let clock: String
         let noDrawable: Int
+        let longWaits: Int
     }
 
     private let window = OSAllocatedUnfairLock(initialState: Window())
@@ -313,7 +321,7 @@ final class VisualizerPresenterStatistics: Sendable {
         }
     }
 
-    /// Records a frame committed after the link's commit deadline.
+    /// Records a frame committed after its clock's commit deadline.
     func recordLateCommit() {
         window.withLock { window in
             guard window.active else { return }
@@ -329,20 +337,30 @@ final class VisualizerPresenterStatistics: Sendable {
         }
     }
 
+    /// Records a drawable waited for longer than a refresh.
+    func recordLongWait() {
+        window.withLock { window in
+            guard window.active else { return }
+            window.longWaits += 1
+        }
+    }
+
     /// Records a frame the display reported on screen.
     ///
     /// - Parameters:
     ///   - time: the drawable's `presentedTime`, on the media clock.
     ///   - reportedAt: when the report arrived, on the media clock, for the
     ///     take's first report.
-    ///   - target: the moment the frame was for, when a link named one.
-    ///   - committedInTime: whether it was committed by the link's deadline.
+    ///   - target: when the frame was expected on screen, when its clock says.
+    ///   - committedInTime: whether it was committed by the clock's deadline.
+    ///   - halfRefresh: how much later than `target` counts as a refresh late.
     ///   - take: the take the frame belongs to.
     func recordPresented(
         at time: CFTimeInterval,
         reportedAt: CFTimeInterval = CACurrentMediaTime(),
         target: CFTimeInterval? = nil,
         committedInTime: Bool = false,
+        halfRefresh: CFTimeInterval = 1.0 / 120,
         take: Int = 0
     ) {
         guard time > 0 else { return }
@@ -351,8 +369,8 @@ final class VisualizerPresenterStatistics: Sendable {
             guard window.active, window.take == take else { return }
             if window.firstPresentedAt == nil { window.firstPresentedAt = reportedAt }
             window.presented += 1
-            // Half a refresh at 60 Hz: the next refresh, and not jitter.
-            if committedInTime, let target, time > target + 1.0 / 120 { window.latePresented += 1 }
+            // Half a refresh: the next refresh, and not jitter.
+            if committedInTime, let target, time > target + halfRefresh { window.latePresented += 1 }
             if let last = window.lastPresentedAt, time > last {
                 let interval = (time - last) * 1000
                 window.intervals[window.intervalCursor] = interval
@@ -424,6 +442,7 @@ final class VisualizerPresenterStatistics: Sendable {
             "late_presented": .int(summary.latePresented),
             "clock": .string(summary.clock),
             "no_drawable": .int(summary.noDrawable),
+            "long_waits": .int(summary.longWaits),
         ])
         return summary
     }
@@ -450,7 +469,8 @@ final class VisualizerPresenterStatistics: Sendable {
             lateCommits: snapshot.lateCommits,
             latePresented: snapshot.latePresented,
             clock: snapshot.clock,
-            noDrawable: snapshot.noDrawable
+            noDrawable: snapshot.noDrawable,
+            longWaits: snapshot.longWaits
         )
     }
 }
