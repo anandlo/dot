@@ -66,6 +66,8 @@ public enum PasteDecision: Equatable, Sendable {
         case autoPasteOff = "autopaste.off"
         /// Dot may not post synthetic key events.
         case accessibilityMissing = "autopaste.skipped.accessibilityMissing"
+        /// The keystroke was posted and macOS did not take it.
+        case postRefused = "autopaste.skipped.postRefused"
         /// Nothing was frontmost when the recording started.
         case noApplicationAtPress = "autopaste.skipped.noTarget"
         /// The application that was frontmost at the press is gone.
@@ -83,7 +85,7 @@ public enum PasteDecision: Equatable, Sendable {
         /// Switching apps or closing the target is a normal part of a dictation
         /// and is recorded as information; a missing permission is a problem the
         /// person has to act on, so it stays a warning.
-        public var isWarning: Bool { self == .accessibilityMissing }
+        public var isWarning: Bool { self == .accessibilityMissing || self == .postRefused }
     }
 
     /// Decides how to deliver a finished transcript.

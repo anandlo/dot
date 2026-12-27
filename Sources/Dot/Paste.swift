@@ -8,11 +8,71 @@ enum Paste {
     /// The virtual key code of `V`.
     private static let vKeyCode: CGKeyCode = 9
 
+    /// What a paste asks of macOS, replaceable so a test can answer for it.
+    struct System: Sendable {
+        var trusted: @Sendable () -> Bool = { AXIsProcessTrusted() }
+        var mayPost: @Sendable () -> Bool = { CGPreflightPostEventAccess() }
+        /// The key downs macOS has counted in the login session.
+        var keyDowns: @Sendable () -> UInt32 = {
+            CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
+        }
+        var post: @Sendable (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
+        var askForAccess: @Sendable () -> Void = { Paste.requestAccessibility() }
+        var frontmost: @Sendable () -> FrontmostApp? = { Paste.frontmostApp }
+
+        /// Whether Dot may post synthetic key events.
+        ///
+        /// Both answers have to agree. Neither is documented to follow a
+        /// permission withdrawn while Dot runs, so a paste also checks that
+        /// its key down was counted.
+        var granted: Bool { trusted() && mayPost() }
+
+        /// Both permission answers, for the log of a paste that did not go out.
+        var permissionFields: [String: LogValue] {
+            ["ax_trusted": .bool(trusted()), "post_access": .bool(mayPost())]
+        }
+    }
+
+    /// What became of one ⌘V.
+    enum Outcome: Equatable, Sendable {
+        case sent
+        /// Dot may not post, so nothing was posted.
+        case notPermitted
+        /// macOS did not count the key down, so it did not take it.
+        case refused
+        /// The events could not be made.
+        case failed
+
+        /// What the log calls the reason, or `nil` for a paste that went out.
+        var failureReason: String? {
+            switch self {
+            case .sent: nil
+            case .notPermitted: "accessibility_missing"
+            case .refused: "post_refused"
+            case .failed: "command_failed"
+            }
+        }
+
+        /// The paste guard's reason when macOS would not let the paste through.
+        var copyReason: PasteDecision.CopyReason? {
+            switch self {
+            case .notPermitted: .accessibilityMissing
+            case .refused: .postRefused
+            case .sent, .failed: nil
+            }
+        }
+    }
+
+    /// How long a key down may take to show in the count before the paste is
+    /// called refused. Calling a paste that went out refused is the worse
+    /// mistake, so this is generous.
+    private static let countDeadline = Duration.seconds(1)
+
     /// Whether Dot may post synthetic key events.
     ///
     /// Posting a ⌘V needs the Accessibility permission.
     static var accessibilityGranted: Bool {
-        AXIsProcessTrusted()
+        System().granted
     }
 
     /// Asks for the Accessibility permission, showing the system prompt.
@@ -85,21 +145,33 @@ enum Paste {
     /// Sends a ⌘V to the frontmost application without blocking the calling thread,
     /// guaranteeing key-up even if the task is cancelled during the key hold.
     ///
-    /// - Returns: `false` when the Accessibility permission is missing or the
-    ///   event could not be created.
+    /// macOS drops a key event it does not allow without telling the sender, so
+    /// the key down counter is read before the post and after it. A key the
+    /// person presses meanwhile can hide a refusal and cannot invent one.
+    ///
+    /// - Returns: what became of the key press.
     @discardableResult
-    static func pasteCommandAsync() async -> Bool {
-        guard accessibilityGranted else { return false }
-        guard let source = CGEventSource(stateID: .combinedSessionState) else { return false }
+    static func pasteCommandAsync(_ system: System = System()) async -> Outcome {
+        guard system.granted else { return .notPermitted }
+        guard let source = CGEventSource(stateID: .combinedSessionState) else { return .failed }
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: false)
-        else { return false }
+        else { return .failed }
         down.flags = .maskCommand
         up.flags = .maskCommand
-        down.post(tap: .cghidEventTap)
-        defer { up.post(tap: .cghidEventTap) }
+        let before = system.keyDowns()
+        system.post(down)
         try? await Task.sleep(for: .milliseconds(15))
-        return true
+        system.post(up)
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: countDeadline)
+        while system.keyDowns() == before {
+            // A cancelled task cannot wait, so it cannot tell a refusal.
+            if Task.isCancelled { break }
+            if clock.now >= deadline { return .refused }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return .sent
     }
 }
 

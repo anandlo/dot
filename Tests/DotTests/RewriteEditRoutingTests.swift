@@ -10,10 +10,10 @@ import XCTest
 /// test sets, so no test ever posts a real key event.
 @MainActor
 private final class PasteCommandSpy {
-    var answer = true
+    var answer = Paste.Outcome.sent
     private(set) var calls = 0
 
-    func send() async -> Bool {
+    func send() async -> Paste.Outcome {
         calls += 1
         return answer
     }
@@ -50,7 +50,7 @@ final class RewriteEditRoutingTests: XCTestCase {
             factory: factory,
             textFields: fields,
             copy: copy,
-            sendPasteCommand: { false },
+            sendPasteCommand: { .failed },
             frontmost: { 42 },
             versionEditFlushDelay: delay
         )
@@ -376,25 +376,25 @@ final class RewriteEditRoutingTests: XCTestCase {
             underXCTest: { true },
             paste: { await spy.send() }
         )
-        XCTAssertFalse(underTest, "the card's paste command posted a real Command-V under XCTest")
+        XCTAssertEqual(underTest, .failed, "the card's paste command posted a real Command-V under XCTest")
         XCTAssertEqual(spy.calls, 0, "the key event was asked for under XCTest")
 
         XCTAssertTrue(SingleInstance.runsUnderXCTest(), "the test process is not recognised as XCTest")
 
-        spy.answer = true
+        spy.answer = .sent
         let sent = await AppDelegate.cardPasteCommand(
             underXCTest: { false },
             paste: { await spy.send() }
         )
-        XCTAssertTrue(sent)
+        XCTAssertEqual(sent, .sent)
         XCTAssertEqual(spy.calls, 1)
 
-        spy.answer = false
+        spy.answer = .refused
         let refused = await AppDelegate.cardPasteCommand(
             underXCTest: { false },
             paste: { await spy.send() }
         )
-        XCTAssertFalse(refused)
+        XCTAssertEqual(refused, .refused)
         XCTAssertEqual(spy.calls, 2)
     }
 

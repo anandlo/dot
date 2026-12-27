@@ -489,13 +489,13 @@ private final class PasteboardRecorder {
         events.append("copy:\(text)")
     }
 
-    func pasteCommand() -> Bool {
+    func pasteCommand() -> Paste.Outcome {
         pasteCommands += 1
         events.append(pasteSucceeds ? "pasteCommand:ok" : "pasteCommand:failed")
         if pasteSucceeds {
             pastedText = copies.last
         }
-        return pasteSucceeds
+        return pasteSucceeds ? .sent : .failed
     }
 
     func restore(_ text: String, after insertion: String) {

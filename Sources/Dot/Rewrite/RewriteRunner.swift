@@ -77,7 +77,9 @@ final class RewriteRunner {
     private let textFields: any TextFieldAccess
     private let copyToClipboard: (String) -> Void
     /// The Command-V the card's Paste sends to the frontmost application.
-    private let sendPasteCommand: @MainActor () async -> Bool
+    private let sendPasteCommand: @MainActor () async -> Paste.Outcome
+    /// Both permission answers, for the log of a paste that did not go out.
+    private let permissionFields: () -> [String: LogValue]
     /// Whether Dot may post a synthetic key event.
     private let accessibilityGranted: () -> Bool
     /// The bundle id of a running process, so a paste command never goes to Dot.
@@ -162,8 +164,9 @@ final class RewriteRunner {
         factory: any RewriteProviderFactory,
         textFields: any TextFieldAccess,
         copy: @escaping (String) -> Void,
-        sendPasteCommand: @escaping @MainActor () async -> Bool,
+        sendPasteCommand: @escaping @MainActor () async -> Paste.Outcome,
         accessibilityGranted: @escaping () -> Bool = { Paste.accessibilityGranted },
+        permissionFields: @escaping () -> [String: LogValue] = { Paste.System().permissionFields },
         bundleIdentifier: @escaping (Int32) -> String? = {
             NSRunningApplication(processIdentifier: $0)?.bundleIdentifier
         },
@@ -184,6 +187,7 @@ final class RewriteRunner {
         self.copyToClipboard = copy
         self.sendPasteCommand = sendPasteCommand
         self.accessibilityGranted = accessibilityGranted
+        self.permissionFields = permissionFields
         self.bundleIdentifier = bundleIdentifier
         self.frontmost = frontmost
         self.now = now
@@ -758,9 +762,9 @@ final class RewriteRunner {
     /// application is frontmost (`no_frontmost_app`), the frontmost application
     /// is Dot (`dot_frontmost`), the focused element is secure
     /// (`focused_secure`) or is owned by a process other than the frontmost one
-    /// (`focus_in_other_app`). A Command-V that cannot be sent falls back the
-    /// same way (`command_failed`), since the words are already on the
-    /// clipboard.
+    /// (`focus_in_other_app`). A Command-V that macOS does not take
+    /// (`post_refused`) or that cannot be sent (`command_failed`) falls back the
+    /// same way, since the words are already on the clipboard.
     ///
     /// Every fallback puts the version on the clipboard and logs its reason,
     /// and the card shows the note too unless it has moved on to another take
@@ -865,7 +869,7 @@ final class RewriteRunner {
         // The words have to be on the clipboard before the keystroke is posted,
         // because that is how the cursor receives them.
         copyToClipboard(text)
-        guard await sendPasteCommand() else {
+        if let reason = await sendPasteCommand().failureReason {
             // The words are already on the clipboard: only the card is left to
             // tell the person the paste did not go out, and only while that
             // card is still the one the click was made on.
@@ -873,10 +877,10 @@ final class RewriteRunner {
                 showClipboardFallback(
                     version: version,
                     note: RewriteCard.pasteFailedNote,
-                    reason: "command_failed"
+                    reason: reason
                 )
             } else {
-                logFallback(version: version, reason: "command_failed", cardChanged: true)
+                logFallback(version: version, reason: reason, cardChanged: true)
             }
             return .fallbackCopied
         }
@@ -1643,10 +1647,9 @@ final class RewriteRunner {
         reason: String,
         cardChanged: Bool = false
     ) {
-        var fields: [String: LogValue] = [
-            "version": .int(version.id),
-            "reason": .string(reason),
-        ]
+        var fields = permissionFields()
+        fields["version"] = .int(version.id)
+        fields["reason"] = .string(reason)
         if cardChanged { fields["card_changed"] = .bool(true) }
         Log.shared.info("rewrite.paste.fallback", fields)
     }

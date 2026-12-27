@@ -53,7 +53,7 @@ func dispatchTranscriptAsync(
     shouldCaptureAnchor: () -> Bool,
     captureAnchor: (String) async -> InsertionAnchor?,
     copy: (String) -> Void,
-    pasteCommand: () async -> Bool,
+    pasteCommand: () async -> Paste.Outcome,
     restore: (String, String) -> Void
 ) async -> DispatchedTranscript {
     let formatted = perAppFormatDelivery(
@@ -91,12 +91,13 @@ func dispatchTranscriptAsync(
                 anchor: nil
             )
         }
-        guard await pasteCommand() else {
+        let outcome = await pasteCommand()
+        guard outcome == .sent else {
             copy(plan.clipboard)
             return DispatchedTranscript(
                 grammar: formatted.grammar,
                 plan: plan,
-                decision: decision,
+                decision: outcome.copyReason.map(PasteDecision.copy) ?? decision,
                 delivery: .copied,
                 anchor: nil
             )

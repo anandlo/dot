@@ -31,7 +31,7 @@ final class RewriteRunnerEditTests: XCTestCase {
             copy: { [weak self] text in self?.copied.append(text) },
             sendPasteCommand: { [weak self] in
                 self?.pasteCommands += 1
-                return true
+                return .sent
             },
             accessibilityGranted: { true },
             frontmost: { 42 },

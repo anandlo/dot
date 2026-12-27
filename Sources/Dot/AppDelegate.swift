@@ -153,6 +153,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The permission answer the recording path asks for.
     var microphoneAccess = MicrophoneAccess.system
+    /// What the paste routes ask of macOS.
+    var pasteSystem = Paste.System()
     private(set) var hud: HUD
     private let recorder: Recorder
     /// When the running take's card was handed to the display.
@@ -390,9 +392,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// real key event.
     static func cardPasteCommand(
         underXCTest: () -> Bool = { SingleInstance.runsUnderXCTest() },
-        paste: @MainActor () async -> Bool = { await Paste.pasteCommandAsync() }
-    ) async -> Bool {
-        underXCTest() ? false : await paste()
+        paste: @MainActor () async -> Paste.Outcome = { await Paste.pasteCommandAsync() }
+    ) async -> Paste.Outcome {
+        underXCTest() ? .failed : await paste()
     }
 
     /// The insertion the last paste made, kept for the rewrite that follows it.
@@ -3153,8 +3155,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 transcript: transcript,
                 config: configSnapshot,
                 atPress: atPress,
-                atDelivery: { Paste.frontmostApp },
-                accessibilityGranted: { Paste.accessibilityGranted },
+                atDelivery: { self.pasteSystem.frontmost() },
+                accessibilityGranted: { self.pasteSystem.granted },
                 ownBundleIdentifier: ownBundleIdentifier,
                 shouldCaptureAnchor: { shouldCapture },
                 captureAnchor: { [weak self] text in
@@ -3162,7 +3164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     return await self.rewrite.captureAnchorAsync(insertedText: text)
                 },
                 copy: { text in self.copyToClipboard(text) },
-                pasteCommand: { await Paste.pasteCommandAsync() },
+                pasteCommand: { await Paste.pasteCommandAsync(self.pasteSystem) },
                 restore: { [weak self] text, insertion in
                     self?.restoreClipboard(text, after: insertion)
                 }
@@ -3185,9 +3187,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .paste:
                 break
             case .copy(let reason):
-                if reason == .accessibilityMissing, !self.hasRequestedAccessibility {
-                    self.hasRequestedAccessibility = true
-                    Paste.requestAccessibility()
+                if reason.isWarning {
+                    self.requestAccessibilityOnce()
                 }
                 self.logSkippedPaste(reason)
             }
@@ -3222,6 +3223,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 at: deliveredAt
             )
             self.rewriteAnchor = nil
+            // After the rewrite layer, whose arrival clears any feedback.
+            if case .copy(let reason) = decision, reason.isWarning {
+                self.hud.showActionFeedback(for: .paste, outcome: .fallbackCopied)
+            }
             if configSnapshot.logTranscripts {
                 Log.shared.info("transcript", ["text": .string(transcript)])
             } else {
@@ -3239,11 +3244,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The two apps are logged with the reason: a guard that copies without
     /// saying what changed is indistinguishable from a guard that is broken.
     private func logSkippedPaste(_ reason: PasteDecision.CopyReason) {
-        let fields: [String: LogValue] = [
+        var fields: [String: LogValue] = [
             "press": .string(frontmostAtPress?.bundleIdentifier ?? "none"),
-            "delivery": .string(Paste.frontmostApp?.bundleIdentifier ?? "none"),
+            "delivery": .string(pasteSystem.frontmost()?.bundleIdentifier ?? "none"),
         ]
         if reason.isWarning {
+            let why = reason == .postRefused ? "post_refused" : "accessibility_missing"
+            fields.merge(copiedOnlyFields(why)) { current, _ in current }
             Log.shared.warn(reason.logEvent, fields)
         } else {
             Log.shared.info(reason.logEvent, fields)
@@ -3482,19 +3489,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         lastTranscript = transcript
-        Paste.copy(transcript)
-        if Paste.accessibilityGranted {
+        copyToClipboard(transcript)
+        if pasteSystem.granted {
             Task { @MainActor in
-                let pasted = await Paste.pasteCommandAsync()
+                let outcome = await Paste.pasteCommandAsync(pasteSystem)
                 guard !isTerminating else { return }
-                showRememberedTranscript(transcript, delivery: pasted ? .pasted : .copied)
-                hud.showActionFeedback(for: .paste, outcome: pasted ? .pasted : .fallbackCopied)
+                showPastedAgain(transcript, outcome: outcome)
             }
         } else {
-            showRememberedTranscript(transcript, delivery: .copied)
-            hud.showActionFeedback(for: .paste, outcome: .fallbackCopied)
+            showPastedAgain(transcript, outcome: .notPermitted)
         }
-        Log.shared.info("transcript.pasted.again")
+    }
+
+    private func showPastedAgain(_ transcript: String, outcome: Paste.Outcome) {
+        if let reason = outcome.failureReason {
+            Log.shared.warn("transcript.paste.again.copiedOnly", copiedOnlyFields(reason))
+        } else {
+            Log.shared.info("transcript.pasted.again")
+        }
+        let sent = outcome == .sent
+        showRememberedTranscript(transcript, delivery: sent ? .pasted : .copied)
+        hud.showActionFeedback(for: .paste, outcome: sent ? .pasted : .fallbackCopied)
+    }
+
+    /// The fields of the log line for a paste that did not go out.
+    private func copiedOnlyFields(_ reason: String) -> [String: LogValue] {
+        var fields = pasteSystem.permissionFields
+        fields["reason"] = .string(reason)
+        return fields
+    }
+
+    /// Shows the system's Accessibility prompt, once a session.
+    private func requestAccessibilityOnce() {
+        guard !hasRequestedAccessibility else { return }
+        hasRequestedAccessibility = true
+        pasteSystem.askForAccess()
     }
 
     private func copyLastTranscript() {
@@ -3539,14 +3568,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// application that was frontmost is the one receiving the paste.
     private func insertFromPalette(_ text: String) {
         lastTranscript = text
-        Paste.copy(text)
-        guard Paste.accessibilityGranted else {
-            if !hasRequestedAccessibility {
-                hasRequestedAccessibility = true
-                Paste.requestAccessibility()
-            }
-            showRememberedTranscript(text, delivery: .copied)
-            Log.shared.warn("palette.inserted.copiedOnly")
+        copyToClipboard(text)
+        guard pasteSystem.granted else {
+            showPaletteCopiedOnly(text, reason: "accessibility_missing")
             return
         }
         Task { @MainActor in
@@ -3554,14 +3578,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // that was frontmost is being activated again: the keystroke has to
             // wait for it to be the one receiving keys.
             try? await Task.sleep(for: .milliseconds(140))
-            let delivery: HUDDelivery = await Paste.pasteCommandAsync() ? .pasted : .copied
+            let outcome = await Paste.pasteCommandAsync(pasteSystem)
             guard !isTerminating else { return }
+            if outcome.copyReason != nil, let reason = outcome.failureReason {
+                showPaletteCopiedOnly(text, reason: reason)
+                return
+            }
+            let delivery: HUDDelivery = outcome == .sent ? .pasted : .copied
             showRememberedTranscript(text, delivery: delivery)
             Log.shared.info("palette.inserted", [
                 "characters": .int(text.count),
                 "delivery": .string(delivery == .pasted ? "pasted" : "copied"),
             ])
         }
+    }
+
+    private func showPaletteCopiedOnly(_ text: String, reason: String) {
+        requestAccessibilityOnce()
+        showRememberedTranscript(text, delivery: .copied)
+        hud.showActionFeedback(for: .paste, outcome: .fallbackCopied)
+        Log.shared.warn("palette.inserted.copiedOnly", copiedOnlyFields(reason))
     }
 
     /// Copies a transcript the person picked in the palette, without inserting
@@ -4491,23 +4527,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         !underTest
     }
 
+    /// What a registered shortcut does when it is pressed.
+    func hotkeyFired(_ identifier: UInt32) {
+        switch identifier {
+        case GlobalHotkeyManager.recordIdentifier,
+             GlobalHotkeyManager.aliasIdentifier:
+            recordPressed(from: .keyboard)
+        case GlobalHotkeyManager.pasteIdentifier:
+            pasteLastTranscript()
+        case GlobalHotkeyManager.paletteIdentifier:
+            showPalette()
+        default:
+            break
+        }
+    }
+
     private func registerHotkeys() {
         guard Self.claimsGlobalInput() else { return }
         hotkeys?.uninstall()
         let manager = GlobalHotkeyManager { [weak self] identifier in
             Task { @MainActor in
-                guard let self else { return }
-                switch identifier {
-                case GlobalHotkeyManager.recordIdentifier,
-                     GlobalHotkeyManager.aliasIdentifier:
-                    self.recordPressed(from: .keyboard)
-                case GlobalHotkeyManager.pasteIdentifier:
-                    self.pasteLastTranscript()
-                case GlobalHotkeyManager.paletteIdentifier:
-                    self.showPalette()
-                default:
-                    break
-                }
+                self?.hotkeyFired(identifier)
             }
         }
         guard manager.install() else {
@@ -4918,6 +4958,15 @@ extension AppDelegate {
 
     func setQuitPendingForTesting(_ value: Bool) {
         quitPending = value
+    }
+
+    /// Names the app a press would have found frontmost.
+    func setFrontmostAtPressForTesting(_ app: FrontmostApp) {
+        frontmostAtPress = app
+    }
+
+    func insertFromPaletteForTesting(_ text: String) {
+        insertFromPalette(text)
     }
 
     func beginRecordingForTesting() {
