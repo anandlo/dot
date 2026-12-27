@@ -49,6 +49,10 @@ final class VisualizerPresenterStatistics: Sendable {
         let lateCommits: Int
         /// Frames committed in time and shown a refresh after their target.
         let latePresented: Int
+        /// The clock the callbacks came from: `refresh` or `link`.
+        let clock: String
+        /// Refreshes left without a frame because no drawable was free.
+        let noDrawable: Int
     }
 
     /// How late a callback may come before it counts, in seconds.
@@ -143,6 +147,8 @@ final class VisualizerPresenterStatistics: Sendable {
         var lateGaps = Gaps()
         var lateCommits = 0
         var latePresented = 0
+        var clock = "link"
+        var noDrawable = 0
 
         /// Starts over without letting go of the rings.
         mutating func reset(active: Bool) {
@@ -166,6 +172,7 @@ final class VisualizerPresenterStatistics: Sendable {
             lateGaps.stored = 0
             lateCommits = 0
             latePresented = 0
+            noDrawable = 0
         }
 
         /// The figures of the take so far. The stored values are copied out,
@@ -186,7 +193,9 @@ final class VisualizerPresenterStatistics: Sendable {
                 lateCallbacks: lateCallbacks,
                 lateGaps: Array(lateGaps.ring[0..<lateGaps.stored]),
                 lateCommits: lateCommits,
-                latePresented: latePresented
+                latePresented: latePresented,
+                clock: clock,
+                noDrawable: noDrawable
             )
         }
     }
@@ -207,6 +216,8 @@ final class VisualizerPresenterStatistics: Sendable {
         let lateGaps: [Gap]
         let lateCommits: Int
         let latePresented: Int
+        let clock: String
+        let noDrawable: Int
     }
 
     private let window = OSAllocatedUnfairLock(initialState: Window())
@@ -284,14 +295,16 @@ final class VisualizerPresenterStatistics: Sendable {
         }
     }
 
-    /// Records one callback of the display link.
+    /// Records one callback of the thread's clock.
     ///
     /// - Parameters:
     ///   - now: when it began, on the media clock.
-    ///   - interval: the time the link leaves between two callbacks.
-    func recordCallback(at now: CFTimeInterval, interval: CFTimeInterval) {
+    ///   - interval: the time the clock leaves between two callbacks.
+    ///   - clock: the clock's name, as the frame line gives it.
+    func recordCallback(at now: CFTimeInterval, interval: CFTimeInterval, clock: String = "link") {
         window.withLock { window in
             guard window.active else { return }
+            window.clock = clock
             if let last = window.lastCallbackAt, now - last > interval + Self.lateAllowance {
                 window.lateCallbacks += 1
                 window.lateGaps.append(Gap(from: last, to: now))
@@ -305,6 +318,14 @@ final class VisualizerPresenterStatistics: Sendable {
         window.withLock { window in
             guard window.active else { return }
             window.lateCommits += 1
+        }
+    }
+
+    /// Records a refresh left without a frame: no drawable was free.
+    func recordNoDrawable() {
+        window.withLock { window in
+            guard window.active else { return }
+            window.noDrawable += 1
         }
     }
 
@@ -401,6 +422,8 @@ final class VisualizerPresenterStatistics: Sendable {
             "late_callbacks_with_main": .int(summary.lateCallbacksWithMain),
             "late_commits": .int(summary.lateCommits),
             "late_presented": .int(summary.latePresented),
+            "clock": .string(summary.clock),
+            "no_drawable": .int(summary.noDrawable),
         ])
         return summary
     }
@@ -425,7 +448,9 @@ final class VisualizerPresenterStatistics: Sendable {
             lateCallbacks: snapshot.lateCallbacks,
             lateCallbacksWithMain: withMain,
             lateCommits: snapshot.lateCommits,
-            latePresented: snapshot.latePresented
+            latePresented: snapshot.latePresented,
+            clock: snapshot.clock,
+            noDrawable: snapshot.noDrawable
         )
     }
 }
