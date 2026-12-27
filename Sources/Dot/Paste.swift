@@ -37,6 +37,9 @@ enum Paste {
         var post: @Sendable (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
         var askForAccess: @Sendable () -> Void = { Paste.requestAccessibility() }
         var frontmost: @Sendable () -> FrontmostApp? = { Paste.frontmostApp }
+        /// Rises with every write to the pasteboard, by anyone. Reading it
+        /// reads none of the contents.
+        var clipboardChanges: @Sendable () -> Int = { NSPasteboard.general.changeCount }
 
         /// Both answers, read on the caller's thread.
         ///
@@ -75,6 +78,11 @@ enum Paste {
     /// Whether Dot may post synthetic key events.
     static var accessibilityGranted: Bool {
         get async { await System().access().granted }
+    }
+
+    /// Records that a paste stopped because the app is quitting.
+    static func logAbandonedForQuit() {
+        Log.shared.info("paste.abandoned", ["reason": .string("quitting")])
     }
 
     /// Asks for the Accessibility permission, showing the system prompt.

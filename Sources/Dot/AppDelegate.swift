@@ -274,6 +274,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Set before the transcription task is cancelled, so a task that resumes
     /// while the app is quitting cannot paste, show a card or write history.
     private var isTerminating = false
+    /// Whether a quit has been asked for or is under way.
+    private var isQuitting: Bool { isTerminating || quitPending }
     /// The loop that asks the provider for a live partial while recording.
     private var liveTask: Task<Void, Never>?
     /// The on-device recognizer's session of one take.
@@ -381,7 +383,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ),
         textFields: textFields,
         copy: copyToClipboard,
-        sendPasteCommand: { await AppDelegate.cardPasteCommand(access: $0) }
+        sendPasteCommand: { await AppDelegate.cardPasteCommand(access: $0) },
+        isQuitting: { [weak self] in self?.isQuitting ?? true }
     )
 
     /// The Command-V the card's Paste sends to the frontmost application.
@@ -3155,6 +3158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         deliveryTask = Task { @MainActor [weak self] in
             guard let self else { return }
             var access = Paste.Access(trusted: false, postAccess: false)
+            var written = 0
             let dispatched = await dispatchTranscriptAsync(
                 transcript: transcript,
                 config: configSnapshot,
@@ -3170,7 +3174,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let self else { return nil }
                     return await self.rewrite.captureAnchorAsync(insertedText: text)
                 },
-                copy: { text in self.copyToClipboard(text) },
+                copy: { text in
+                    self.copyToClipboard(text)
+                    written = self.pasteSystem.clipboardChanges()
+                },
+                clipboardUnchanged: { self.pasteSystem.clipboardChanges() == written },
                 pasteCommand: {
                     await Paste.pasteCommandAsync(self.pasteSystem, access: access)
                 },
@@ -3499,8 +3507,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         lastTranscript = transcript
         copyToClipboard(transcript)
+        let written = pasteSystem.clipboardChanges()
         Task { @MainActor in
             let access = await pasteSystem.access()
+            guard !isQuitting else {
+                Paste.logAbandonedForQuit()
+                return
+            }
+            // Something copied during the wait would be pasted instead.
+            if access.granted, pasteSystem.clipboardChanges() != written {
+                copyToClipboard(transcript)
+            }
             let outcome = await Paste.pasteCommandAsync(pasteSystem, access: access)
             guard !isTerminating else { return }
             showPastedAgain(transcript, outcome: outcome, access: access)
@@ -3584,6 +3601,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastTranscript = text
         copyToClipboard(text)
         let system = pasteSystem
+        let written = system.clipboardChanges()
         Task { @MainActor in
             // Asked while the wait below runs, so that it adds no delay.
             async let answer = system.access()
@@ -3592,6 +3610,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // wait for it to be the one receiving keys.
             try? await Task.sleep(for: .milliseconds(140))
             let access = await answer
+            // Quitting may have begun during either wait.
+            guard !isQuitting else {
+                Paste.logAbandonedForQuit()
+                return
+            }
+            // Something copied during the waits would be pasted instead.
+            if access.granted, system.clipboardChanges() != written {
+                copyToClipboard(text)
+            }
             let outcome = await Paste.pasteCommandAsync(system, access: access)
             guard !isTerminating else { return }
             if outcome == .notPermitted {
@@ -4162,13 +4189,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func openWelcome() {
-        Task { @MainActor [weak self] in
-            let granted = await Paste.accessibilityGranted
-            self?.showWelcome(accessibilityGranted: granted)
-        }
-    }
-
-    private func showWelcome(accessibilityGranted: Bool) {
         // Closing the window counts as having seen the welcome, whichever way it
         // was closed. The explicit finish action also writes the flag.
         welcomeController.onDismiss = { [weak self] in self?.markWelcomeSeen() }
@@ -4177,7 +4197,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             selectedPresetID: ProviderPreset.presenting(config).id,
             providerReady: selectedProviderIsReady,
             microphoneStatus: Self.describe(AVCaptureDevice.authorizationStatus(for: .audio)),
-            accessibilityGranted: accessibilityGranted,
             shortcutLabel: config.hotkey.keycapLabel,
             recordingMode: config.recordingMode,
             onEnableMicrophone: { [weak self] in
@@ -4892,6 +4911,9 @@ extension AppDelegate {
         rewrite = runner
     }
 
+    /// The delegate's own runner, wired as the app wires it.
+    var rewriteForTesting: RewriteRunner { rewrite }
+
     /// Sets a take's configuration in memory, with no debounced disk write.
     func setConfigurationForTesting(provider: String) {
         updateConfigurationForTesting {
@@ -4985,6 +5007,10 @@ extension AppDelegate {
 
     func setQuitPendingForTesting(_ value: Bool) {
         quitPending = value
+    }
+
+    func setTerminatingForTesting(_ value: Bool) {
+        isTerminating = value
     }
 
     /// Names the app a press would have found frontmost.

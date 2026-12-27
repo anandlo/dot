@@ -18,7 +18,6 @@ struct WelcomeView: View {
     let selectedPresetID: String?
     let providerReady: Bool
     let microphoneStatus: String
-    let accessibilityGranted: Bool
     let shortcutLabel: String
     /// How the record shortcut starts and ends a recording. The tour teaches
     /// this and nothing else, so it is the person's chosen mode, not the
@@ -49,7 +48,6 @@ struct WelcomeView: View {
         selectedPresetID: String? = nil,
         providerReady: Bool,
         microphoneStatus: String,
-        accessibilityGranted: Bool,
         shortcutLabel: String,
         recordingMode: RecordingMode = .toggle,
         onEnableMicrophone: @escaping () async -> String,
@@ -73,7 +71,6 @@ struct WelcomeView: View {
         self.selectedPresetID = selectedPresetID
         self.providerReady = providerReady
         self.microphoneStatus = microphoneStatus
-        self.accessibilityGranted = accessibilityGranted
         self.shortcutLabel = shortcutLabel
         self.recordingMode = recordingMode
         self.onEnableMicrophone = onEnableMicrophone

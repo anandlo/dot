@@ -41,7 +41,9 @@ struct DispatchedTranscript {
 ///
 /// The original words go on the clipboard before the guard, the insertion goes
 /// on it only when a paste is allowed, and the original words are restored
-/// after a successful paste of a rewritten transcript.
+/// after a successful paste of a rewritten transcript. Something the person
+/// copies while the delivery waits stays on the clipboard unless a paste goes
+/// out.
 @MainActor
 func dispatchTranscriptAsync(
     transcript: String,
@@ -53,6 +55,7 @@ func dispatchTranscriptAsync(
     shouldCaptureAnchor: () -> Bool,
     captureAnchor: (String) async -> InsertionAnchor?,
     copy: (String) -> Void,
+    clipboardUnchanged: () -> Bool,
     pasteCommand: () async -> Paste.Outcome,
     restore: (String, String) -> Void
 ) async -> DispatchedTranscript {
@@ -78,12 +81,14 @@ func dispatchTranscriptAsync(
     switch decision {
     case .paste:
         let rewritten = plan.insertion != plan.clipboard
-        if rewritten {
+        // Something the person has copied since is left alone until a key is
+        // sure to go out.
+        if rewritten, clipboardUnchanged() {
             copy(plan.insertion)
         }
         let anchor = capture ? await captureAnchor(plan.insertion) : nil
         guard !Task.isCancelled else {
-            if rewritten {
+            if rewritten, clipboardUnchanged() {
                 copy(plan.clipboard)
             }
             return DispatchedTranscript(
@@ -93,6 +98,10 @@ func dispatchTranscriptAsync(
                 delivery: .copied,
                 anchor: nil
             )
+        }
+        // Something copied during the waits above would be pasted instead.
+        if !clipboardUnchanged() {
+            copy(plan.insertion)
         }
         let outcome = await pasteCommand()
         guard outcome == .sent else {

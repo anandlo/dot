@@ -80,6 +80,8 @@ final class RewriteRunner {
     private let sendPasteCommand: @MainActor (Paste.Access) async -> Paste.Outcome
     /// Asks whether Dot may post a synthetic key event.
     private let askAccess: @MainActor () async -> Paste.Access
+    /// Whether the app has begun to quit, after which nothing is pasted.
+    private let isQuitting: @MainActor () -> Bool
     /// The bundle id of a running process, so a paste command never goes to Dot.
     private let bundleIdentifier: (Int32) -> String?
     private let frontmost: () -> Int32?
@@ -166,6 +168,7 @@ final class RewriteRunner {
         askAccess: @escaping @MainActor () async -> Paste.Access = {
             await Paste.System().access()
         },
+        isQuitting: @escaping @MainActor () -> Bool = { false },
         bundleIdentifier: @escaping (Int32) -> String? = {
             NSRunningApplication(processIdentifier: $0)?.bundleIdentifier
         },
@@ -186,6 +189,7 @@ final class RewriteRunner {
         self.copyToClipboard = copy
         self.sendPasteCommand = sendPasteCommand
         self.askAccess = askAccess
+        self.isQuitting = isQuitting
         self.bundleIdentifier = bundleIdentifier
         self.frontmost = frontmost
         self.now = now
@@ -765,11 +769,12 @@ final class RewriteRunner {
     /// the clipboard.
     ///
     /// Every fallback puts the version on the clipboard and logs its reason,
-    /// and the card shows the note too unless it has moved on to another take
-    /// or version by the time the paste returns. Nothing is retried.
+    /// and the card shows the note too unless it has moved on since the click:
+    /// another take, another version or a rewrite under way. Nothing is retried.
     ///
     /// - Returns: what the click did: a Command-V, a clipboard fallback, or
-    ///   nothing when the click named no version.
+    ///   nothing when the click named no version or a quit began while macOS
+    ///   was being asked.
     @discardableResult
     func pasteSelectedOutcome(versionID: Int, take: Int) async -> RewriteDeliveryOutcome {
         await pasteSelectedOutcome(versionID: versionID, take: take, matching: nil)
@@ -799,7 +804,7 @@ final class RewriteRunner {
         let selected = context.version
         endVersionEdit()
 
-        return await pasteByCommand(text, version: selected)
+        return await pasteByCommand(text, version: selected, take: take)
     }
 
     /// Puts the version on the clipboard and sends Command-V to the frontmost
@@ -812,18 +817,27 @@ final class RewriteRunner {
     /// created.
     private func pasteByCommand(
         _ text: String,
-        version: RewriteVersion
+        version: RewriteVersion,
+        take: Int
     ) async -> RewriteDeliveryOutcome {
         // Asked first, so that every check below still holds when the key goes
         // out.
         let access = await askAccess()
+        // A quit that began during the wait ends the click: the words are left
+        // on the clipboard and the card as it is.
+        guard !isQuitting() else {
+            copyToClipboard(text)
+            Paste.logAbandonedForQuit()
+            return .ignored
+        }
         guard access.granted else {
             fallBackToClipboard(
                 text,
                 version: version,
                 note: RewriteCard.pasteFailedNote,
                 reason: "accessibility_missing",
-                access: access
+                access: access,
+                take: take
             )
             return .fallbackCopied
         }
@@ -833,7 +847,8 @@ final class RewriteRunner {
                 version: version,
                 note: RewriteCard.pasteFailedNote,
                 reason: "no_frontmost_app",
-                access: access
+                access: access,
+                take: take
             )
             return .fallbackCopied
         }
@@ -845,7 +860,8 @@ final class RewriteRunner {
                 version: version,
                 note: RewriteCard.pasteFailedNote,
                 reason: "dot_frontmost",
-                access: access
+                access: access,
+                take: take
             )
             return .fallbackCopied
         }
@@ -856,7 +872,8 @@ final class RewriteRunner {
                     version: version,
                     note: RewriteCard.pasteFailedNote,
                     reason: "focused_secure",
-                    access: access
+                    access: access,
+                    take: take
                 )
                 return .fallbackCopied
             }
@@ -866,7 +883,8 @@ final class RewriteRunner {
                     version: version,
                     note: RewriteCard.pasteFailedNote,
                     reason: "focus_in_other_app",
-                    access: access
+                    access: access,
+                    take: take
                 )
                 return .fallbackCopied
             }
@@ -877,18 +895,14 @@ final class RewriteRunner {
         copyToClipboard(text)
         if let reason = await sendPasteCommand(access).failureReason {
             // The words are already on the clipboard: only the card is left to
-            // tell the person the paste did not go out, and only while that
-            // card is still the one the click was made on.
-            if take == self.take, card?.selectedVersionID == version.id {
-                showClipboardFallback(
-                    version: version,
-                    note: RewriteCard.pasteFailedNote,
-                    reason: reason,
-                    access: access
-                )
-            } else {
-                logFallback(version: version, reason: reason, access: access, cardChanged: true)
-            }
+            // tell the person the paste did not go out.
+            showClipboardFallback(
+                version: version,
+                note: RewriteCard.pasteFailedNote,
+                reason: reason,
+                access: access,
+                take: take
+            )
             return .fallbackCopied
         }
 
@@ -899,7 +913,7 @@ final class RewriteRunner {
         ]
         // The command was in flight while the card could change under it: the
         // words went out, and this card is no longer the one to report it on.
-        guard take == self.take, card?.selectedVersionID == version.id else {
+        guard isStillClicked(take: take, versionID: version.id) else {
             var fields = logged
             fields["reason"] = .string("card_changed")
             Log.shared.info("rewrite.version.pastedByCommand", fields)
@@ -1630,20 +1644,37 @@ final class RewriteRunner {
         version: RewriteVersion,
         note: String,
         reason: String,
-        access: Paste.Access
+        access: Paste.Access,
+        take: Int
     ) {
         copyToClipboard(text)
-        showClipboardFallback(version: version, note: note, reason: reason, access: access)
+        showClipboardFallback(
+            version: version, note: note, reason: reason, access: access, take: take
+        )
+    }
+
+    /// Whether the card is still the one a click was made on: the same take and
+    /// version, with no rewrite started since.
+    private func isStillClicked(take: Int, versionID: Int) -> Bool {
+        take == self.take
+            && card?.selectedVersionID == versionID
+            && card?.canDeliverSelected == true
     }
 
     /// Marks the card as fallen back and logs why, for a version that is
-    /// already on the clipboard.
+    /// already on the clipboard. A card that has moved on since the click is
+    /// left alone, and the reason is only logged.
     private func showClipboardFallback(
         version: RewriteVersion,
         note: String,
         reason: String,
-        access: Paste.Access
+        access: Paste.Access,
+        take: Int
     ) {
+        guard isStillClicked(take: take, versionID: version.id) else {
+            logFallback(version: version, reason: reason, access: access, cardChanged: true)
+            return
+        }
         // The note this one replaces is gone with its countdown: a countdown
         // still running would take this note away early.
         cancelNoteCountdown()
@@ -1653,8 +1684,8 @@ final class RewriteRunner {
     }
 
     /// Logs a clipboard fallback. `cardChanged` marks a fallback that was not
-    /// shown on the card because the card had moved on to another take or
-    /// version. The words are never logged.
+    /// shown on the card because the card had moved on. The words are never
+    /// logged.
     private func logFallback(
         version: RewriteVersion,
         reason: String,

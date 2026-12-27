@@ -22,7 +22,11 @@ private final class FakeMac: @unchecked Sendable {
     private let postAccess: IOHIDAccessType
     private let window: Duration
     /// Runs while the second answer is being read, when the person might act.
-    private let duringTheAsk: (@Sendable (FakeMac) -> Void)?
+    private var duringTheAsk: (@Sendable (FakeMac) -> Void)?
+    private var pasteboard: [String] = []
+    private var changes = 0
+    private var pasteboardAtKeyDown: String?
+    private var quitting = false
     private var counting: Counting
     private var count: UInt32 = 0
     private var uncounted: UInt32 = 0
@@ -60,6 +64,35 @@ private final class FakeMac: @unchecked Sendable {
         locked { counting = .atOnce }
     }
 
+    /// Dot's own writes to the pasteboard, oldest first.
+    private(set) var writes: [String] = []
+    var clipboard: String? { locked { pasteboard.last } }
+    var clipboardAtKeyDown: String? { locked { pasteboardAtKeyDown } }
+    var quitBegun: Bool { locked { quitting } }
+
+    func write(_ text: String) {
+        locked {
+            writes.append(text)
+            pasteboard.append(text)
+            changes += 1
+        }
+    }
+
+    func personCopies(_ text: String) {
+        locked {
+            pasteboard.append(text)
+            changes += 1
+        }
+    }
+
+    func beginQuit() {
+        locked { quitting = true }
+    }
+
+    func setDuringTheAsk(_ work: @escaping @Sendable (FakeMac) -> Void) {
+        locked { duringTheAsk = work }
+    }
+
     var system: Paste.System {
         var system = Paste.System()
         system.trusted = { [self] in
@@ -71,7 +104,7 @@ private final class FakeMac: @unchecked Sendable {
         }
         system.postAccess = { [self] in
             let onMain = Thread.isMainThread
-            duringTheAsk?(self)
+            locked { duringTheAsk }?(self)
             return locked {
                 mainThreadReads.append(onMain)
                 answersRead += 1
@@ -96,11 +129,15 @@ private final class FakeMac: @unchecked Sendable {
             )
             locked {
                 keys.append(key)
-                if key.down { uncounted += 1 }
+                if key.down {
+                    uncounted += 1
+                    pasteboardAtKeyDown = pasteboard.last
+                }
             }
         }
         system.askForAccess = { [self] in locked { requests += 1 } }
         system.frontmost = { [self] in frontmost }
+        system.clipboardChanges = { [self] in locked { changes } }
         return system
     }
 
@@ -123,15 +160,11 @@ final class RefusedPasteTests: XCTestCase {
         case cardPaste, pasteAgain, shortcut, autoPaste, palette
     }
 
-    private final class Clipboard {
-        var writes: [String] = []
-    }
-
     private struct Rig {
         let delegate: AppDelegate
         let hud: HUD
         let runner: RewriteRunner
-        let clipboard: Clipboard
+        let mac: FakeMac
     }
 
     private var directory: URL!
@@ -164,8 +197,9 @@ final class RefusedPasteTests: XCTestCase {
         FakeMac.Key(code: 9, down: false, command: true),
     ]
 
-    /// An entry removed while Dot runs leaves the first answer saying yes and
-    /// turns the second to unknown. A disabled one turns it to denied.
+    /// Chromium commit 7474294381a3 reports that an entry removed while an app
+    /// runs leaves the first answer saying yes and turns the second to unknown,
+    /// and that a disabled one turns the second to denied.
     func testBothAnswersAreNeededToPost() async {
         let cases: [(trusted: Bool, post: IOHIDAccessType, granted: Bool)] = [
             (true, kIOHIDAccessTypeGranted, true),
@@ -268,7 +302,7 @@ final class RefusedPasteTests: XCTestCase {
             XCTAssertEqual(mac.promptsShown, 0, "\(route)")
             XCTAssertEqual(mac.accessAsks, 1, "\(route)")
             XCTAssertEqual(mac.readsOnTheMainThread, [false, false], "\(route)")
-            XCTAssertEqual(rig.clipboard.writes, [route == .cardPaste ? Self.version : Self.words], "\(route)")
+            XCTAssertEqual(mac.writes, [route == .cardPaste ? Self.version : Self.words], "\(route)")
             let lines = try logLines()
             // Auto-paste has never logged a line of its own for a paste that went out.
             XCTAssertEqual(
@@ -330,7 +364,139 @@ final class RefusedPasteTests: XCTestCase {
         XCTAssertEqual(delivery(rig), .copied)
     }
 
+    // MARK: - Quitting during the wait
+
+    private enum Quit: CaseIterable {
+        case pending, terminating
+    }
+
+    private static func begin(_ quit: Quit, _ delegate: AppDelegate) {
+        switch quit {
+        case .pending: delegate.setQuitPendingForTesting(true)
+        case .terminating: delegate.setTerminatingForTesting(true)
+        }
+    }
+
+    /// Lets the person act during a route's wait: during the permission read,
+    /// or, on the palette, after it and before the key, while the app is
+    /// brought forward again.
+    private func act(during route: Route, on rig: Rig, _ work: @escaping @MainActor @Sendable () -> Void) {
+        rig.mac.setDuringTheAsk { _ in
+            if route == .palette {
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) {
+                    MainActor.assumeIsolated { work() }
+                }
+            } else {
+                DispatchQueue.main.sync { MainActor.assumeIsolated { work() } }
+            }
+        }
+    }
+
+    func testAQuitBegunDuringTheWaitPostsNoKeyAndLeavesTheCard() async throws {
+        for quit in Quit.allCases {
+            for route in [Route.pasteAgain, .shortcut, .palette] {
+                let mac = FakeMac()
+                let rig = makeRig(mac)
+                let delegate = rig.delegate
+                act(during: route, on: rig) { Self.begin(quit, delegate) }
+                startLog()
+
+                trigger(route, on: rig)
+                await waitUntil("\(route) \(quit) abandoned") {
+                    ((try? self.logLines()) ?? []).contains { $0["event"] as? String == "paste.abandoned" }
+                }
+
+                XCTAssertEqual(mac.posted, [], "\(route) \(quit)")
+                XCTAssertEqual(mac.clipboard, Self.words, "\(route) \(quit)")
+                XCTAssertNil(delivery(rig), "\(route) \(quit): the card changed")
+                XCTAssertNil(feedback(rig), "\(route) \(quit): the card changed")
+                XCTAssertFalse(try logLines().contains { isPastedLine($0) }, "\(route) \(quit)")
+            }
+        }
+    }
+
+    func testAQuitBegunDuringTheWaitEndsACardPaste() async throws {
+        let mac = FakeMac()
+        let rig = makeRig(mac)
+        mac.setDuringTheAsk { $0.beginQuit() }
+        XCTAssertTrue(restoreCard(rig.runner))
+        let before = rig.runner.card
+        startLog()
+
+        let outcome = await rig.runner.pasteSelectedOutcome(versionID: 1, take: rig.runner.currentTake)
+
+        XCTAssertEqual(outcome, .ignored)
+        XCTAssertEqual(mac.posted, [])
+        XCTAssertEqual(mac.clipboard, Self.version)
+        XCTAssertEqual(rig.runner.card, before)
+        XCTAssertTrue(try logLines().contains { $0["event"] as? String == "paste.abandoned" })
+    }
+
+    /// The runner the app builds is told about the quit too.
+    func testTheAppsOwnCardPasteStopsForAQuit() async throws {
+        for quit in Quit.allCases {
+            let mac = FakeMac()
+            let rig = makeRig(mac, ownRunner: true)
+            let runner = rig.delegate.rewriteForTesting
+            XCTAssertTrue(restoreCard(runner))
+            let before = runner.card
+            Self.begin(quit, rig.delegate)
+
+            let outcome = await runner.pasteSelectedOutcome(versionID: 1, take: runner.currentTake)
+
+            XCTAssertEqual(outcome, .ignored, "\(quit)")
+            XCTAssertEqual(runner.card, before, "\(quit)")
+            XCTAssertEqual(mac.clipboard, Self.version, "\(quit)")
+        }
+    }
+
+    // MARK: - Something else copied during the wait
+
+    private static let meanwhile = "a link copied while the words were on their way"
+
+    func testThePasteCarriesTheWordsWhenSomethingElseWasCopiedMeanwhile() async throws {
+        for route in Route.allCases {
+            let mac = FakeMac()
+            let rig = makeRig(mac)
+            act(during: route, on: rig) { mac.personCopies(Self.meanwhile) }
+
+            await run(route, on: rig)
+
+            XCTAssertEqual(mac.posted, Self.commandV, "\(route)")
+            XCTAssertEqual(
+                mac.clipboardAtKeyDown, route == .cardPaste ? Self.version : Self.words, "\(route)"
+            )
+        }
+    }
+
+    /// The card's Paste is left out: its fallback is to copy the version.
+    func testWhatWasCopiedMeanwhileSurvivesAPasteThatDoesNotGoOut() async throws {
+        for route in [Route.pasteAgain, .shortcut, .autoPaste, .palette] {
+            let mac = FakeMac(postAccess: kIOHIDAccessTypeUnknown)
+            let rig = makeRig(mac)
+            act(during: route, on: rig) { mac.personCopies(Self.meanwhile) }
+
+            await run(route, on: rig)
+
+            XCTAssertEqual(mac.posted, [], "\(route)")
+            XCTAssertEqual(mac.clipboard, Self.meanwhile, "\(route)")
+        }
+    }
+
     // MARK: - Support
+
+    private func restoreCard(_ runner: RewriteRunner) -> Bool {
+        runner.restore(
+            original: Self.words,
+            saved: RewriteSnapshot(
+                versions: [RewriteVersion(
+                    id: 1, origin: .style("concise"), title: "Concise", text: Self.version
+                )],
+                selectedVersionID: 1
+            ),
+            configuration: .default
+        )
+    }
 
     private func asksForAccess(_ route: Route) -> Bool {
         route == .autoPaste || route == .palette
@@ -338,7 +504,7 @@ final class RefusedPasteTests: XCTestCase {
 
     private func assertCopiedInstead(_ route: Route, _ rig: Rig) throws {
         let text = route == .cardPaste ? Self.version : Self.words
-        XCTAssertEqual(rig.clipboard.writes.last, text, "\(route): the words are not on the clipboard")
+        XCTAssertEqual(rig.mac.clipboard, text, "\(route): the words are not on the clipboard")
         XCTAssertEqual(feedback(rig), .fallbackCopied, "\(route): the card does not say it could not paste")
         if route == .cardPaste {
             XCTAssertEqual(rig.runner.card?.phase, .copied(versionID: 1))
@@ -379,7 +545,7 @@ final class RefusedPasteTests: XCTestCase {
         return feedback.outcome
     }
 
-    private func makeRig(_ mac: FakeMac, autoPaste: Bool = true) -> Rig {
+    private func makeRig(_ mac: FakeMac, autoPaste: Bool = true, ownRunner: Bool = false) -> Rig {
         let historyURL = directory.appendingPathComponent("history-\(UUID().uuidString).json")
         HistoryStore.saveEntries(
             [HistoryStore.Entry(text: Self.words, addedAt: Date())], to: historyURL, limit: 10
@@ -390,7 +556,6 @@ final class RefusedPasteTests: XCTestCase {
         // With chips on the card, the feedback has to outlast the layer arriving.
         config.assistant.rewrite.enabled = true
         let system = mac.system
-        let clipboard = Clipboard()
         let fields = FakeTextFieldAccess(document: "")
         fields.hasFocusedField = false
         let hud = HUD(offscreen: true)
@@ -398,9 +563,10 @@ final class RefusedPasteTests: XCTestCase {
         let runner = RewriteRunner(
             factory: RewriteFactorySpy(provider: RewriteStreamSpy(deltas: [])),
             textFields: fields,
-            copy: { clipboard.writes.append($0) },
+            copy: { mac.write($0) },
             sendPasteCommand: { await Paste.pasteCommandAsync(system, access: $0) },
             askAccess: { await system.access() },
+            isQuitting: { mac.quitBegun },
             bundleIdentifier: { _ in "com.apple.mail" },
             frontmost: { mac.frontmost.processIdentifier },
             ownProcessIdentifier: 1_000_000,
@@ -414,50 +580,50 @@ final class RefusedPasteTests: XCTestCase {
             readsStoredConfiguration: false,
             configuration: config,
             textFields: fields,
-            copyToClipboard: { clipboard.writes.append($0) }
+            copyToClipboard: { mac.write($0) }
         )
         delegate.suppressMenuRefreshForTesting(true)
         delegate.pasteSystem = system
-        delegate.setRewriteRunnerForTesting(runner)
+        if !ownRunner { delegate.setRewriteRunnerForTesting(runner) }
         delegate.installHUDActions()
-        return Rig(delegate: delegate, hud: hud, runner: runner, clipboard: clipboard)
+        return Rig(delegate: delegate, hud: hud, runner: runner, mac: mac)
+    }
+
+    /// Each route writes its own log, so one route's lines cannot satisfy another.
+    private func startLog() {
+        let url = directory.appendingPathComponent("\(UUID().uuidString).jsonl")
+        XCTAssertTrue(Log.shared.openFile(at: url))
+    }
+
+    private func trigger(_ route: Route, on rig: Rig) {
+        switch route {
+        case .cardPaste:
+            rig.hud.showTranscript(text: Self.words, delivery: .pasted, elapsed: "0:05")
+            XCTAssertTrue(restoreCard(rig.runner))
+            rig.hud.actions.pasteVersion?(1, rig.runner.currentTake, Self.version)
+        case .pasteAgain:
+            rig.hud.actions.paste?()
+        case .shortcut:
+            rig.delegate.hotkeyFired(GlobalHotkeyManager.pasteIdentifier)
+        case .autoPaste:
+            rig.delegate.setFrontmostAtPressForTesting(Self.mail)
+            rig.delegate.debugHandleTranscriptForTesting(Self.words)
+        case .palette:
+            rig.delegate.insertFromPaletteForTesting(Self.words)
+        }
     }
 
     /// Takes the route and waits for the card or the log to say how it ended.
     private func run(_ route: Route, on rig: Rig) async {
-        // Each route writes its own log, so one route's lines cannot satisfy another.
-        let url = directory.appendingPathComponent("\(UUID().uuidString).jsonl")
-        XCTAssertTrue(Log.shared.openFile(at: url))
-        switch route {
-        case .cardPaste:
-            rig.hud.showTranscript(text: Self.words, delivery: .pasted, elapsed: "0:05")
-            XCTAssertTrue(rig.runner.restore(
-                original: Self.words,
-                saved: RewriteSnapshot(
-                    versions: [RewriteVersion(
-                        id: 1, origin: .style("concise"), title: "Concise", text: Self.version
-                    )],
-                    selectedVersionID: 1
-                ),
-                configuration: .default
-            ))
-            rig.hud.actions.pasteVersion?(1, rig.runner.currentTake, Self.version)
-            await waitUntil("\(route) ended") { self.feedback(rig) != nil }
-        case .pasteAgain:
-            rig.hud.actions.paste?()
-            await waitUntil("\(route) ended") { self.feedback(rig) != nil }
-        case .shortcut:
-            rig.delegate.hotkeyFired(GlobalHotkeyManager.pasteIdentifier)
-            await waitUntil("\(route) ended") { self.feedback(rig) != nil }
-        case .autoPaste:
-            rig.delegate.setFrontmostAtPressForTesting(Self.mail)
-            rig.delegate.debugHandleTranscriptForTesting(Self.words)
-            await waitUntil("\(route) ended") {
+        startLog()
+        trigger(route, on: rig)
+        await waitUntil("\(route) ended") {
+            switch route {
+            case .cardPaste, .pasteAgain, .shortcut:
+                self.feedback(rig) != nil
+            case .autoPaste:
                 ((try? self.logLines()) ?? []).contains { $0["event"] as? String == "rewrite.offered" }
-            }
-        case .palette:
-            rig.delegate.insertFromPaletteForTesting(Self.words)
-            await waitUntil("\(route) ended") {
+            case .palette:
                 ((try? self.logLines()) ?? []).contains {
                     ($0["event"] as? String)?.hasPrefix("palette.inserted") == true
                 }
