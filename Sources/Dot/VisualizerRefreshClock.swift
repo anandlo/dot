@@ -71,6 +71,9 @@ struct VisualizerPresentationLag: Equatable, Sendable {
 final class VisualizerPresentationReports: Sendable {
     /// How many drawables the layer has.
     static let drawableCount = 3
+    /// How long after the last commit drawables still unreported are given up:
+    /// a report that never comes must not stop the clock for good.
+    static let lostAfter: CFTimeInterval = 1
 
     struct Shown: Sendable, Equatable {
         /// The refresh the frame was committed in.
@@ -83,7 +86,7 @@ final class VisualizerPresentationReports: Sendable {
         var committed = 0
         var reported = 0
         var shown: [Shown] = []
-        var lastShownAt: CFTimeInterval?
+        var lastCommitAt: CFTimeInterval = 0
     }
 
     private let state: OSAllocatedUnfairLock<State>
@@ -95,27 +98,30 @@ final class VisualizerPresentationReports: Sendable {
     }
 
     /// Whether every drawable of the layer is committed and not yet reported,
-    /// so that asking the layer for one would wait.
-    var allUnreported: Bool {
-        state.withLock { $0.committed - $0.reported >= Self.drawableCount }
+    /// so that asking the layer for one could wait.
+    func allUnreported(at now: CFTimeInterval) -> Bool {
+        state.withLock { state in
+            guard state.committed - state.reported >= Self.drawableCount else { return false }
+            guard now - state.lastCommitAt >= Self.lostAfter else { return true }
+            state.reported = state.committed
+            return false
+        }
     }
 
-    /// When the display last showed one of the frames.
-    var lastShownAt: CFTimeInterval? {
-        state.withLock { $0.lastShownAt }
-    }
-
-    func commit() {
-        state.withLock { $0.committed += 1 }
+    func commit(at now: CFTimeInterval) {
+        state.withLock { state in
+            state.committed += 1
+            state.lastCommitAt = now
+        }
     }
 
     /// Records what became of a drawable committed in `refresh`: the time it
     /// was shown, or `0` when it was dropped.
     func report(refresh: Int, presentedTime: CFTimeInterval) {
         state.withLock { state in
-            state.reported += 1
+            // A report of a drawable given up already is not counted twice.
+            state.reported = min(state.reported + 1, state.committed)
             guard presentedTime > 0 else { return }
-            state.lastShownAt = presentedTime
             // The thread reads them every refresh; more than a few waiting
             // means it was away, and the oldest tell nothing new.
             if state.shown.count == 8 { state.shown.removeFirst() }

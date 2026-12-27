@@ -56,6 +56,8 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         style: HUDVisualizer = .matrix,
         device: (any MTLDevice)? = presenterTestDevice(),
         layer: CAMetalLayer? = nil,
+        refreshInterval: CFTimeInterval = 1.0 / 60,
+        countsReports: Bool = false,
         drawableIsFree: (@Sendable () -> Bool)? = nil,
         delivered: (@Sendable (VisualizerDeliveredFrame) -> Void)? = nil
     ) -> Rig {
@@ -74,7 +76,7 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
                 reportsPresentation: { true },
                 makeDevice: { device },
                 now: { start },
-                drawableIsFree: drawableIsFree ?? { display.free }
+                drawableIsFree: countsReports ? nil : drawableIsFree ?? { display.free }
             )
         )
         var config = VisualizerPresenterConfig()
@@ -82,6 +84,7 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         config.boundsSize = CGSize(width: 316, height: 26)
         config.backingScale = 2
         config.maximumFramesPerSecond = 60
+        config.refreshInterval = refreshInterval
         config.visualizer = style
         config.visible = true
         config.isRecording = true
@@ -266,22 +269,41 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         XCTAssertEqual(rig.display.frames.count, 600)
     }
 
-    /// With no drawable free the thread does not wait: the refresh is counted
-    /// and left, and the next is drawn as usual.
-    func testARefreshWithoutADrawableIsCountedAndLeft() {
+    /// With no drawable free the thread asks once more a few milliseconds
+    /// later, when the report of the frame just shown has come, and then
+    /// leaves the refresh. It never waits in the layer.
+    func testARefreshWithoutADrawableIsAskedForAgainAndThenLeft() throws {
         let rig = makeRig()
         rig.worker.refreshFired(at: wake(0))
         rig.display.free = false
-        rig.worker.refreshFired(at: wake(1))
+        let again = try XCTUnwrap(rig.worker.refreshFired(at: wake(1)))
+        XCTAssertEqual(again, wake(1) + 0.003, accuracy: 1e-9)
+        let next = try XCTUnwrap(rig.worker.refreshFired(at: again))
+        XCTAssertEqual(next, moment(2) + 0.001, accuracy: 1e-9)
         rig.display.free = true
         rig.worker.refreshFired(at: wake(2))
         XCTAssertEqual(indices(rig.display.moments), [2, 4])
-        XCTAssertEqual(rig.channel.statistics.finishTake()?.noDrawable, 1)
+        let summary = rig.channel.statistics.finishTake()
+        XCTAssertEqual(summary?.noDrawable, 1)
+        XCTAssertEqual(summary?.skipped, 0)
     }
 
-    /// A second in which the display showed no frame hands the thread back to
-    /// the display link.
-    func testASecondWithoutAPresentedFrameFallsBackToTheLink() throws {
+    /// A report that comes a moment after the wake-up costs no frame.
+    func testAReportThatComesLateCostsNoFrame() throws {
+        let rig = makeRig()
+        rig.worker.refreshFired(at: wake(0))
+        rig.display.free = false
+        let again = try XCTUnwrap(rig.worker.refreshFired(at: wake(1)))
+        rig.display.free = true
+        rig.worker.refreshFired(at: again)
+        XCTAssertEqual(indices(rig.display.moments), [2, 3])
+        XCTAssertEqual(rig.channel.statistics.finishTake()?.noDrawable, 0)
+    }
+
+    /// A card that is not seen for a while, as on another desktop, has no
+    /// frame reported shown. The timer keeps drawing, and the display link is
+    /// not taken for it.
+    func testAQuietStretchKeepsTheTimer() throws {
         let device = try requirePresenterTestDevice()
         let layer = VisualizerPresenter.makeLayer()
         layer.device = device
@@ -290,12 +312,78 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
             rig.worker.refreshFired(at: wake(index))
             rig.worker.debugReports.report(refresh: index, presentedTime: moment(index + 2))
         }
-        // Nothing is shown after frame 29, at refresh 31.
-        for index in 30..<90 { rig.worker.refreshFired(at: wake(index)) }
+        for index in 30..<240 { rig.worker.refreshFired(at: wake(index)) }
         XCTAssertEqual(rig.worker.debugClockName, "refresh")
-        XCTAssertNil(rig.worker.refreshFired(at: wake(92)))
-        XCTAssertEqual(rig.worker.debugClockName, "link")
+        XCTAssertEqual(rig.display.frames.count, 240)
         rig.worker.stopClock()
+    }
+
+    /// A take that starts unseen keeps the timer too, and draws on once the
+    /// card is seen.
+    func testATakeStartedUnseenKeepsTheTimer() throws {
+        let device = try requirePresenterTestDevice()
+        let layer = VisualizerPresenter.makeLayer()
+        layer.device = device
+        let rig = makeRig(device: device, layer: layer)
+        for index in 0..<150 { rig.worker.refreshFired(at: wake(index)) }
+        XCTAssertEqual(rig.worker.debugClockName, "refresh")
+        XCTAssertEqual(rig.display.frames.count, 150)
+        rig.worker.stopClock()
+    }
+
+    /// Drawables whose report never comes are given up after a second, so
+    /// that they do not stop the clock for good.
+    func testReportsThatNeverComeStopTheClockForASecondAtMost() {
+        let rig = makeRig(countsReports: true)
+        for index in 0..<3 {
+            rig.worker.refreshFired(at: wake(index))
+            rig.worker.debugReports.commit(at: wake(index))
+        }
+        for index in 3..<62 { rig.worker.refreshFired(at: wake(index)) }
+        XCTAssertEqual(rig.display.frames.count, 3, "all three drawables are out")
+        rig.worker.refreshFired(at: wake(63))
+        XCTAssertEqual(rig.display.frames.count, 4)
+    }
+
+    /// The timer runs at the display's own rate, also below 60 Hz and at the
+    /// rates that are no whole number.
+    func testTheClockRunsAtTheDisplaysRate() throws {
+        for interval in [1.0 / 30, 1.0 / 50, 1001.0 / 60_000, 1.0 / 120] {
+            let rig = makeRig(refreshInterval: interval)
+            var now = start + 0.002
+            for _ in 0..<20 {
+                let next = try XCTUnwrap(rig.worker.refreshFired(at: now))
+                now = next + 0.001
+            }
+            let steps = zip(rig.display.moments, rig.display.moments.dropFirst()).map { $1 - $0 }
+            XCTAssertEqual(steps.count, 19, "\(1 / interval) Hz")
+            for step in steps { XCTAssertEqual(step, interval, accuracy: 1e-9, "\(1 / interval) Hz") }
+        }
+    }
+
+    /// The presenter tells the thread the rate of the display the view is on,
+    /// and starts a new clock when a take moves to another.
+    func testAMoveToADisplayOfAnotherRateStartsANewClock() {
+        _ = NSApplication.shared
+        let interval = OSAllocatedUnfairLock(initialState: 1.0 / 60)
+        var environment = VisualizerPresenter.Environment()
+        environment.clock = .manual
+        environment.isOnScreen = { _ in true }
+        environment.refreshInterval = { _ in interval.withLock { $0 } }
+        let presenter = VisualizerPresenter(reader: ScriptedVoice.liveReader, environment: environment)
+        defer { presenter.shutdown() }
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 316, height: 26))
+        view.wantsLayer = true
+        presenter.beginTake(calibration: nil)
+        presenter.show(on: view)
+        let first = presenter.reading().epoch
+        XCTAssertEqual(presenter.currentConfig.refreshInterval, 1.0 / 60)
+        presenter.show(on: view)
+        XCTAssertEqual(presenter.reading().epoch, first)
+        interval.withLock { $0 = 1.0 / 50 }
+        presenter.show(on: view)
+        XCTAssertEqual(presenter.reading().epoch, first + 1)
+        XCTAssertEqual(presenter.currentConfig.refreshInterval, 1.0 / 50)
     }
 
     /// The frame is published as it is committed, as on the link, and the
@@ -347,16 +435,14 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
     func testThreeUnreportedFramesAreAllTheDrawables() {
         let reports = VisualizerPresentationReports()
         for _ in 0..<3 {
-            XCTAssertFalse(reports.allUnreported)
-            reports.commit()
+            XCTAssertFalse(reports.allUnreported(at: start))
+            reports.commit(at: start)
         }
-        XCTAssertTrue(reports.allUnreported)
+        XCTAssertTrue(reports.allUnreported(at: start))
         reports.report(refresh: 1, presentedTime: 0)
-        XCTAssertFalse(reports.allUnreported)
-        XCTAssertNil(reports.lastShownAt, "a dropped frame was not shown")
-        reports.commit()
+        XCTAssertFalse(reports.allUnreported(at: start))
+        reports.commit(at: start)
         reports.report(refresh: 2, presentedTime: start)
-        XCTAssertEqual(reports.lastShownAt, start)
         var shown: [VisualizerPresentationReports.Shown] = []
         reports.drain { shown.append($0) }
         reports.drain { shown.append($0) }
@@ -377,8 +463,6 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         environment.isOnScreen = { _ in true }
         environment.maximumFramesPerSecond = { _ in 60 }
         environment.frameDelivered = { drawn.withLock { $0 += 1 } }
-        // No display, so no frame is ever shown.
-        environment.clockNeedsPresentation = false
         let presenter = VisualizerPresenter(reader: ScriptedVoice.liveReader, environment: environment)
         defer { presenter.shutdown() }
         let frame = NSRect(x: 0, y: 0, width: 316, height: 26)

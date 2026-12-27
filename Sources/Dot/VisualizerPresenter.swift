@@ -15,8 +15,7 @@ enum VisualizerPresenterClock: Sendable, Equatable {
     /// ``VisualizerPresenterWorker/refreshFired(at:)``.
     case refreshByHand
     /// A `CAMetalDisplayLink` on the visualizer's run loop, which hands each
-    /// frame the drawable it is presented in. The refresh clock falls back to
-    /// it when the display shows none of its frames.
+    /// frame the drawable it is presented in.
     case displayLink
     /// A timer on the visualizer's run loop. Nothing is presented: each frame
     /// is handed to ``VisualizerPresenter/Environment/delivery``. Tests use it,
@@ -270,9 +269,6 @@ struct VisualizerWorkerOptions: Sendable {
     /// Overrides whether the refresh clock finds a drawable free; `nil` in the
     /// app.
     var drawableIsFree: (@Sendable () -> Bool)?
-    /// Whether the refresh clock gives way to the link when the display shows
-    /// none of its frames. A measurement off every display turns it off.
-    var needsPresentation = true
     /// Told of each step of each frame, on the visualizer's thread and Metal's;
     /// `nil` in the app.
     var trace: (@Sendable (VisualizerFrameEvent) -> Void)?
@@ -307,13 +303,18 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
     /// enough that a slightly early timer does not fall before the refresh,
     /// early enough to leave the rest of the refresh to draw and commit in.
     private static let wakeAfterRefresh = 0.001
+    /// How long the refresh clock waits to ask again when no drawable is free:
+    /// the report of a frame shown at a refresh comes a few milliseconds after
+    /// it, and until then its drawable counts as held.
+    private static let askAgainAfter = 0.003
+    /// The refresh the clock is asking a second time for.
+    private var askedAgain: Int?
     private var grid: VisualizerRefreshGrid?
     private var refreshTimer: CFRunLoopTimer?
     private var reports = VisualizerPresentationReports()
     private var lag = VisualizerPresentationLag()
     /// The last refresh the refresh clock was woken in.
     private var lastRefresh: Int?
-    private var clockStartedAt: CFTimeInterval = 0
     /// The refresh the frame being drawn is committed in, on the refresh clock.
     private var commitRefresh: Int?
     /// For a measurement: when the frame being drawn was due, when the thread
@@ -565,7 +566,7 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
     private func startClock(framesPerSecond: Int) {
         switch options.clock {
         case .refresh, .refreshByHand:
-            startRefreshClock(framesPerSecond: framesPerSecond)
+            startRefreshClock()
         case .displayLink:
             startDisplayLink(framesPerSecond: framesPerSecond)
         case .timer(let interval):
@@ -601,7 +602,7 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
         self.link = link
     }
 
-    private func startRefreshClock(framesPerSecond: Int) {
+    private func startRefreshClock() {
         if options.clock == .refresh {
             guard device != nil, queue != nil else { return }
             guard layerHandle != nil else {
@@ -610,8 +611,9 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
             }
         }
         clockName = "refresh"
-        clockStartedAt = options.now()
-        grid = VisualizerRefreshGrid(origin: clockStartedAt, period: 1 / CFTimeInterval(max(60, framesPerSecond)))
+        let interval = channel.state.withLock { $0.config.refreshInterval }
+        grid = VisualizerRefreshGrid(origin: options.now(), period: interval > 0 ? interval : 1.0 / 60)
+        askedAgain = nil
         // New ones: a report for a drawable of the clock before this one says
         // nothing about this one.
         reports = VisualizerPresentationReports()
@@ -640,6 +642,10 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
     /// refresh at which it will be seen. A wake-up that comes late draws for
     /// the refresh it came in, and those it ran over are left out.
     ///
+    /// The clock goes on however long no frame is reported shown: a card that
+    /// is not seen, as on another desktop, is seen again later. A take that
+    /// never reaches the screen is handed back by the presenter.
+    ///
     /// - Parameter now: when the wake-up began, on the media clock.
     /// - Returns: when to wake next, or `nil` when the clock is stopped.
     @discardableResult
@@ -654,46 +660,44 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
             lag.observe(grid.index(at: shown.time + grid.period / 2) - shown.refresh)
         }
         self.grid = grid
-        if options.needsPresentation, layerHandle != nil,
-           now - max(clockStartedAt, reports.lastShownAt ?? 0) >= 1 {
-            // A second without a frame on screen: the link for the rest of
-            // this clock.
-            stopClock()
-            startDisplayLink(framesPerSecond: snapshot.config.maximumFramesPerSecond)
-            return nil
-        }
         let current = grid.index(at: now)
         let next = grid.moment(current + 1) + Self.wakeAfterRefresh
         if let last = lastRefresh {
             guard current > last else { return next }
             for _ in (last + 1)..<current { channel.statistics.recordSkipped() }
         }
+        let drawn = drawFrame(in: current, on: grid, woke: now, config: snapshot.config)
+        if !drawn {
+            let again = now + Self.askAgainAfter
+            if askedAgain != current, again < next {
+                askedAgain = current
+                return again
+            }
+            channel.statistics.recordNoDrawable()
+            options.trace?(.noDrawable(due: grid.moment(current) + Self.wakeAfterRefresh, woke: now))
+        }
         lastRefresh = current
-        drawFrame(in: current, on: grid, woke: now, config: snapshot.config)
         return next
     }
 
+    /// - Returns: `false` when no drawable was free and nothing was drawn.
     private func drawFrame(
         in refresh: Int,
         on grid: VisualizerRefreshGrid,
         woke: CFTimeInterval,
         config: VisualizerPresenterConfig
-    ) {
+    ) -> Bool {
         let due = grid.moment(refresh) + Self.wakeAfterRefresh
         // Whether a drawable is free is known before the layer is asked, so
         // the thread never waits in the layer for one.
         var drawable: (any CAMetalDrawable)?
-        var free = options.drawableIsFree?() ?? !reports.allUnreported
+        var free = options.drawableIsFree?() ?? !reports.allUnreported(at: woke)
         if free, options.clock == .refresh {
             fitDrawable(scale: config.backingScale)
             drawable = layerHandle?.layer.nextDrawable()
             free = drawable != nil
         }
-        guard free else {
-            channel.statistics.recordNoDrawable()
-            options.trace?(.noDrawable(due: due, woke: woke))
-            return
-        }
+        guard free else { return false }
         // The frame has to be committed before the next refresh.
         let deadline = grid.moment(refresh + 1)
         commitRefresh = refresh
@@ -710,6 +714,7 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
         if drawable != nil, outcome == .drawn, CACurrentMediaTime() > deadline {
             channel.statistics.recordLateCommit()
         }
+        return true
     }
 
     @objc private func timerFired(_ timer: Timer) {
@@ -911,7 +916,7 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
         let committedInTime = commitDeadline.map { CACurrentMediaTime() <= $0 } ?? false
         let reports = self.reports
         let refresh = commitRefresh
-        if refresh != nil { reports.commit() }
+        if refresh != nil { reports.commit(at: CACurrentMediaTime()) }
         let trace = options.trace
         tracedFrames += 1
         let id = tracedFrames
@@ -1015,6 +1020,10 @@ final class VisualizerPresenter {
         var isOnScreen: @MainActor (NSView) -> Bool = { $0.window?.screen != nil }
         /// The pixels per point of the window a view is in.
         var backingScale: @MainActor (NSView) -> CGFloat? = { $0.window?.backingScaleFactor }
+        /// The time between two refreshes of the display a view is on.
+        var refreshInterval: @MainActor (NSView) -> CFTimeInterval = { view in
+            view.window?.screen?.minimumRefreshInterval ?? 1.0 / 60
+        }
         /// The fastest refresh of the display a view is on.
         var maximumFramesPerSecond: @MainActor (NSView) -> Int = { view in
             view.window?.screen?.maximumFramesPerSecond ?? 120
@@ -1042,8 +1051,6 @@ final class VisualizerPresenter {
         /// in between the two; the app leaves it `nil`.
         var frameDelivered: (@Sendable () -> Void)?
         var makeDevice: @Sendable () -> (any MTLDevice)? = { MTLCreateSystemDefaultDevice() }
-        /// See ``VisualizerWorkerOptions/needsPresentation``.
-        var clockNeedsPresentation = true
         /// See ``VisualizerWorkerOptions/trace``.
         var trace: (@Sendable (VisualizerFrameEvent) -> Void)?
     }
@@ -1125,7 +1132,6 @@ final class VisualizerPresenter {
             reportsPresentation: environment.reportsPresentation,
             frameDelivered: environment.frameDelivered,
             makeDevice: environment.makeDevice,
-            needsPresentation: environment.clockNeedsPresentation,
             trace: environment.trace
         )
         let thread = Thread {
@@ -1181,6 +1187,7 @@ final class VisualizerPresenter {
         next.boundsSize = config.boundsSize
         next.backingScale = config.backingScale
         next.maximumFramesPerSecond = config.maximumFramesPerSecond
+        next.refreshInterval = config.refreshInterval
         next.take = config.take
         next.demonstration = config.demonstration
         next.calibration = config.calibration
@@ -1205,6 +1212,7 @@ final class VisualizerPresenter {
         let scale = environment.backingScale(view) ?? config.backingScale
         let size = view.bounds.size
         let framesPerSecond = max(60, environment.maximumFramesPerSecond(view))
+        let refreshInterval = environment.refreshInterval(view)
         var restart = !running
         if metalLayer == nil || hostLayer !== host {
             removeLayer()
@@ -1228,7 +1236,8 @@ final class VisualizerPresenter {
             layer.contentsScale = scale
             CATransaction.commit()
         }
-        if scale != config.backingScale || framesPerSecond != config.maximumFramesPerSecond {
+        if scale != config.backingScale || framesPerSecond != config.maximumFramesPerSecond
+            || refreshInterval != config.refreshInterval {
             restart = true
         }
         let resized = size != config.boundsSize
@@ -1236,6 +1245,7 @@ final class VisualizerPresenter {
         config.boundsSize = size
         config.backingScale = scale
         config.maximumFramesPerSecond = framesPerSecond
+        config.refreshInterval = refreshInterval
         if restart {
             config.generation += 1
             epoch += 1
