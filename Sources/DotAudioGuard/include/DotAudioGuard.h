@@ -32,6 +32,21 @@ extern NSString *const DotAudioGuardExceptionNameKey;
 + (BOOL)prepareEngine:(AVAudioEngine *)engine
                 error:(NSError **)error NS_SWIFT_NAME(prepare(_:));
 
++ (BOOL)removeTapOnNode:(AVAudioNode *)node
+                    bus:(AVAudioNodeBus)bus
+                  error:(NSError **)error NS_SWIFT_NAME(removeTap(on:bus:));
+
++ (nullable AVAudioFormat *)inputFormatOfNode:(AVAudioNode *)node
+                                          bus:(AVAudioNodeBus)bus
+                                        error:(NSError **)error
+    NS_SWIFT_NAME(inputFormat(of:bus:));
+
++ (BOOL)stopEngine:(AVAudioEngine *)engine
+             error:(NSError **)error NS_SWIFT_NAME(stop(_:));
+
++ (BOOL)resetEngine:(AVAudioEngine *)engine
+              error:(NSError **)error NS_SWIFT_NAME(reset(_:));
+
 /// A start that fails without an exception keeps AVFAudio's own error.
 + (BOOL)startEngine:(AVAudioEngine *)engine
               error:(NSError **)error NS_SWIFT_NAME(start(_:));

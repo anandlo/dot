@@ -847,7 +847,12 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
     private var tapsRefused = 0
     private var raisesNextPrepare = false
     private var raisesNextStart = false
-    private var deviceRate: Double?
+    private var refusesSelection = false
+    private var raisesNextFormatRead = false
+    /// Called when a selection is asked, standing in for what an engine costs.
+    var onSelect: (@Sendable () -> Void)?
+    /// Called after a tap was refused.
+    var onRefusedTap: (@Sendable () -> Void)?
     private var startDelay: TimeInterval = 0
     private var startGate: DispatchSemaphore?
     private var failStartAlways = false
@@ -914,17 +919,17 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
         lock.unlock()
     }
 
-    /// The rate Core Audio names for the device, when a test gives it one.
-    func setHardwareRate(_ rate: Double?) {
+    /// Every selection fails, as for a device that went away.
+    func refuseSelection() {
         lock.lock()
-        deviceRate = rate
+        refusesSelection = true
         lock.unlock()
     }
 
-    func hardwareSampleRate() -> Double? {
+    func raiseOnNextFormatRead() {
         lock.lock()
-        defer { lock.unlock() }
-        return deviceRate
+        raisesNextFormatRead = true
+        lock.unlock()
     }
 
     var hasTap: Bool {
@@ -1006,8 +1011,11 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
 
     func selectInputDevice(uid: String) throws {
         lock.lock()
-        if followsSelection { deviceUID = uid }
+        let refuses = refusesSelection
+        if followsSelection, !refuses { deviceUID = uid }
         lock.unlock()
+        onSelect?()
+        if refuses { throw Refused() }
     }
 
     /// Makes the engine report a format with no input, as a Mac does when its
@@ -1025,7 +1033,12 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
         return formatReads
     }
 
-    func inputFormat(forBus bus: AVAudioNodeBus) -> AVAudioFormat {
+    func inputFormat(forBus bus: AVAudioNodeBus) throws -> AVAudioFormat {
+        lock.lock()
+        let raises = raisesNextFormatRead
+        raisesNextFormatRead = false
+        lock.unlock()
+        if raises { throw Self.raised }
         lock.lock()
         formatReads += 1
         let noInput = self.noInput
@@ -1077,6 +1090,7 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
         tapAttemptsStorage += 1
         if tapsRefused > 0 {
             tapsRefused -= 1
+            onRefusedTap?()
             throw Self.raised
         }
         installCountStorage += 1
@@ -1256,7 +1270,8 @@ final class DirectCaptureHarness {
         afterHandle: (@Sendable () -> Void)? = nil,
         beforeMove: (@Sendable () -> Void)? = nil,
         makeEngine: (@Sendable () -> CaptureEngine)? = nil,
-        enginePause: @escaping @Sendable () -> Void = {}
+        enginePause: @escaping @Sendable () -> Void = { Thread.sleep(forTimeInterval: 0.02) },
+        deviceRate: @escaping @Sendable (String?) -> Double? = { _ in nil }
     ) {
         let wakeCenter = NotificationCenter()
         let previousCatalog = MicrophoneCatalog.cache
@@ -1296,7 +1311,8 @@ final class DirectCaptureHarness {
             },
             beforeMove: beforeMove,
             directCapture: standby,
-            enginePause: enginePause
+            enginePause: enginePause,
+            deviceRate: deviceRate
         ))
     }
 

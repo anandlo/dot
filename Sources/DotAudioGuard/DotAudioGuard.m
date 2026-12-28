@@ -51,6 +51,49 @@ static void DotAudioGuardFail(NSException *exception, NSError **error) {
     }
 }
 
++ (BOOL)removeTapOnNode:(AVAudioNode *)node
+                    bus:(AVAudioNodeBus)bus
+                  error:(NSError **)error {
+    @try {
+        [node removeTapOnBus:bus];
+        return YES;
+    } @catch (NSException *exception) {
+        DotAudioGuardFail(exception, error);
+        return NO;
+    }
+}
+
++ (AVAudioFormat *)inputFormatOfNode:(AVAudioNode *)node
+                                 bus:(AVAudioNodeBus)bus
+                               error:(NSError **)error {
+    @try {
+        return [node inputFormatForBus:bus];
+    } @catch (NSException *exception) {
+        DotAudioGuardFail(exception, error);
+        return nil;
+    }
+}
+
++ (BOOL)stopEngine:(AVAudioEngine *)engine error:(NSError **)error {
+    @try {
+        [engine stop];
+        return YES;
+    } @catch (NSException *exception) {
+        DotAudioGuardFail(exception, error);
+        return NO;
+    }
+}
+
++ (BOOL)resetEngine:(AVAudioEngine *)engine error:(NSError **)error {
+    @try {
+        [engine reset];
+        return YES;
+    } @catch (NSException *exception) {
+        DotAudioGuardFail(exception, error);
+        return NO;
+    }
+}
+
 + (BOOL)startEngine:(AVAudioEngine *)engine error:(NSError **)error {
     @try {
         return [engine startAndReturnError:error];

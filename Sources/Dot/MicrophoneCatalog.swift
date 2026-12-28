@@ -602,6 +602,11 @@ enum CoreAudioInput {
         return device
     }
 
+    /// The rate of the device with this UID, or of the default input for `nil`.
+    static func nominalSampleRate(forUID uid: String?) -> Double? {
+        (uid ?? defaultInputUID()).flatMap(deviceID(forUID:)).flatMap(nominalSampleRate(of:))
+    }
+
     /// The rate a device says it runs at now, or `nil` when the HAL cannot say.
     static func nominalSampleRate(of device: AudioDeviceID) -> Double? {
         var address = AudioObjectPropertyAddress(

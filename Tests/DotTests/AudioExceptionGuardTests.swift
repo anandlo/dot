@@ -42,6 +42,28 @@ final class AudioExceptionGuardTests: XCTestCase {
         assertException { try DotGuardedAudio.start(AVAudioEngine()) }
     }
 
+    /// Removing a tap from a bus that does not exist raises nothing, so only
+    /// the format read has an exception to show here.
+    func testReadingAFormatOnABusThatDoesNotExistComesBackAsAnError() throws {
+        let engine = AVAudioEngine()
+        let mixer = AVAudioMixerNode()
+        engine.attach(mixer)
+        try DotGuardedAudio.removeTap(on: mixer, bus: 99)
+        XCTAssertThrowsError(try DotGuardedAudio.inputFormat(of: mixer, bus: 99)) { error in
+            let error = error as NSError
+            XCTAssertEqual(error.domain, DotAudioGuardErrorDomain)
+            XCTAssertEqual(
+                error.userInfo[DotAudioGuardExceptionNameKey] as? String, "NSRangeException"
+            )
+        }
+    }
+
+    func testStoppingAndResettingAnIdleEngineSucceeds() throws {
+        let engine = AVAudioEngine()
+        try DotGuardedAudio.stop(engine)
+        try DotGuardedAudio.reset(engine)
+    }
+
     /// A dropped engine has to go: a reference the unwind left behind would
     /// keep its device open.
     func testAnEngineThatRaisedIsReleased() {
