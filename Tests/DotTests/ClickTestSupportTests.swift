@@ -84,9 +84,11 @@ final class ClickTestSupportTests: XCTestCase {
         window.contentView?.addSubview(field)
 
         let rescue = try rescue(window)
-        try pressAndRelease(window, at: point)
+        let trouble = try pressAndRelease(window, at: point)
 
         XCTAssertEqual(window.removed, 1, "the queued release was not removed")
+        XCTAssertGreaterThan(trouble.queuedAgain, 0, "the release was not told as queued again")
+        XCTAssertGreaterThan(trouble.foundNone, 0, "the release was not told as gone")
         XCTAssertEqual(rescue.count, 0, "the click waited for a release that never came")
         XCTAssertEqual(field.presses, 1, "the press did not reach the field")
         assertNoReleaseQueued()
@@ -107,14 +109,29 @@ final class ClickTestSupportTests: XCTestCase {
         assertNoReleaseQueued()
     }
 
+    func testAPressThatFindsItsReleaseHasNothingToTell() throws {
+        let window = shown(OffscreenWindow(size: size))
+        defer { window.close() }
+        let field = PressedField(string: "words")
+        field.frame = NSRect(x: 20, y: 20, width: 160, height: 24)
+        window.contentView?.addSubview(field)
+
+        let trouble = try pressAndRelease(window, at: point)
+
+        XCTAssertEqual(trouble, ReleaseTrouble())
+        XCTAssertEqual(field.presses, 1, "the press did not reach the field")
+        assertNoReleaseQueued()
+    }
+
     func testAControlThatDoesNotTrackGetsOneRelease() throws {
         let window = shown(OffscreenWindow(size: size))
         defer { window.close() }
         let view = UntrackingView(frame: NSRect(x: 0, y: 0, width: 200, height: 80))
         window.contentView?.addSubview(view)
 
-        try pressAndRelease(window, at: point)
+        let trouble = try pressAndRelease(window, at: point)
 
+        XCTAssertEqual(trouble, ReleaseTrouble())
         XCTAssertEqual(view.presses, 1, "the press did not reach the control")
         XCTAssertEqual(view.releases, 1, "the control was not released once")
         assertNoReleaseQueued()
