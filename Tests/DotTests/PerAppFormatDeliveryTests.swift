@@ -210,7 +210,6 @@ final class PerAppFormatDeliveryTests: XCTestCase {
                 return anchor
             },
             copy: recorder.copy,
-            clipboardUnchanged: { recorder.unchanged },
             pasteCommand: recorder.pasteCommand,
             restore: recorder.restore(_:after:)
         )
@@ -351,53 +350,6 @@ final class PerAppFormatDeliveryTests: XCTestCase {
     }
 
     @MainActor
-    func testARefusedKeyIsCopiedAndSaysWhy() async throws {
-        let config = try loadedConfig(enabled: true)
-        let recorder = PasteboardRecorder()
-        recorder.pasteRefused = true
-        let pressed = app("com.tinyspeck.slackmacgap")
-
-        let result = await dispatched(
-            transcript: transcript,
-            config: config,
-            atPress: pressed,
-            atDelivery: pressed,
-            recorder: recorder,
-            anchor: sentinelAnchor(for: chatInsertion)
-        )
-
-        XCTAssertEqual(result.decision, .copy(.postRefused))
-        XCTAssertEqual(result.delivery, .copied)
-        XCTAssertNil(result.anchor)
-        XCTAssertEqual(recorder.copies, [transcript, chatInsertion, transcript])
-        XCTAssertTrue(recorder.scheduledRestores.isEmpty)
-        XCTAssertEqual(recorder.finalClipboard, transcript)
-    }
-
-    /// A disputed key has its answer up to a second later.
-    @MainActor
-    func testWhatWasCopiedWhileTheKeyWasCountedStays() async throws {
-        for refused in [true, false] {
-            let config = try loadedConfig(enabled: true)
-            let recorder = PasteboardRecorder()
-            recorder.pasteRefused = refused
-            recorder.whileTheKeyIsCounted = { recorder.personCopies(Self.meanwhile) }
-            let pressed = app("com.tinyspeck.slackmacgap")
-
-            _ = await dispatched(
-                transcript: transcript,
-                config: config,
-                atPress: pressed,
-                atDelivery: pressed,
-                recorder: recorder
-            )
-            recorder.runDeferredRestore()
-
-            XCTAssertEqual(recorder.finalClipboard, Self.meanwhile, "refused \(refused)")
-        }
-    }
-
-    @MainActor
     func testUnformattedInsertionPastesTheOriginalOnceWithoutRestore() async throws {
         var cases: [(String, DotConfig)] = []
         cases.append(("formatting off", try loadedConfig(enabled: false)))
@@ -507,7 +459,6 @@ final class PerAppFormatDeliveryTests: XCTestCase {
                     return nil
                 },
                 copy: recorder.copy,
-                clipboardUnchanged: { recorder.unchanged },
                 pasteCommand: recorder.pasteCommand,
                 restore: recorder.restore(_:after:)
             )
@@ -521,132 +472,30 @@ final class PerAppFormatDeliveryTests: XCTestCase {
         XCTAssertEqual(recorder.finalClipboard, transcript, "rewritten clipboard must restore raw transcript on cancel")
         XCTAssertEqual(recorder.anchorCaptures, [chatInsertion])
     }
-
-    // MARK: - Something else copied while the delivery waits
-
-    private static let meanwhile = "a link copied while the words were on their way"
-
-    private enum Wait: CaseIterable {
-        case ask, anchorCapture
-    }
-
-    @MainActor
-    private func dispatched(
-        personCopiesDuring wait: Wait,
-        thenCancelled cancelled: Bool,
-        config: DotConfig,
-        recorder: PasteboardRecorder
-    ) async -> DispatchedTranscript? {
-        let pressed = app("com.tinyspeck.slackmacgap")
-        var result: DispatchedTranscript?
-        var task: Task<Void, Never>?
-        task = Task { @MainActor in
-            result = await dispatchTranscriptAsync(
-                transcript: transcript,
-                config: config,
-                atPress: pressed,
-                atDelivery: { pressed },
-                accessibilityGranted: {
-                    if wait == .ask { recorder.personCopies(Self.meanwhile) }
-                    return true
-                },
-                ownBundleIdentifier: "com.example.dot",
-                shouldCaptureAnchor: { true },
-                captureAnchor: { _ in
-                    if wait == .anchorCapture { recorder.personCopies(Self.meanwhile) }
-                    if cancelled { task?.cancel() }
-                    return nil
-                },
-                copy: recorder.copy,
-                clipboardUnchanged: { recorder.unchanged },
-                pasteCommand: recorder.pasteCommand,
-                restore: recorder.restore(_:after:)
-            )
-        }
-        await task?.value
-        return result
-    }
-
-    @MainActor
-    func testThePasteCarriesTheWordsWhenSomethingElseWasCopiedDuringAWait() async throws {
-        for wait in Wait.allCases {
-            for formats in [true, false] {
-                let recorder = PasteboardRecorder()
-                let config = try loadedConfig(enabled: formats)
-
-                let result = await dispatched(
-                    personCopiesDuring: wait, thenCancelled: false, config: config, recorder: recorder
-                )
-
-                XCTAssertEqual(result?.delivery, .pasted, "\(wait), formats \(formats)")
-                XCTAssertEqual(
-                    recorder.pastedText,
-                    formats ? chatInsertion : transcript,
-                    "\(wait), formats \(formats)"
-                )
-            }
-        }
-    }
-
-    @MainActor
-    func testACancelledDeliveryLeavesWhatWasCopiedDuringAWait() async throws {
-        for wait in Wait.allCases {
-            for formats in [true, false] {
-                let recorder = PasteboardRecorder()
-                let config = try loadedConfig(enabled: formats)
-
-                let result = await dispatched(
-                    personCopiesDuring: wait, thenCancelled: true, config: config, recorder: recorder
-                )
-
-                XCTAssertEqual(result?.delivery, .copied, "\(wait), formats \(formats)")
-                XCTAssertEqual(recorder.pasteCommands, 0, "\(wait), formats \(formats)")
-                XCTAssertEqual(recorder.finalClipboard, Self.meanwhile, "\(wait), formats \(formats)")
-            }
-        }
-    }
 }
 
 private final class PasteboardRecorder {
     var copies: [String] = []
     var pasteCommands = 0
     var pasteSucceeds = true
-    var pasteRefused = false
-    /// Runs after the key, while a disputed one would be counted.
-    var whileTheKeyIsCounted: (() -> Void)?
     var pastedText: String?
     var scheduledRestores: [(String, String)] = []
     var restoredClipboard: String?
     var anchorCaptures: [String] = []
     var events: [String] = []
-    private var changes = 0
-    private var lastWriteByDot = 0
-
-    /// Whether the clipboard is as Dot's last write left it.
-    var unchanged: Bool { changes == lastWriteByDot }
-
-    func personCopies(_ text: String) {
-        changes += 1
-        copies.append(text)
-        events.append("personCopied")
-    }
 
     func copy(_ text: String) {
-        changes += 1
-        lastWriteByDot = changes
         copies.append(text)
         events.append("copy:\(text)")
     }
 
-    func pasteCommand() -> Paste.Outcome {
+    func pasteCommand() -> Bool {
         pasteCommands += 1
         events.append(pasteSucceeds ? "pasteCommand:ok" : "pasteCommand:failed")
         if pasteSucceeds {
             pastedText = copies.last
         }
-        whileTheKeyIsCounted?()
-        if pasteRefused { return .refused }
-        return pasteSucceeds ? .sent : .failed
+        return pasteSucceeds
     }
 
     func restore(_ text: String, after insertion: String) {

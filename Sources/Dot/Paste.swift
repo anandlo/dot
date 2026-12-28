@@ -1,7 +1,6 @@
 import AppKit
 import ApplicationServices
 import Foundation
-import IOKit.hid
 import DotCore
 
 /// Delivers text to wherever the user is working.
@@ -9,88 +8,31 @@ enum Paste {
     /// The virtual key code of `V`.
     private static let vKeyCode: CGKeyCode = 9
 
-    /// What macOS answered when asked whether Dot may post key events.
-    ///
-    /// Without the first answer nothing is posted. Either one can be stale in a
-    /// running app: `trusted` can stay yes after the Accessibility entry is
-    /// removed, and `postAccess` stays no after it is granted. Where only
-    /// `trusted` says yes, the key is posted and macOS's count of it decides.
-    struct Access: Equatable, Sendable {
-        var trusted: Bool
-        var postAccess: Bool
-
-        /// Both answers, for the log of a paste that did not go out.
-        var logFields: [String: LogValue] {
-            ["ax_trusted": .bool(trusted), "post_access": .bool(postAccess)]
-        }
-    }
-
     /// What a paste asks of macOS, replaceable so a test can answer for it.
     struct System: Sendable {
         var trusted: @Sendable () -> Bool = { AXIsProcessTrusted() }
-        var postAccess: @Sendable () -> IOHIDAccessType = {
-            IOHIDCheckAccess(kIOHIDRequestTypePostEvent)
-        }
+        var post: @Sendable (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
         /// The key downs macOS has counted in the login session.
         var keyDowns: @Sendable () -> UInt32 = {
             CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
         }
         /// How long after a paste its key down is looked for in that count.
-        var countWindow = Duration.seconds(1)
-        var post: @Sendable (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
+        var countWindow = Duration.seconds(2)
         var askForAccess: @Sendable () -> Void = { Paste.requestAccessibility() }
         var frontmost: @Sendable () -> FrontmostApp? = { Paste.frontmostApp }
         /// Rises with every write to the pasteboard, by anyone. Reading it
         /// reads none of the contents.
         var clipboardChanges: @Sendable () -> Int = { NSPasteboard.general.changeCount }
-
-        /// Both answers, read off the main thread: the second is a blocking
-        /// call to `tccd` that takes tens of milliseconds.
-        func access() async -> Access {
-            Access(trusted: trusted(), postAccess: postAccess() == kIOHIDAccessTypeGranted)
-        }
     }
 
-    /// What became of one ⌘V.
-    enum Outcome: Equatable, Sendable {
-        case sent
-        /// Dot may not post, so nothing was posted.
-        case notPermitted
-        /// The key went out, the two answers disagreed and macOS did not count it.
-        case refused
-        /// The events could not be made.
-        case failed
+    /// Starts watching one paste's key down, in a task of its own.
+    typealias KeyDownWatch = @Sendable () -> Task<Bool, Never>
 
-        /// What the log calls the reason, or `nil` for a paste that went out.
-        var failureReason: String? {
-            switch self {
-            case .sent: nil
-            case .notPermitted: "accessibility_missing"
-            case .refused: "post_refused"
-            case .failed: "command_failed"
-            }
-        }
-    }
-
-    /// Whether Settings, the auto-paste toggle and the launch line call the
-    /// Accessibility permission granted.
+    /// Whether Dot may post synthetic key events.
     ///
-    /// The first answer alone, which follows a grant at once. It can still say
-    /// yes after the entry is removed from under a running Dot, which only a
-    /// paste finds out.
+    /// Posting a ⌘V needs the Accessibility permission.
     static var accessibilityGranted: Bool {
         AXIsProcessTrusted()
-    }
-
-    /// Records that a key went out and its outcome was not shown, because the
-    /// app is quitting.
-    static func logUnreportedForQuit() {
-        Log.shared.info("paste.unreported", ["reason": .string("quitting")])
-    }
-
-    /// Records that a paste stopped because the app is quitting.
-    static func logAbandonedForQuit() {
-        Log.shared.info("paste.abandoned", ["reason": .string("quitting")])
     }
 
     /// Asks for the Accessibility permission, showing the system prompt.
@@ -163,60 +105,55 @@ enum Paste {
     /// Sends a ⌘V to the frontmost application without blocking the calling thread,
     /// guaranteeing key-up even if the task is cancelled during the key hold.
     ///
-    /// The key is not held back for the count. Where the two answers disagree
-    /// only the outcome is: it is returned once the key has been counted, or
-    /// after ``System/countWindow`` without. Nothing is remembered from one
-    /// paste to the next, because an entry removed after a grant leaves both
-    /// answers as the grant did, and only its own count tells it apart.
-    ///
-    /// - Parameter access: what macOS answered for this paste. The caller asks
-    ///   first, so that its own checks on the frontmost app come after the wait.
-    /// - Returns: what became of the key press.
+    /// - Returns: `false` when the Accessibility permission is missing or the
+    ///   event could not be created.
     @discardableResult
-    static func pasteCommandAsync(_ system: System = System(), access: Access) async -> Outcome {
-        guard access.trusted else { return .notPermitted }
-        guard let source = CGEventSource(stateID: .combinedSessionState) else { return .failed }
+    static func pasteCommandAsync(_ system: System = System()) async -> Bool {
+        guard system.trusted() else { return false }
+        guard let source = CGEventSource(stateID: .combinedSessionState) else { return false }
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: false)
-        else { return .failed }
+        else { return false }
         down.flags = .maskCommand
         up.flags = .maskCommand
-        let before = system.keyDowns()
-        let posted = ContinuousClock.now
         system.post(down)
-        let count = countKeyDown(after: before, since: posted, system)
+        defer { system.post(up) }
         try? await Task.sleep(for: .milliseconds(15))
-        system.post(up)
-        guard !access.postAccess else { return .sent }
-        return await count.value ? .sent : .refused
+        return true
     }
 
-    /// Watches for the key-down count to rise after a paste, and logs whether it
-    /// did and when it was seen to.
+    /// Reads the key-down count ahead of a ⌘V, and returns what watches for it
+    /// to rise once the key has gone out.
     ///
-    /// A ⌘V macOS accepted was counted after 319 to 370 ms (3 of 3, build
-    /// 27a4e3c), and an event it refused was not counted (1 of 1, a mouse move).
-    /// A key the person presses meanwhile raises the count too, so a refused
-    /// paste can then read as sent. A task of its own, so that cancelling the
-    /// paste does not cut the wait short.
-    private static func countKeyDown(
-        after before: UInt32,
-        since posted: ContinuousClock.Instant,
-        _ system: System
-    ) -> Task<Bool, Never> {
-        Task.detached {
-            let clock = ContinuousClock()
-            let deadline = posted.advanced(by: system.countWindow)
-            var counted = system.keyDowns() != before
-            while !counted, clock.now < deadline {
-                try? await Task.sleep(for: .milliseconds(5))
-                counted = system.keyDowns() != before
+    /// macOS can drop a posted key and say nothing, for one when the
+    /// Accessibility entry is removed from under a running Dot. The watch ends
+    /// when the count has risen, or after ``System/countWindow`` without, logs
+    /// `paste.counted` and yields whether it rose. A ⌘V macOS accepted was
+    /// counted after 319 to 370 ms (3 of 3, build 27a4e3c), and an event it
+    /// refused was not counted (1 of 1, a mouse move).
+    ///
+    /// Known limits. A key pressed meanwhile raises the count too and can hide
+    /// a refusal, the paste shortcut's own key and Return in the palette among
+    /// them. Settings and the auto-paste toggle follow `AXIsProcessTrusted`
+    /// alone and may not show a removal while Dot runs.
+    static func keyDownWatch(_ system: System = System()) -> KeyDownWatch {
+        let before = system.keyDowns()
+        let started = ContinuousClock.now
+        return {
+            Task.detached {
+                let clock = ContinuousClock()
+                let deadline = started.advanced(by: system.countWindow)
+                var counted = system.keyDowns() != before
+                while !counted, clock.now < deadline {
+                    try? await Task.sleep(for: .milliseconds(5))
+                    counted = system.keyDowns() != before
+                }
+                Log.shared.info("paste.counted", [
+                    "counted": .bool(counted),
+                    "ms": .int(Int(started.duration(to: clock.now) / .milliseconds(1))),
+                ])
+                return counted
             }
-            Log.shared.info("paste.counted", [
-                "counted": .bool(counted),
-                "ms": .int(Int(posted.duration(to: clock.now) / .milliseconds(1))),
-            ])
-            return counted
         }
     }
 }

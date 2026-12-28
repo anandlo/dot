@@ -41,22 +41,19 @@ struct DispatchedTranscript {
 ///
 /// The original words go on the clipboard before the guard, the insertion goes
 /// on it only when a paste is allowed, and the original words are restored
-/// after a successful paste of a rewritten transcript. Something the person
-/// copies while the delivery waits stays on the clipboard unless a paste goes
-/// out. A key macOS did not take ends as a copy, with its own reason.
+/// after a successful paste of a rewritten transcript.
 @MainActor
 func dispatchTranscriptAsync(
     transcript: String,
     config: DotConfig,
     atPress: FrontmostApp?,
     atDelivery: () -> FrontmostApp?,
-    accessibilityGranted: () async -> Bool,
+    accessibilityGranted: () -> Bool,
     ownBundleIdentifier: String,
     shouldCaptureAnchor: () -> Bool,
     captureAnchor: (String) async -> InsertionAnchor?,
     copy: (String) -> Void,
-    clipboardUnchanged: () -> Bool,
-    pasteCommand: () async -> Paste.Outcome,
+    pasteCommand: () async -> Bool,
     restore: (String, String) -> Void
 ) async -> DispatchedTranscript {
     let formatted = perAppFormatDelivery(
@@ -67,13 +64,10 @@ func dispatchTranscriptAsync(
     let plan = formatted.plan
     copy(plan.clipboard)
     let capture = shouldCaptureAnchor()
-    // Asked first, so that the frontmost app below is the one that is there
-    // after the wait. With auto-paste off the answer decides nothing.
-    let granted = config.autoPaste ? await accessibilityGranted() : false
     let decision = PasteDecision.decide(
         atPress: atPress,
         atDelivery: atDelivery(),
-        accessibilityGranted: granted,
+        accessibilityGranted: accessibilityGranted(),
         autoPasteEnabled: config.autoPaste,
         ownBundleIdentifier: ownBundleIdentifier
     )
@@ -81,14 +75,12 @@ func dispatchTranscriptAsync(
     switch decision {
     case .paste:
         let rewritten = plan.insertion != plan.clipboard
-        // Something the person has copied since is left alone until a key is
-        // sure to go out.
-        if rewritten, clipboardUnchanged() {
+        if rewritten {
             copy(plan.insertion)
         }
         let anchor = capture ? await captureAnchor(plan.insertion) : nil
         guard !Task.isCancelled else {
-            if rewritten, clipboardUnchanged() {
+            if rewritten {
                 copy(plan.clipboard)
             }
             return DispatchedTranscript(
@@ -99,21 +91,12 @@ func dispatchTranscriptAsync(
                 anchor: nil
             )
         }
-        // Something copied during the waits above would be pasted instead.
-        if !clipboardUnchanged() {
-            copy(plan.insertion)
-        }
-        let outcome = await pasteCommand()
-        guard outcome == .sent else {
-            // A refused key is known up to a second after it went out, time
-            // enough to copy something else.
-            if clipboardUnchanged() {
-                copy(plan.clipboard)
-            }
+        guard await pasteCommand() else {
+            copy(plan.clipboard)
             return DispatchedTranscript(
                 grammar: formatted.grammar,
                 plan: plan,
-                decision: outcome == .refused ? .copy(.postRefused) : decision,
+                decision: decision,
                 delivery: .copied,
                 anchor: nil
             )

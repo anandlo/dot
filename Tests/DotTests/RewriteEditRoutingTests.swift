@@ -10,10 +10,10 @@ import XCTest
 /// test sets, so no test ever posts a real key event.
 @MainActor
 private final class PasteCommandSpy {
-    var answer = Paste.Outcome.sent
+    var answer = true
     private(set) var calls = 0
 
-    func send() async -> Paste.Outcome {
+    func send() async -> Bool {
         calls += 1
         return answer
     }
@@ -50,8 +50,7 @@ final class RewriteEditRoutingTests: XCTestCase {
             factory: factory,
             textFields: fields,
             copy: copy,
-            clipboardChanges: { 0 },
-            sendPasteCommand: { _ in .failed },
+            sendPasteCommand: { false },
             frontmost: { 42 },
             versionEditFlushDelay: delay
         )
@@ -372,34 +371,30 @@ final class RewriteEditRoutingTests: XCTestCase {
     /// any chance of reaching the real one.
     func testTheCardPasteCommandRefusesUnderXCTest() async {
         let spy = PasteCommandSpy()
-        let access = Paste.Access(trusted: true, postAccess: true)
 
         let underTest = await AppDelegate.cardPasteCommand(
-            access: access,
             underXCTest: { true },
-            paste: { _ in await spy.send() }
+            paste: { await spy.send() }
         )
-        XCTAssertEqual(underTest, .failed, "the card's paste command posted a real Command-V under XCTest")
+        XCTAssertFalse(underTest, "the card's paste command posted a real Command-V under XCTest")
         XCTAssertEqual(spy.calls, 0, "the key event was asked for under XCTest")
 
         XCTAssertTrue(SingleInstance.runsUnderXCTest(), "the test process is not recognised as XCTest")
 
-        spy.answer = .sent
+        spy.answer = true
         let sent = await AppDelegate.cardPasteCommand(
-            access: access,
             underXCTest: { false },
-            paste: { _ in await spy.send() }
+            paste: { await spy.send() }
         )
-        XCTAssertEqual(sent, .sent)
+        XCTAssertTrue(sent)
         XCTAssertEqual(spy.calls, 1)
 
-        spy.answer = .notPermitted
+        spy.answer = false
         let refused = await AppDelegate.cardPasteCommand(
-            access: access,
             underXCTest: { false },
-            paste: { _ in await spy.send() }
+            paste: { await spy.send() }
         )
-        XCTAssertEqual(refused, .notPermitted)
+        XCTAssertFalse(refused)
         XCTAssertEqual(spy.calls, 2)
     }
 
@@ -417,7 +412,6 @@ final class RewriteEditRoutingTests: XCTestCase {
             textFields: fields,
             copyToClipboard: { copied.append($0) }
         )
-        delegate.pasteSystem.clipboardChanges = { 0 }
         delegate.installHUDActions()
         hud.showTranscript(text: original, delivery: .pasted, elapsed: "0:05")
         let saved = RewriteSnapshot(

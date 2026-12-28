@@ -361,7 +361,7 @@ final class HUDPreparedCardWiringTests: XCTestCase {
         )
         delegate.setRewriteRunnerForTesting(RewriteRunner(
             factory: factory, textFields: FakeTextFieldAccess(document: ""), copy: { _ in },
-            sendPasteCommand: { _ in .failed }
+            sendPasteCommand: { false }
         ))
         delegate.installHUDActions()
         return try XCTUnwrap(hud.expectedRewriteStyles, "the app never set it")()

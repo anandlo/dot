@@ -334,10 +334,10 @@ final class FakePasteSender {
 
     var callCount: Int { clipboardAtCall.count }
 
-    func send() async -> Paste.Outcome {
+    func send() async -> Bool {
         clipboardAtCall.append(clipboard())
         during?()
-        return succeeds ? .sent : .failed
+        return succeeds
     }
 }
 

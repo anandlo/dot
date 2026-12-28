@@ -44,11 +44,8 @@ final class RewriteRunnerTests: XCTestCase {
             factory: factory ?? self.factory,
             textFields: fields ?? self.fields,
             copy: { [weak self] text in self?.copied.append(text) },
-            clipboardChanges: { [weak self] in self?.copied.count ?? 0 },
-            sendPasteCommand: { _ in await pasteSender.send() },
-            askAccess: {
-                Paste.Access(trusted: accessibilityGranted(), postAccess: accessibilityGranted())
-            },
+            sendPasteCommand: { await pasteSender.send() },
+            accessibilityGranted: accessibilityGranted,
             bundleIdentifier: bundleIdentifier,
             frontmost: frontmost,
             now: { [weak self] in self?.clock.value ?? Date() },
@@ -1039,109 +1036,6 @@ final class RewriteRunnerTests: XCTestCase {
         )
         XCTAssertTrue(line.contains("\"reason\":\"command_failed\""), line)
         XCTAssertTrue(line.contains("\"card_changed\":true"), line)
-    }
-
-    // MARK: - A card that moves on during a paste
-
-    private enum Move: CaseIterable {
-        case anotherVersion, rewrite, newTake
-    }
-
-    private enum Moment: CaseIterable {
-        case duringTheAsk, duringTheSend, duringAFailedSend
-    }
-
-    /// Whatever the click was made on has gone, so the card that is there now
-    /// hears nothing of the paste, and a running rewrite keeps its deadline.
-    func testAPasteWritesNothingOnACardThatMovedOn() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("dot-moved-card-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let previousLogURL = Log.shared.url
-        defer {
-            Log.shared.flush()
-            if let previousLogURL { _ = Log.shared.openFile(at: previousLogURL) }
-            try? FileManager.default.removeItem(at: directory)
-        }
-        for move in Move.allCases {
-            for moment in Moment.allCases {
-                let name = "\(move), \(moment)"
-                let logURL = directory.appendingPathComponent("\(UUID().uuidString).jsonl")
-                XCTAssertTrue(Log.shared.openFile(at: logURL), name)
-                try await assertNothingWritten(after: move, at: moment, logURL: logURL, name)
-            }
-        }
-    }
-
-    private func assertNothingWritten(
-        after move: Move,
-        at moment: Moment,
-        logURL: URL,
-        _ name: String
-    ) async throws {
-        let factory = RewriteFactorySpy(provider: RewriteStreamSpy(deltas: chunks(of: rewritten)))
-        let fields = FakeTextFieldAccess(document: original)
-        let sender = FakePasteSender()
-        sender.succeeds = moment != .duringAFailedSend
-        var duringTheAsk: @MainActor () -> Void = {}
-        let local = makeRunner(
-            factory: factory,
-            fields: fields,
-            timing: RewriteRunner.Timing(total: 1.5, firstToken: 1, failureNote: 5),
-            sender: sender,
-            accessibilityGranted: {
-                duringTheAsk()
-                // Refused during the ask, so that an early refusal is what writes.
-                return moment != .duringTheAsk
-            }
-        )
-        XCTAssertTrue(begin(runner: local), name)
-        local.choose(.concise, configuration: configuration)
-        await expectTrue({ self.generated(local) }, name)
-        fields.hasFocusedField = false
-        let clicked = try XCTUnwrap(local.card?.selectedVersion, name)
-        let change: @MainActor () -> Void = { [unowned self] in
-            switch move {
-            case .anotherVersion:
-                local.select(versionID: 0)
-            case .rewrite:
-                factory.queue = [RewriteStreamSpy(deltas: ["Half an"], holdsOpen: true)]
-                local.choose(.concise, configuration: configuration)
-            case .newTake:
-                XCTAssertTrue(local.restore(
-                    original: "A different take entirely, said later in the day.",
-                    saved: RewriteSnapshot(
-                        versions: [RewriteVersion(
-                            id: clicked.id, origin: clicked.origin, title: clicked.title, text: "Later."
-                        )],
-                        selectedVersionID: clicked.id
-                    ),
-                    configuration: configuration
-                ), name)
-            }
-        }
-        if moment == .duringTheAsk {
-            duringTheAsk = change
-        } else {
-            sender.during = change
-        }
-
-        let outcome = await local.pasteSelectedOutcome(versionID: clicked.id, take: local.currentTake)
-
-        XCTAssertEqual(outcome, moment == .duringTheSend ? .pastedByCommand : .fallbackCopied, name)
-        XCTAssertEqual(copied.last, clicked.text, name)
-        XCTAssertNil(local.card?.note, "\(name): the card was written on")
-        XCTAssertEqual(local.card?.isStreaming, move == .rewrite, "\(name): the card was written on")
-        if move != .rewrite {
-            XCTAssertEqual(local.card?.phase, .offered, "\(name): the card was written on")
-        }
-        Log.shared.flush()
-        let lines = try String(contentsOf: logURL, encoding: .utf8).split(separator: "\n").map(String.init)
-        let said = moment == .duringTheSend ? "\"reason\":\"card_changed\"" : "\"card_changed\":true"
-        XCTAssertTrue(lines.contains { $0.contains(said) }, "\(name): \(lines)")
-        if move == .rewrite {
-            await expectTrue({ local.card?.isStreaming == false }, "\(name): the deadline lost the stream")
-        }
     }
 
     /// Every paste that falls back to the clipboard says why in the log, the

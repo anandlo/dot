@@ -91,7 +91,7 @@ final class InlineEditHistoryTests: XCTestCase {
             factory: factory,
             textFields: FakeTextFieldAccess(document: original),
             copy: { _ in },
-            sendPasteCommand: { _ in .failed },
+            sendPasteCommand: { false },
             frontmost: { 42 },
             timing: RewriteRunner.Timing(total: 2, firstToken: 1, failureNote: 0.2)
         )
