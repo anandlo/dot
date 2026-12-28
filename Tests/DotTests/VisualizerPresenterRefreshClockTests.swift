@@ -857,24 +857,46 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         var duration = 0.0
         var longWaits = 0
         var beats: [Beat] = []
-        var frames: Int { beats.reduce(0) { $0 + $1.frames } }
+        var frames: Int {
+            var total = 0
+            for beat in beats { total += beat.frames }
+            return total
+        }
 
         /// The figures of the second, in milliseconds as p50/p95/max.
         var line: String {
-            func spread(_ values: [Double]) -> String {
-                let sorted = values.sorted()
-                guard !sorted.isEmpty else { return "-" }
-                return [sorted[sorted.count / 2], sorted[min(sorted.count - 1, sorted.count * 95 / 100)], sorted[sorted.count - 1]]
-                    .map { String(format: "%.1f", $0 * 1000) }.joined(separator: "/")
+            var missed = 0
+            var missedWithOneFree = 0
+            var longest: Double = 0
+            for (index, beat) in beats.enumerated() {
+                missed += beat.missed
+                missedWithOneFree += beat.missedWithADrawableFree
+                if index > 0 { longest = max(longest, beat.at - beats[index - 1].at) }
             }
-            let gap = zip(beats, beats.dropFirst()).map { $1.at - $0.at }.max() ?? 0
-            return "PRESENTER-BEATS \(clock): \(beats.count) beats in \(Int(duration * 1000)) ms, \(frames) frames,"
-                + " \(beats.reduce(0) { $0 + $1.missed }) without a drawable"
-                + " (\(beats.reduce(0) { $0 + $1.missedWithADrawableFree }) with one free), \(longWaits) long waits,"
-                + " longest gap \(Int(gap * 1000)) ms; p50/p95/max ms: wake late \(spread(beats.map(\.late))),"
-                + " drawable \(spread(beats.compactMap(\.drawable))), raster \(spread(beats.compactMap(\.raster))),"
-                + " commit \(spread(beats.compactMap(\.commit))), return \(spread(beats.compactMap(\.rest))),"
-                + " whole \(spread(beats.compactMap(\.work)))"
+            var line: String = "PRESENTER-BEATS \(clock): \(beats.count) beats in \(Int(duration * 1000)) ms"
+            line += ", \(frames) frames, \(missed) without a drawable (\(missedWithOneFree) with one free)"
+            line += ", \(longWaits) long waits, longest gap \(Int(longest * 1000)) ms; p50/p95/max ms:"
+            let lateness: [Double] = beats.map { $0.late }
+            line += " wake late " + Self.spread(lateness)
+            let parts: [(String, KeyPath<Beat, Double?>)] = [
+                ("drawable", \Beat.drawable), ("raster", \Beat.raster), ("commit", \Beat.commit),
+                ("return", \Beat.rest), ("whole", \Beat.work),
+            ]
+            for (name, part) in parts {
+                let values: [Double] = beats.compactMap { $0[keyPath: part] }
+                line += ", " + name + " " + Self.spread(values)
+            }
+            return line
+        }
+
+        private static func spread(_ values: [Double]) -> String {
+            guard !values.isEmpty else { return "-" }
+            let sorted: [Double] = values.sorted()
+            let last: Int = sorted.count - 1
+            let ninetyFifth: Int = min(last, sorted.count * 95 / 100)
+            let picked: [Double] = [sorted[sorted.count / 2], sorted[ninetyFifth], sorted[last]]
+            let texts: [String] = picked.map { String(format: "%.1f", $0 * 1000) }
+            return texts.joined(separator: "/")
         }
     }
 
@@ -968,32 +990,45 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         // Each goes first once.
         let first = oneSecond(of: .refresh)
         let others = [oneSecond(of: .displayLink), oneSecond(of: .displayLink)]
-        let seconds = [first, others[0], others[1], oneSecond(of: .refresh)]
+        let seconds: [Second] = [first, others[0], others[1], oneSecond(of: .refresh)]
         for second in seconds { print(second.line) }
-        let figures = seconds.map(\.line).joined(separator: "; ")
-        let timer = seconds.filter { $0.clock == "timer" }
-        let link = seconds.filter { $0.clock == "link" }
-        let beats = timer.flatMap(\.beats)
+        let lines: [String] = seconds.map { $0.line }
+        let figures: String = lines.joined(separator: "; ")
+        var beats: [Beat] = []
+        var timed: Double = 0
+        var drawn = 0
+        var linked = 0
+        for second in seconds {
+            guard second.clock == "timer" else {
+                linked += second.frames
+                continue
+            }
+            beats += second.beats
+            timed += second.duration
+            drawn += second.frames
+        }
         XCTAssertGreaterThan(beats.count, 0, figures)
-        XCTAssertEqual(beats.filter { $0.frames + $0.missed != 1 }.count, 0, "a beat ended in neither or both: \(figures)")
-        XCTAssertEqual(beats.reduce(0) { $0 + $1.missedWithADrawableFree }, 0, "a free drawable was not drawn into: \(figures)")
-        let late = beats.map(\.late).sorted()
-        XCTAssertLessThanOrEqual(
-            late.isEmpty ? 0 : late[late.count / 2], VisualizerPresenterStatistics.lateAllowance,
-            "beats come late: \(figures)"
-        )
+        var unaccounted = 0
+        var missedWithOneFree = 0
+        for beat in beats {
+            if beat.frames + beat.missed != 1 { unaccounted += 1 }
+            missedWithOneFree += beat.missedWithADrawableFree
+        }
+        XCTAssertEqual(unaccounted, 0, "a beat ended in neither or both: \(figures)")
+        XCTAssertEqual(missedWithOneFree, 0, "a free drawable was not drawn into: \(figures)")
+        let late: [Double] = beats.map { $0.late }.sorted()
+        let medianLate: Double = late.isEmpty ? 0 : late[late.count / 2]
+        XCTAssertLessThanOrEqual(medianLate, VisualizerPresenterStatistics.lateAllowance, "beats come late: \(figures)")
         // What the work allows: a frame each refresh, or one after another
         // when a frame takes longer than that.
-        let work = beats.compactMap(\.work).sorted()
-        let allowed = timer.reduce(0) { $0 + $1.duration } / max(1.0 / 60, work.isEmpty ? 0 : work[work.count / 2])
-        let linked = link.reduce(0) { $0 + $1.frames }
-        let wanted = 0.9 * min(allowed, linked > 0 ? Double(linked) : allowed)
+        let work: [Double] = beats.compactMap { $0.work }.sorted()
+        let medianWork: Double = work.isEmpty ? 0 : work[work.count / 2]
+        let allowed: Double = timed / max(1.0 / 60, medianWork)
+        let wanted: Double = 0.9 * (linked > 0 ? min(allowed, Double(linked)) : allowed)
         XCTAssertGreaterThanOrEqual(
-            Double(timer.reduce(0) { $0 + $1.frames }), wanted,
-            "the link drew \(linked), the work allows \(Int(allowed)): \(figures)"
-        )
+            Double(drawn), wanted, "the link drew \(linked), the work allows \(Int(allowed)): \(figures)")
         if FrameTiming.isEnforced {
-            for second in timer {
+            for second in seconds where second.clock == "timer" {
                 XCTAssertEqual(Double(second.beats.count) / second.duration, 60, accuracy: 6, figures)
             }
         }
