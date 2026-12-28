@@ -602,6 +602,26 @@ enum CoreAudioInput {
         return device
     }
 
+    /// The rate of the device with this UID, or of the default input for `nil`.
+    static func nominalSampleRate(forUID uid: String?) -> Double? {
+        (uid ?? defaultInputUID()).flatMap(deviceID(forUID:)).flatMap(nominalSampleRate(of:))
+    }
+
+    /// The rate a device says it runs at now, or `nil` when the HAL cannot say.
+    static func nominalSampleRate(of device: AudioDeviceID) -> Double? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var rate = 0.0
+        var size = UInt32(MemoryLayout<Double>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &rate) == noErr,
+              rate > 0
+        else { return nil }
+        return rate
+    }
+
     /// The HAL device whose UID is `uid`, when it can record.
     ///
     /// The translation is a HAL question, not a name match: a picker offers a

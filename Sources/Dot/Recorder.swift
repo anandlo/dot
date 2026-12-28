@@ -3,6 +3,7 @@ import AppKit
 import CoreAudio
 import Foundation
 import os
+import DotAudioGuard
 import DotCore
 
 /// Why a recording could not be made.
@@ -15,6 +16,9 @@ enum RecorderError: Error, LocalizedError, Equatable {
     case engineFailed(String)
     /// The microphone's format could not be converted.
     case unsupportedFormat(String)
+    /// Every engine was refused while the microphone's format moved. The
+    /// reason of each refusal is in the log.
+    case microphoneUnsettled
     /// The take was taken back before the microphone opened.
     ///
     /// A stop or a cancel that arrives while the engine is starting reports
@@ -32,6 +36,8 @@ enum RecorderError: Error, LocalizedError, Equatable {
             "The microphone could not be started: \(detail)"
         case .unsupportedFormat(let detail):
             "The microphone's format is not supported: \(detail)"
+        case .microphoneUnsettled:
+            "The microphone kept changing its format. Try again, or choose another microphone."
         case .cancelled:
             "The recording was stopped before the microphone started."
         }
@@ -437,6 +443,28 @@ final class AudioTapProcessor: @unchecked Sendable {
     }
 }
 
+/// An exception AVFAudio raised, caught in Objective-C.
+///
+/// The engine that raised is in an unknown state and is never used again.
+struct AudioEngineException: LocalizedError, Equatable {
+    let name: String
+    let reason: String
+
+    var errorDescription: String? { reason }
+}
+
+/// Runs one guarded AVFAudio call and names what it raised.
+private func engineCall<T>(_ body: () throws -> T) throws -> T {
+    do {
+        return try body()
+    } catch let error as NSError where error.domain == DotAudioGuardErrorDomain {
+        throw AudioEngineException(
+            name: error.userInfo[DotAudioGuardExceptionNameKey] as? String ?? "unknown",
+            reason: error.localizedDescription
+        )
+    }
+}
+
 /// The engine calls one take makes.
 ///
 /// The recorder owns a small protocol rather than `AVAudioEngine` itself for two
@@ -455,18 +483,20 @@ protocol CaptureEngine: AnyObject {
     /// one engine without waking another take's observer.
     var configurationIdentity: AnyObject? { get }
     /// The format the input node of bus 0 is running at.
-    func inputFormat(forBus bus: AVAudioNodeBus) -> AVAudioFormat
+    func inputFormat(forBus bus: AVAudioNodeBus) throws -> AVAudioFormat
     /// Installs the recording callback on bus 0.
+    ///
+    /// - Throws: ``AudioEngineException`` when the route changed under the call.
     func installTap(
         onBus bus: AVAudioNodeBus,
         bufferSize: AVAudioFrameCount,
         format: AVAudioFormat?,
         block: @escaping (AVAudioPCMBuffer, AVAudioTime) -> Void
-    )
+    ) throws
     /// Removes the callback from bus 0.
     func removeTap(onBus bus: AVAudioNodeBus)
     /// Allocates and primes the render graph.
-    func prepare()
+    func prepare() throws
     /// Opens the device and starts the input.
     func start() throws
     /// Stops the input.
@@ -510,9 +540,22 @@ final class LiveCaptureEngine: CaptureEngine, @unchecked Sendable {
 
     var configurationIdentity: AnyObject? { engine }
 
+    private func input() throws -> AVAudioInputNode {
+        try engineCall { try DotGuardedAudio.inputNode(of: engine) }
+    }
+
+    /// For the calls that have nobody to tell: the engine is being let go.
+    private func quietly(_ call: () throws -> Void) {
+        do {
+            try engineCall(call)
+        } catch {
+            Log.shared.warn("capture.engine.raised", ["reason": .string(error.localizedDescription)])
+        }
+    }
+
     func selectInputDevice(uid: String) throws {
         guard let desired = CoreAudioInput.deviceID(forUID: uid),
-              let unit = engine.inputNode.audioUnit else {
+              let unit = try input().audioUnit else {
             throw RecorderError.noInputDevice
         }
         // A unit already on the requested device needs no write. The UID readback
@@ -543,8 +586,9 @@ final class LiveCaptureEngine: CaptureEngine, @unchecked Sendable {
         }
     }
 
-    func inputFormat(forBus bus: AVAudioNodeBus) -> AVAudioFormat {
-        engine.inputNode.inputFormat(forBus: bus)
+    func inputFormat(forBus bus: AVAudioNodeBus) throws -> AVAudioFormat {
+        let node = try input()
+        return try engineCall { try DotGuardedAudio.inputFormat(of: node, bus: UInt(bus)) }
     }
 
     func installTap(
@@ -552,39 +596,45 @@ final class LiveCaptureEngine: CaptureEngine, @unchecked Sendable {
         bufferSize: AVAudioFrameCount,
         format: AVAudioFormat?,
         block: @escaping (AVAudioPCMBuffer, AVAudioTime) -> Void
-    ) {
-        engine.inputNode.installTap(onBus: bus, bufferSize: bufferSize, format: format, block: block)
+    ) throws {
+        let node = try input()
+        try engineCall {
+            try DotGuardedAudio.installTap(
+                on: node, bus: UInt(bus), bufferSize: bufferSize, format: format, block: block
+            )
+        }
     }
 
     func removeTap(onBus bus: AVAudioNodeBus) {
-        engine.inputNode.removeTap(onBus: bus)
+        guard let node = try? input() else { return }
+        quietly { try DotGuardedAudio.removeTap(on: node, bus: UInt(bus)) }
     }
 
-    func prepare() {
-        engine.prepare()
+    func prepare() throws {
+        try engineCall { try DotGuardedAudio.prepare(engine) }
     }
 
     func start() throws {
-        try engine.start()
+        try engineCall { try DotGuardedAudio.start(engine) }
     }
 
     func stop() {
-        engine.stop()
+        quietly { try DotGuardedAudio.stop(engine) }
     }
 
     func reset() {
-        engine.reset()
+        quietly { try DotGuardedAudio.reset(engine) }
     }
 
     var isRunning: Bool { engine.isRunning }
 
     func currentDeviceUID() -> String? {
-        guard let unit = engine.inputNode.audioUnit else { return nil }
+        guard let unit = (try? input())?.audioUnit else { return nil }
         return CoreAudioInput.deviceUID(of: unit)
     }
 
     func recordingDeviceUID() -> String? {
-        guard let unit = engine.inputNode.audioUnit,
+        guard let unit = (try? input())?.audioUnit,
               let readback = CoreAudioInput.readback(of: unit)
         else { return nil }
         let microphone = RecordingInputIdentity.microphoneUID(for: readback)
@@ -767,6 +817,30 @@ final class CaptureSession: @unchecked Sendable {
     private let afterHandle: (@Sendable () -> Void)?
     private let beforePromotion: (@Sendable () -> Void)?
     private let beforeMove: (@Sendable () -> Void)?
+    private let logWarning: @Sendable (String, [String: LogValue]) -> Void
+    /// The rate the running open asked its engine to tap.
+    private var askedRate = 0.0
+    /// How long one open or one rebuild may go on looking for an engine: a
+    /// refused AirPods engine cost up to 1.96 s and the headset changed its
+    /// rate about 0.9 s after selection, so this holds one refused engine, the
+    /// change and one more engine. It is not measured beyond those two crashes.
+    static let openSeconds: TimeInterval = 6
+    /// How long a device's rate has to hold still before a new engine is made.
+    private static let steadySeconds: TimeInterval = 0.3
+    /// The rate Core Audio names for a device, `nil` for the default input.
+    private let deviceRate: @Sendable (String?) -> Double?
+    /// The wait between two reads of the device's rate.
+    private let enginePause: @Sendable () -> Void
+    private let retiredLock = NSLock()
+    private var retired = false
+
+    /// Marks this input's take as over: an open still under way makes no other
+    /// engine. Called from any thread.
+    func retire() {
+        retiredLock.withLock { retired = true }
+    }
+
+    private var isRetired: Bool { retiredLock.withLock { retired } }
 
     init(
         makeEngine: @escaping @Sendable () -> CaptureEngine,
@@ -775,8 +849,16 @@ final class CaptureSession: @unchecked Sendable {
         afterAdmission: (@Sendable () -> Void)? = nil,
         afterHandle: (@Sendable () -> Void)? = nil,
         beforePromotion: (@Sendable () -> Void)? = nil,
-        beforeMove: (@Sendable () -> Void)? = nil
+        beforeMove: (@Sendable () -> Void)? = nil,
+        logWarning: @escaping @Sendable (String, [String: LogValue]) -> Void = {
+            Log.shared.warn($0, $1)
+        },
+        enginePause: @escaping @Sendable () -> Void = { Thread.sleep(forTimeInterval: 0.02) },
+        deviceRate: @escaping @Sendable (String?) -> Double? = { _ in nil }
     ) {
+        self.deviceRate = deviceRate
+        self.enginePause = enginePause
+        self.logWarning = logWarning
         self.makeEngine = makeEngine
         self.readDeviceUID = readDeviceUID
         self.now = now
@@ -854,6 +936,8 @@ final class CaptureSession: @unchecked Sendable {
 
     /// Opens the engine, installs the tap and starts the input.
     ///
+    /// An engine that raises is dropped, and a new one reads the format again.
+    ///
     /// - Parameters:
     ///   - deviceUID: the microphone the configuration names, or `nil`.
     ///   - matchesDevice: whether the system still lists that microphone, asked
@@ -883,28 +967,139 @@ final class CaptureSession: @unchecked Sendable {
         rejectionEpisode = nil
         rejectionStartedAt = nil
         deviceStart = 0
-        let engine = override ?? makeEngine()
+        var engine = override ?? makeEngine()
+        let deadline = now() + Self.openSeconds
+        var refused: [Double]?
+        while true {
+            openingSteps = []
+            askedRate = 0
+            do {
+                try openOnce(
+                    engine, deviceUID: deviceUID, refused: &refused,
+                    matchesDevice: matchesDevice, done: done
+                )
+                return
+            } catch let raised as AudioEngineException {
+                self.engine = nil
+                engine.reset()
+                let rate = settledRate(of: deviceUID, until: deadline)
+                // A take that ended meanwhile wants no other engine.
+                guard !isRetired else { throw RecorderError.noInputDevice }
+                log(raised, asked: askedRate, device: rate)
+                guard now() < deadline else { throw RecorderError.microphoneUnsettled }
+                engine = makeEngine()
+            }
+        }
+    }
+
+    /// Refuses, like a raised tap, an engine whose format is not the one the
+    /// chosen device runs at.
+    ///
+    /// The standby's engine is left out: its ``start`` compares the formats.
+    ///
+    /// Some devices' two rates never agree. The same pair a second time, with
+    /// the device's rate held still in between, is tapped: the guard catches
+    /// what the tap raises if the engine was wrong after all.
+    private func checkRate(
+        of engine: CaptureEngine,
+        against format: AVAudioFormat,
+        deviceUID: String?,
+        refused: inout [Double]?
+    ) throws {
+        guard !(engine is DirectCaptureEngine),
+              let deviceUID, let device = deviceRate(deviceUID), device != format.sampleRate,
+              refused != [format.sampleRate, device]
+        else { return }
+        refused = [format.sampleRate, device]
+        throw AudioEngineException(
+            name: "DotStaleFormat",
+            reason: "The engine reports \(Int(format.sampleRate)) Hz "
+                + "and the microphone runs at \(Int(device)) Hz."
+        )
+    }
+
+    /// Reads the device's rate, which costs nothing beside an engine, until it
+    /// has held still, the take ends or the time is up.
+    private func settledRate(of deviceUID: String?, until deadline: TimeInterval) -> Double? {
+        var rate = deviceRate(deviceUID)
+        var since = now()
+        while !isRetired, now() - since < Self.steadySeconds, now() < deadline {
+            enginePause()
+            let read = deviceRate(deviceUID)
+            if read != rate {
+                rate = read
+                since = now()
+            }
+        }
+        return rate
+    }
+
+    /// The one line for an engine that raised, with the rate it was asked for
+    /// and the rate the device runs at.
+    private func log(_ raised: AudioEngineException, asked: Double, device: Double?) {
+        logWarning("capture.engine.raised", [
+            "rate_hz": .double(asked),
+            "device_hz": .double(device ?? 0),
+            "exception": .string(raised.name),
+            "reason": .string(raised.reason),
+        ])
+    }
+
+    /// Logs what an engine call outside a try at a tap raised.
+    private func noting<T>(_ call: () throws -> T) throws -> T {
+        do {
+            return try call()
+        } catch let raised as AudioEngineException {
+            log(raised, asked: 0, device: deviceRate(requestedDeviceUID))
+            throw raised
+        }
+    }
+
+    private func format(of engine: CaptureEngine) -> AVAudioFormat? {
+        try? noting { try engine.inputFormat(forBus: 0) }
+    }
+
+    private func select(_ deviceUID: String, on engine: CaptureEngine) throws {
+        try noting { try engine.selectInputDevice(uid: deviceUID) }
+    }
+
+    /// One engine's try at ``open``.
+    private func openOnce(
+        _ engine: CaptureEngine,
+        deviceUID: String?,
+        refused: inout [Double]?,
+        matchesDevice: (AVAudioFormat, String) -> Bool,
+        done: (String) -> Void
+    ) throws {
         self.engine = engine
         noteEngine(engine)
         if let deviceUID {
             do {
-                try engine.selectInputDevice(uid: deviceUID)
+                try select(deviceUID, on: engine)
             } catch {
                 self.engine = nil
                 throw RecorderError.noInputDevice
             }
         }
         done("select")
-        let format = engine.inputFormat(forBus: 0)
+        let format = self.format(of: engine)
         done("format")
-        guard format.channelCount > 0, format.sampleRate > 0 else {
+        guard let format, format.channelCount > 0, format.sampleRate > 0 else {
             self.engine = nil
             throw RecorderError.noInputDevice
         }
+        askedRate = format.sampleRate
         if let deviceUID, !matchesDevice(format, deviceUID) {
             self.engine = nil
             throw RecorderError.noInputDevice
         }
+
+        // A direct engine takes its own cancel.
+        if isRetired, !(engine is DirectCaptureEngine) {
+            self.engine = nil
+            throw RecorderError.noInputDevice
+        }
+        try checkRate(of: engine, against: format, deviceUID: deviceUID, refused: &refused)
 
         let store = AudioSampleStore()
         self.store = store
@@ -956,30 +1151,36 @@ final class CaptureSession: @unchecked Sendable {
         // the meter still follows the frames as they arrive.
         publication.publish(processor: pending, store: store)
 
-        // 1024 frames is about 21 ms at 48 kHz: short enough for the meter to
-        // feel live, long enough to keep the callback cheap.
-        engine.installTap(
-            onBus: 0,
-            bufferSize: 1024,
-            format: format,
-            block: tapBlock(for: gate)
-        )
-        tapInstalled = true
-        done("tap")
-        engine.prepare()
-        done("prepare")
         do {
+            // 1024 frames is about 21 ms at 48 kHz: short enough for the meter
+            // to feel live, long enough to keep the callback cheap.
+            try engine.installTap(
+                onBus: 0,
+                bufferSize: 1024,
+                format: format,
+                block: tapBlock(for: gate)
+            )
+            tapInstalled = true
+            done("tap")
+            try engine.prepare()
+            done("prepare")
             try start(engine)
             done("start")
         } catch {
-            engine.removeTap(onBus: 0)
-            tapInstalled = false
+            if tapInstalled {
+                engine.removeTap(onBus: 0)
+                tapInstalled = false
+            }
             admission = nil
             self.gate = nil
             processor = nil
             self.store = nil
             self.engine = nil
             publication.publish(processor: nil, store: nil)
+            if let raised = error as? AudioEngineException {
+                engine.stop()
+                throw raised
+            }
             if let directFailure = error as? DirectCaptureFailure {
                 throw directFailure
             }
@@ -1154,39 +1355,21 @@ final class CaptureSession: @unchecked Sendable {
             if engine.isRunning { engine.stop() }
             if let requestedDeviceUID {
                 do {
-                    try engine.selectInputDevice(uid: requestedDeviceUID)
+                    try select(requestedDeviceUID, on: engine)
                 } catch {
                     publication.publish(processor: processor, store: store)
                     return .ended(unavailableMessage)
                 }
             }
-            let format = engine.inputFormat(forBus: 0)
-            guard format.channelCount > 0, format.sampleRate > 0 else {
+            let format = self.format(of: engine)
+            guard let format, format.channelCount > 0, format.sampleRate > 0 else {
                 return .ended("The microphone was disconnected.")
             }
-            let details: (sameFormat: Bool, previousRate: Double)
-            do {
-                details = try prepareCandidate(on: engine, format: format)
-            } catch {
-                return .ended("The microphone changed to a format Dot cannot use.")
-            }
-            engine.prepare()
-            do {
-                try start(engine)
-            } catch {
-                if let directEngine,
-                   let replaced = replaceAfterFailedStart(error, direct: directEngine, store: store) {
-                    return replaced
-                }
-                retireFailedCandidate(on: engine)
-                return rejectionOutcome()
-            }
-            return details.sameFormat
-                ? .reinstalled(rate: format.sampleRate)
-                : .formatChanged(from: details.previousRate, to: format.sampleRate)
+            return restart(on: engine, format: format, succeeded: Self.reinstalled)
         }
 
-        let format = engine.inputFormat(forBus: 0)
+        let format = self.format(of: engine)
+        guard let format else { return .ended("The microphone was disconnected.") }
         switch CaptureRouteChange.decision(
             hasInput: format.channelCount > 0 && format.sampleRate > 0,
             formatMatches: processor.inputFormat.isEqual(format),
@@ -1202,44 +1385,98 @@ final class CaptureSession: @unchecked Sendable {
             // generation that is live now, and it stages what it emits until
             // its device is known. A processor that a failed rebuild fenced is
             // retired and never re-armed.
-            do {
-                _ = try prepareCandidate(on: engine, format: format)
-            } catch {
-                return .ended("The microphone changed to a format Dot cannot use.")
-            }
-            engine.prepare()
-            do {
-                try start(engine)
-            } catch {
-                if let directEngine,
-                   let replaced = replaceAfterFailedStart(error, direct: directEngine, store: store) {
-                    return replaced
-                }
-                retireFailedCandidate(on: engine)
-                return rejectionOutcome()
-            }
-            return .restarted(rate: format.sampleRate)
+            return restart(on: engine, format: format) { _, rate in .restarted(rate: rate) }
         case .rebuild:
-            let details: (sameFormat: Bool, previousRate: Double)
+            return restart(on: engine, format: format, succeeded: Self.reinstalled)
+        }
+    }
+
+    private static func reinstalled(
+        _ details: (sameFormat: Bool, previousRate: Double),
+        rate: Double
+    ) -> RouteOutcome {
+        details.sameFormat
+            ? .reinstalled(rate: rate)
+            : .formatChanged(from: details.previousRate, to: rate)
+    }
+
+    /// Prepares a candidate and starts it, on a new engine each time one raises.
+    ///
+    /// When every attempt raised, the take is left as after a start that failed:
+    /// it keeps its audio, holds an engine that has never had a tap, and waits
+    /// for the input inside the rejection episode's deadline.
+    private func restart(
+        on first: CaptureEngine,
+        format initial: AVAudioFormat,
+        succeeded: ((sameFormat: Bool, previousRate: Double), Double) -> RouteOutcome
+    ) -> RouteOutcome {
+        var engine = first
+        var format = initial
+        let deadline = now() + Self.openSeconds
+        var refused: [Double]?
+        while true {
+            var prepared = false
             do {
-                details = try prepareCandidate(on: engine, format: format)
-            } catch {
-                return .ended("The microphone changed to a format Dot cannot use.")
-            }
-            engine.prepare()
-            do {
+                try checkRate(
+                    of: engine, against: format,
+                    deviceUID: requestedDeviceUID, refused: &refused
+                )
+                let details = try prepareCandidate(on: engine, format: format)
+                try engine.prepare()
+                prepared = true
                 try start(engine)
+                return succeeded(details, format.sampleRate)
+            } catch let raised as AudioEngineException {
+                gate?.suspend()
+                if tapInstalled {
+                    engine.removeTap(onBus: 0)
+                    tapInstalled = false
+                }
+                engine.stop()
+                engine.reset()
+                let rate = settledRate(of: requestedDeviceUID, until: deadline)
+                // The stop queued behind this collects what the take holds.
+                guard !isRetired else { return .unchanged }
+                log(raised, asked: format.sampleRate, device: rate)
+                let next = makeEngine()
+                self.engine = next
+                noteEngine(next)
+                guard now() < deadline else {
+                    retireFailedCandidate(on: next)
+                    // With every engine refused before its tap there was no
+                    // candidate, and the input still needs its deadline.
+                    enterRejectionEpisode()
+                    return rejectionOutcome()
+                }
+                if let requestedDeviceUID {
+                    do {
+                        try select(requestedDeviceUID, on: next)
+                    } catch {
+                        retireFailedCandidate(on: next)
+                        return .ended(unavailableMessage)
+                    }
+                }
+                guard let read = self.format(of: next),
+                      read.channelCount > 0, read.sampleRate > 0
+                else {
+                    retireFailedCandidate(on: next)
+                    return .ended("The microphone was disconnected.")
+                }
+                // Making an engine takes seconds; the take may have ended.
+                guard !isRetired else { return .unchanged }
+                engine = next
+                format = read
             } catch {
-                if let directEngine,
-                   let replaced = replaceAfterFailedStart(error, direct: directEngine, store: store) {
+                guard prepared else {
+                    return .ended("The microphone changed to a format Dot cannot use.")
+                }
+                if let direct = engine as? DirectCaptureEngine, let store,
+                   let replaced = replaceAfterFailedStart(error, direct: direct, store: store) {
                     return replaced
                 }
                 retireFailedCandidate(on: engine)
                 return rejectionOutcome()
             }
-            return details.sameFormat
-                ? .reinstalled(rate: format.sampleRate)
-                : .formatChanged(from: details.previousRate, to: format.sampleRate)
         }
     }
 
@@ -1275,31 +1512,16 @@ final class CaptureSession: @unchecked Sendable {
         noteEngine(replacement)
         if let requestedDeviceUID {
             do {
-                try replacement.selectInputDevice(uid: requestedDeviceUID)
+                try select(requestedDeviceUID, on: replacement)
             } catch {
                 return .ended(unavailableMessage)
             }
         }
-        let format = replacement.inputFormat(forBus: 0)
-        guard format.channelCount > 0, format.sampleRate > 0 else {
+        let format = self.format(of: replacement)
+        guard let format, format.channelCount > 0, format.sampleRate > 0 else {
             return .ended("The microphone was disconnected.")
         }
-        let details: (sameFormat: Bool, previousRate: Double)
-        do {
-            details = try prepareCandidate(on: replacement, format: format)
-        } catch {
-            return .ended("The microphone changed to a format Dot cannot use.")
-        }
-        replacement.prepare()
-        do {
-            try start(replacement)
-        } catch {
-            retireFailedCandidate(on: replacement)
-            return rejectionOutcome()
-        }
-        return details.sameFormat
-            ? .reinstalled(rate: format.sampleRate)
-            : .formatChanged(from: details.previousRate, to: format.sampleRate)
+        return restart(on: replacement, format: format, succeeded: Self.reinstalled)
     }
 
     /// Handles a failed start of a direct engine.
@@ -1398,7 +1620,7 @@ final class CaptureSession: @unchecked Sendable {
             pending: pending,
             pendingStore: candidateStore
         )
-        engine.installTap(
+        try engine.installTap(
             onBus: 0,
             bufferSize: 1024,
             format: format,
@@ -1419,40 +1641,21 @@ final class CaptureSession: @unchecked Sendable {
         with format: AVAudioFormat,
         on engine: CaptureEngine
     ) -> RouteOutcome {
-        var format = format
+        var format: AVAudioFormat? = format
         if let requestedDeviceUID {
             gate?.suspend()
             if engine.isRunning { engine.stop() }
             do {
-                try engine.selectInputDevice(uid: requestedDeviceUID)
+                try select(requestedDeviceUID, on: engine)
             } catch {
                 return .ended(unavailableMessage)
             }
-            format = engine.inputFormat(forBus: 0)
+            format = self.format(of: engine)
         }
-        guard format.channelCount > 0, format.sampleRate > 0 else {
+        guard let format, format.channelCount > 0, format.sampleRate > 0 else {
             return .ended("The microphone was disconnected.")
         }
-        let details: (sameFormat: Bool, previousRate: Double)
-        do {
-            details = try prepareCandidate(on: engine, format: format)
-        } catch {
-            return .ended("The microphone changed to a format Dot cannot use.")
-        }
-        engine.prepare()
-        do {
-            try start(engine)
-        } catch {
-            if let direct = engine as? DirectCaptureEngine, let store,
-               let replaced = replaceAfterFailedStart(error, direct: direct, store: store) {
-                return replaced
-            }
-            retireFailedCandidate(on: engine)
-            return rejectionOutcome()
-        }
-        return details.sameFormat
-            ? .reinstalled(rate: format.sampleRate)
-            : .formatChanged(from: details.previousRate, to: format.sampleRate)
+        return restart(on: engine, format: format, succeeded: Self.reinstalled)
     }
 
     /// Fences this input and returns the take it collected; the engine's last
@@ -1618,8 +1821,8 @@ final class CaptureSession: @unchecked Sendable {
             if case .unchanged = outcome { return .ready }
             return .reconciled(outcome)
         }
-        let format = engine.inputFormat(forBus: 0)
-        guard format.channelCount > 0, format.sampleRate > 0 else { return .unusable }
+        let format = self.format(of: engine)
+        guard let format, format.channelCount > 0, format.sampleRate > 0 else { return .unusable }
         if deviceChanged {
             // The route moved to a device that happens to run the same format:
             // the tap is installed again, so the take starts on the device it
@@ -1822,6 +2025,12 @@ final class Recorder {
         /// Nil in every test that does not play a device: a live standby under
         /// XCTest would create an IOProc on the owner's microphone.
         var directCapture: StandbyMicrophone?
+        /// The wait between two reads of a rate while a route settles.
+        var enginePause: @Sendable () -> Void = { Thread.sleep(forTimeInterval: 0.02) }
+        /// The nominal rate of a device by UID, of the default input for `nil`.
+        var deviceRate: @Sendable (String?) -> Double? = {
+            CoreAudioInput.nominalSampleRate(forUID: $0)
+        }
 
         /// The engine and the permission of the running app.
         static let live = Environment(
@@ -1865,6 +2074,7 @@ final class Recorder {
         }
 
         func abandon() {
+            session.retire()
             lock.lock()
             abandoned = true
             let handler = abandonHandler
@@ -2107,7 +2317,10 @@ final class Recorder {
             afterAdmission: environment.afterAdmission,
             afterHandle: environment.afterHandle,
             beforePromotion: environment.beforePromotion,
-            beforeMove: environment.beforeMove
+            beforeMove: environment.beforeMove,
+            logWarning: environment.logWarning,
+            enginePause: environment.enginePause,
+            deviceRate: environment.deviceRate
         )
     }
 

@@ -843,6 +843,17 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
     private var startCountStorage = 0
     private var stopCountStorage = 0
     private var installCountStorage = 0
+    private var resetCountStorage = 0
+    private var tapAttemptsStorage = 0
+    private var tapsRefused = 0
+    private var raisesNextPrepare = false
+    private var raisesNextStart = false
+    private var refusesSelection = false
+    private var raisesNextFormatRead = false
+    /// Called when a selection is asked, standing in for what an engine costs.
+    var onSelect: (@Sendable () -> Void)?
+    /// Called after a tap was refused.
+    var onRefusedTap: (@Sendable () -> Void)?
     private var startDelay: TimeInterval = 0
     private var startGate: DispatchSemaphore?
     private var failStartAlways = false
@@ -871,10 +882,62 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
         return stopCountStorage
     }
 
+    /// How many times the engine was let go.
+    var resetCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return resetCountStorage
+    }
+
     var installCount: Int {
         lock.lock()
         defer { lock.unlock() }
         return installCountStorage
+    }
+
+    /// How many times a tap was asked for, refused ones included.
+    var tapAttempts: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return tapAttemptsStorage
+    }
+
+    /// What AVFAudio raises when the route changes under a call.
+    static let raised = AudioEngineException(
+        name: "com.apple.coreaudio.avfaudio",
+        reason: "Failed to create tap due to format mismatch"
+    )
+
+    /// Refuses this many taps from now on, every one by default.
+    func refuseTaps(_ count: Int = .max) {
+        lock.lock()
+        tapsRefused = count
+        lock.unlock()
+    }
+
+    func raiseOnNextPrepare() {
+        lock.lock()
+        raisesNextPrepare = true
+        lock.unlock()
+    }
+
+    func raiseOnNextStart() {
+        lock.lock()
+        raisesNextStart = true
+        lock.unlock()
+    }
+
+    /// Every selection fails, as for a device that went away.
+    func refuseSelection() {
+        lock.lock()
+        refusesSelection = true
+        lock.unlock()
+    }
+
+    func raiseOnNextFormatRead() {
+        lock.lock()
+        raisesNextFormatRead = true
+        lock.unlock()
     }
 
     var hasTap: Bool {
@@ -956,8 +1019,11 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
 
     func selectInputDevice(uid: String) throws {
         lock.lock()
-        if followsSelection { deviceUID = uid }
+        let refuses = refusesSelection
+        if followsSelection, !refuses { deviceUID = uid }
         lock.unlock()
+        onSelect?()
+        if refuses { throw Refused() }
     }
 
     /// Makes the engine report a format with no input, as a Mac does when its
@@ -975,7 +1041,12 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
         return formatReads
     }
 
-    func inputFormat(forBus bus: AVAudioNodeBus) -> AVAudioFormat {
+    func inputFormat(forBus bus: AVAudioNodeBus) throws -> AVAudioFormat {
+        lock.lock()
+        let raises = raisesNextFormatRead
+        raisesNextFormatRead = false
+        lock.unlock()
+        if raises { throw Self.raised }
         lock.lock()
         formatReads += 1
         let noInput = self.noInput
@@ -1021,12 +1092,18 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
         bufferSize: AVAudioFrameCount,
         format: AVAudioFormat?,
         block: @escaping (AVAudioPCMBuffer, AVAudioTime) -> Void
-    ) {
+    ) throws {
         lock.lock()
+        defer { lock.unlock() }
+        tapAttemptsStorage += 1
+        if tapsRefused > 0 {
+            tapsRefused -= 1
+            onRefusedTap?()
+            throw Self.raised
+        }
         installCountStorage += 1
         tapBlock = block
         if let format { self.format = format }
-        lock.unlock()
     }
 
     func removeTap(onBus bus: AVAudioNodeBus) {
@@ -1035,9 +1112,20 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
         lock.unlock()
     }
 
-    func prepare() {}
+    func prepare() throws {
+        lock.lock()
+        let raises = raisesNextPrepare
+        raisesNextPrepare = false
+        lock.unlock()
+        if raises { throw Self.raised }
+    }
 
     func start() throws {
+        lock.lock()
+        let raisesNow = raisesNextStart
+        raisesNextStart = false
+        lock.unlock()
+        if raisesNow { throw Self.raised }
         lock.lock()
         let delay = startDelay
         let gate = startGate
@@ -1071,6 +1159,7 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
 
     func reset() {
         lock.lock()
+        resetCountStorage += 1
         let wasRunning = running
         running = false
         lock.unlock()
@@ -1146,6 +1235,12 @@ final class WarningLogBox: @unchecked Sendable {
         lock.unlock()
     }
 
+    func fields(of event: String) -> [[String: LogValue]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return lines.filter { $0.0 == event }.map(\.1)
+    }
+
     var fallbackLines: [[String: LogValue]] {
         lock.lock()
         defer { lock.unlock() }
@@ -1183,7 +1278,9 @@ final class DirectCaptureHarness {
         afterAdmission: (@Sendable () -> Void)? = nil,
         afterHandle: (@Sendable () -> Void)? = nil,
         beforeMove: (@Sendable () -> Void)? = nil,
-        makeEngine: (@Sendable () -> CaptureEngine)? = nil
+        makeEngine: (@Sendable () -> CaptureEngine)? = nil,
+        enginePause: @escaping @Sendable () -> Void = { Thread.sleep(forTimeInterval: 0.02) },
+        deviceRate: @escaping @Sendable (String?) -> Double? = { _ in nil }
     ) {
         let wakeCenter = NotificationCenter()
         let previousCatalog = MicrophoneCatalog.cache
@@ -1222,7 +1319,9 @@ final class DirectCaptureHarness {
                 afterHandle?()
             },
             beforeMove: beforeMove,
-            directCapture: standby
+            directCapture: standby,
+            enginePause: enginePause,
+            deviceRate: deviceRate
         ))
     }
 

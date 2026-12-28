@@ -13,9 +13,16 @@ let package = Package(
             name: "DotCore",
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
+        // Objective-C, because only Objective-C can catch the exceptions
+        // AVFAudio raises. ARC releases through an unwind only with the flag.
+        .target(
+            name: "DotAudioGuard",
+            cSettings: [.unsafeFlags(["-fobjc-arc-exceptions"])],
+            linkerSettings: [.linkedFramework("AVFAudio")]
+        ),
         .executableTarget(
             name: "Dot",
-            dependencies: ["DotCore"],
+            dependencies: ["DotCore", "DotAudioGuard"],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .testTarget(
@@ -26,7 +33,7 @@ let package = Package(
         ),
         .testTarget(
             name: "DotTests",
-            dependencies: ["Dot", "DotCore"],
+            dependencies: ["Dot", "DotCore", "DotAudioGuard"],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
     ]
