@@ -143,6 +143,54 @@ final class VisualizerPresenterTelemetryTests: XCTestCase {
     }
 
     /// A pause is not an interval between two frames.
+    /// The frame line says why the picture was held, what came back unshown
+    /// and in what state the machine ended the take.
+    func testTheFrameLineSaysWhyThePictureWasHeld() throws {
+        let statistics = VisualizerPresenterStatistics(countsPresentedFrames: false)
+        statistics.beginTake(now: 100, take: 1)
+        let period = 1.0 / 60
+        func frame(_ number: Int, shown: Int?) {
+            let woke = 100 + Double(number) * period + 0.001
+            statistics.recordCallback(at: woke, interval: period, clock: "refresh", due: woke)
+            statistics.recordFrameCommit(
+                frame: number, epoch: 1, at: woke + 0.001, deadline: woke + period,
+                expected: woke - 0.001 + 3 * period, period: period, take: 1
+            )
+            statistics.recordFrameGPU(frame: number, epoch: 1, end: woke + 0.004, take: 1)
+            statistics.recordFrameReport(
+                frame: number, epoch: 1, presentedTime: shown.map { 100 + Double($0) * period } ?? 0, take: 1)
+        }
+        statistics.recordNoDrawable()
+        frame(1, shown: 4)
+        frame(2, shown: 5)
+        frame(3, shown: nil)
+        statistics.setWindowHidden(true)
+        frame(4, shown: nil)
+        statistics.setWindowHidden(false)
+        statistics.recordNoDrawable()
+        frame(5, shown: 9)
+        frame(6, shown: 12)
+        // A frame of the take before.
+        statistics.recordFrameReport(frame: 6, epoch: 1, presentedTime: 200, take: 0)
+        let summary = try XCTUnwrap(statistics.finishTake())
+        let line = try XCTUnwrap(log.lines("visualizer.presenter.frames").last)
+        XCTAssertEqual(line["held"] as? Int, 2)
+        XCTAssertEqual(line["held_wake_late"] as? Int, 0)
+        XCTAssertEqual(line["held_no_drawable"] as? Int, 1)
+        XCTAssertEqual(line["held_commit_late"] as? Int, 0)
+        XCTAssertEqual(line["held_gpu_late"] as? Int, 0)
+        XCTAssertEqual(line["held_shown_late"] as? Int, 1)
+        XCTAssertEqual(line["unshown_stretches"] as? Int, 1)
+        XCTAssertEqual(line["unshown_longest_ms"] as? Double ?? -1, 2000 * period, accuracy: 0.001)
+        XCTAssertEqual(line["unshown_hidden"] as? Int, 1)
+        XCTAssertEqual(line["gpu_longest_ms"] as? Double ?? -1, 3, accuracy: 0.001)
+        XCTAssertTrue(["nominal", "fair", "serious", "critical"].contains(line["thermal_state"] as? String))
+        XCTAssertEqual(line["low_power"] as? Bool, ProcessInfo.processInfo.isLowPowerModeEnabled)
+        XCTAssertEqual(summary.pictures.held, 2)
+        statistics.beginTake(now: 300, take: 2)
+        XCTAssertEqual(statistics.current().pictures, VisualizerHeldPictures.Counts())
+    }
+
     func testAPauseIsNotCountedAsAGap() throws {
         let statistics = VisualizerPresenterStatistics()
         statistics.beginTake()

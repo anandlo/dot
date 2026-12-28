@@ -71,7 +71,8 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         refreshInterval: CFTimeInterval = 1.0 / 60,
         countsReports: Bool = false,
         drawableIsFree: (@Sendable () -> Bool)? = nil,
-        delivered: (@Sendable (VisualizerDeliveredFrame) -> Void)? = nil
+        delivered: (@Sendable (VisualizerDeliveredFrame) -> Void)? = nil,
+        trace: (@Sendable (VisualizerFrameEvent) -> Void)? = nil
     ) -> Rig {
         let channel = VisualizerPresenterChannel()
         let display = Display()
@@ -88,7 +89,8 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
                 makeDevice: { device },
                 now: { display.time },
                 drawableIsFree: countsReports ? nil : drawableIsFree ?? { display.free },
-                drawableObtained: { $0 + display.wait }
+                drawableObtained: { $0 + display.wait },
+                trace: trace
             )
         )
         var config = VisualizerPresenterConfig()
@@ -418,7 +420,7 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         var run = DisplayRun(now: start + 0.001)
         try drive(rig, &run, wakes: 30, phase: 0, late: 0)
         run.shown = [:]
-        try drive(rig, &run, wakes: 45, phase: 0, late: 0, dropped: true)
+        try drive(rig, &run, wakes: 320, phase: 0, late: 0, dropped: true)
         let rested = run.after.count
         try drive(rig, &run, wakes: 1, phase: 0.006, late: 0)
         rig.worker.reconcile()
@@ -457,7 +459,8 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         }
         try fire()
         rig.worker.debugReports.report(frame: 1, presentedTime: moment(2))
-        for frame in 2...31 {
+        // Dropped for five seconds.
+        for frame in 2...301 {
             try fire()
             rig.worker.debugReports.report(frame: frame, presentedTime: 0)
         }
@@ -491,6 +494,19 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         let summary = rig.channel.statistics.finishTake()
         XCTAssertEqual(summary?.skipped, 0)
         XCTAssertEqual(summary?.lateCallbacks, 0)
+    }
+
+    /// A card hidden for a few seconds comes back without a picture held for
+    /// the clock's sake: it was drawn at every refresh all along.
+    func testACardUnseenForLessThanFiveSecondsIsDrawnAtEveryRefresh() throws {
+        let rig = makeRig()
+        XCTAssertNotNil(rig.worker.refreshFired(at: wake(0)))
+        rig.worker.debugReports.report(frame: 1, presentedTime: moment(2))
+        for index in 1..<299 {
+            let next = try XCTUnwrap(rig.worker.refreshFired(at: wake(index)))
+            XCTAssertEqual(next, moment(index + 1) + 0.001, accuracy: 0.002, "rested after \(index) drops")
+            rig.worker.debugReports.report(frame: index + 1, presentedTime: 0)
+        }
     }
 
     /// A take that has not been seen yet is not slowed down: the presenter's
@@ -881,6 +897,7 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
                 what = "committed \(id), drawable after \(Int((obtained - woke) * 1000)) ms"
             case .presented(let id, let time): what = "\(time > 0 ? "shown" : "dropped") \(id)"
             case .noDrawable: what = "no drawable"
+            case .completed(let id, _, _, _): what = "GPU done \(id)"
             }
             let at = CACurrentMediaTime()
             steps.withLock { $0.append((at, what)) }
@@ -1082,6 +1099,70 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
             rig.worker.refreshFired(at: now)
         }
         XCTAssertEqual(rig.worker.debugReports.commits, 3)
+    }
+
+    /// The command buffer's times reach the trace and the take's line.
+    func testTheAppsClockTimesTheGPUWorkOfWhatItCommits() throws {
+        let device = try requirePresenterTestDevice()
+        let layer = VisualizerPresenter.makeLayer()
+        layer.device = device
+        let times = OSAllocatedUnfairLock(initialState: [(kernel: Double, start: Double, end: Double)]())
+        let rig = makeRig(clock: .refresh, device: device, layer: layer, countsReports: true, trace: { event in
+            guard case .completed(_, let kernel, let start, let end) = event else { return }
+            times.withLock { $0.append((kernel, start, end)) }
+        })
+        defer { rig.worker.stopClock() }
+        let began = CACurrentMediaTime()
+        for index in 0..<3 {
+            let now = CACurrentMediaTime() + Double(index) * period
+            rig.display.time = now
+            rig.worker.refreshFired(at: now)
+        }
+        XCTAssertTrue(spinMainRunLoop(upTo: 5) { times.withLock { $0.count } == 3 }, "no GPU times")
+        for time in times.withLock({ $0 }) {
+            XCTAssertGreaterThan(time.kernel, began)
+            XCTAssertGreaterThan(time.start, began)
+            XCTAssertGreaterThanOrEqual(time.end, time.start)
+        }
+        let summary = rig.channel.statistics.finishTake()
+        XCTAssertGreaterThan(summary?.pictures.gpuLongest ?? 0, 0)
+        XCTAssertLessThan(summary?.pictures.gpuLongest ?? 0, 5)
+    }
+
+    /// What the window says of being seen reaches the take's figures when it
+    /// changes, from the window of the view shown on.
+    func testTheWindowsOcclusionIsNoted() throws {
+        let (presenter, _) = makeAppPresenter()
+        defer { presenter.shutdown() }
+        let window = OccludedWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 316, height: 26),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 316, height: 26))
+        view.wantsLayer = true
+        window.contentView = view
+        window.seen = false
+        liveTake(presenter)
+        presenter.show(on: view)
+        XCTAssertTrue(presenter.statistics.debugWindowHidden)
+        window.seen = true
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        XCTAssertFalse(presenter.statistics.debugWindowHidden)
+        window.seen = false
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        XCTAssertTrue(presenter.statistics.debugWindowHidden)
+        // Let go with the layer.
+        _ = presenter.takeBack()
+        window.seen = true
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        XCTAssertFalse(presenter.statistics.debugWindowHidden, "a window left behind still counts")
+    }
+
+    private final class OccludedWindow: NSWindow {
+        var seen = true
+        override var occlusionState: NSWindow.OcclusionState { seen ? [.visible] : [] }
     }
 
     private static let recordedTake: [(obtained: Double, committed: Double, shown: Double)] = [

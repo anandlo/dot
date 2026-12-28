@@ -311,9 +311,12 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
     /// it, and until then its drawable counts as held.
     private static let askAgainAfter = 0.003
     /// How long a card that was seen has every frame dropped before the clock
-    /// rests, and how long it then rests between two frames. The voice's
-    /// history needs more than four frames a second (``VoiceMeter``).
-    private static let unseenAfter = 0.5
+    /// rests, and how long it then rests between two frames. A rest costs a
+    /// held picture when the card comes back, so it starts only once the card
+    /// has been away for a while; each time it is hidden costs that much
+    /// drawing at the full rate first. The voice's history needs more than
+    /// four frames a second (``VoiceMeter``).
+    private static let unseenAfter = 5.0
     private static let unseenInterval = 0.1
     /// The refresh the clock is asking a second time for.
     private var askedAgain: Int?
@@ -716,7 +719,7 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
         // The second ask for a drawable is part of the wake-up before it.
         if askedAgain != current {
             channel.statistics.recordCallback(
-                at: now, interval: resting ?? grid.period, clock: clockName
+                at: now, interval: resting ?? grid.period, clock: clockName, due: nextWake
             )
             // The refreshes of a rest were left out on purpose.
             if let last = lastRefresh, resting == nil {
@@ -1007,23 +1010,30 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
         )
         blit.endEncoding()
         let claims = pool.claims
-        commandBuffer.addCompletedHandler { _ in
-            claims.release(index)
-        }
         let channel = self.channel
+        let trace = options.trace
+        let id = frameNumber
+        commandBuffer.addCompletedHandler { buffer in
+            claims.release(index)
+            channel.statistics.recordFrameGPU(frame: id, epoch: epoch, end: buffer.gpuEndTime, take: take)
+            trace?(.completed(
+                id: id, kernelEnd: buffer.kernelEndTime,
+                gpuStart: buffer.gpuStartTime, gpuEnd: buffer.gpuEndTime
+            ))
+        }
         let committedInTime = commitDeadline.map { CACurrentMediaTime() <= $0 } ?? false
         let reports = self.reports
         let refreshFrame = commitFrame
         if let refreshFrame { reports.commit(frame: refreshFrame, at: CACurrentMediaTime()) }
         let expected = expectedShowing ?? target
-        let halfRefresh = (grid?.period ?? linkInterval) / 2
-        let trace = options.trace
-        let id = frameNumber
+        let period = grid?.period ?? linkInterval
+        let halfRefresh = period / 2
         drawable.addPresentedHandler { presented in
             // 0 for a drawable that was dropped and never reached the screen.
             let time = presented.presentedTime
             let seenAgain = refreshFrame.map { reports.report(frame: $0, presentedTime: time) } ?? false
             trace?(.presented(id: id, time: time))
+            channel.statistics.recordFrameReport(frame: id, epoch: epoch, presentedTime: time, take: take)
             guard time > 0 else { return }
             channel.statistics.recordPresented(
                 at: time, target: expected, committedInTime: committedInTime,
@@ -1036,6 +1046,10 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
             if first || seenAgain { channel.ring() }
         }
         commandBuffer.present(drawable)
+        channel.statistics.recordFrameCommit(
+            frame: id, epoch: epoch, at: CACurrentMediaTime(), deadline: commitDeadline,
+            expected: expected, period: period, take: take
+        )
         commandBuffer.commit()
         if let trace, let traced {
             trace(.committed(
@@ -1182,6 +1196,9 @@ final class VisualizerPresenter {
     private var isArmingSpare = false
     private var layerHandle: VisualizerMetalLayerHandle?
     private weak var hostLayer: CALayer?
+    /// The window of the view shown on, whose occlusion the take notes.
+    private weak var watchedWindow: NSWindow?
+    private var occlusionObserver: (any NSObjectProtocol)?
     private var fallbackTimer: Timer?
     private var isShutDown = false
 
@@ -1330,6 +1347,7 @@ final class VisualizerPresenter {
             restart = true
             armSpareLayerLater()
         }
+        watchOcclusion(of: view.window)
         guard let layer = metalLayer else { return }
         if layer.frame != host.bounds || layer.contentsScale != scale {
             CATransaction.begin()
@@ -1484,6 +1502,28 @@ final class VisualizerPresenter {
         metalLayer = nil
         layerHandle = nil
         hostLayer = nil
+        watchOcclusion(of: nil)
+    }
+
+    /// Notes whether the window says it is hidden, now and each time it says
+    /// otherwise. Nothing is done while it says nothing.
+    private func watchOcclusion(of window: NSWindow?) {
+        guard window !== watchedWindow else { return }
+        if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
+        occlusionObserver = nil
+        watchedWindow = window
+        noteOcclusion()
+        guard let window else { return }
+        occlusionObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: nil
+        ) { [weak self] _ in
+            // AppKit posts it on the main thread.
+            MainActor.assumeIsolated { self?.noteOcclusion() }
+        }
+    }
+
+    private func noteOcclusion() {
+        channel.statistics.setWindowHidden(watchedWindow.map { !$0.occlusionState.contains(.visible) } ?? false)
     }
 
     /// Watches a new clock: it must commit a drawable within the fallback

@@ -256,6 +256,9 @@ enum VisualizerFrameEvent: Sendable, Equatable {
     )
     /// The display's report of frame `id`: when it was shown, or `0`.
     case presented(id: Int, time: CFTimeInterval)
+    /// The GPU work of frame `id` ended: when the kernel had scheduled it and
+    /// when the GPU began and ended it.
+    case completed(id: Int, kernelEnd: CFTimeInterval, gpuStart: CFTimeInterval, gpuEnd: CFTimeInterval)
     /// A wake-up that found no drawable free.
     case noDrawable(due: CFTimeInterval, woke: CFTimeInterval)
 }

@@ -56,6 +56,9 @@ final class VisualizerPresenterStatistics: Sendable {
         let noDrawable: Int
         /// Frames whose drawable was waited for longer than a refresh.
         let longWaits: Int
+        /// Why the picture was held, the frames that came back unshown and the
+        /// longest GPU work.
+        let pictures: VisualizerHeldPictures.Counts
     }
 
     /// How late a callback may come before it counts, in seconds.
@@ -153,6 +156,7 @@ final class VisualizerPresenterStatistics: Sendable {
         var clock = "none"
         var noDrawable = 0
         var longWaits = 0
+        var pictures = VisualizerHeldPictures()
 
         /// Starts over without letting go of the rings.
         mutating func reset(active: Bool) {
@@ -179,6 +183,7 @@ final class VisualizerPresenterStatistics: Sendable {
             clock = "none"
             noDrawable = 0
             longWaits = 0
+            pictures.reset()
         }
 
         /// The figures of the take so far. The stored values are copied out,
@@ -202,7 +207,8 @@ final class VisualizerPresenterStatistics: Sendable {
                 latePresented: latePresented,
                 clock: clock,
                 noDrawable: noDrawable,
-                longWaits: longWaits
+                longWaits: longWaits,
+                pictures: pictures.counts
             )
         }
     }
@@ -226,6 +232,7 @@ final class VisualizerPresenterStatistics: Sendable {
         let clock: String
         let noDrawable: Int
         let longWaits: Int
+        let pictures: VisualizerHeldPictures.Counts
     }
 
     private let window = OSAllocatedUnfairLock(initialState: Window())
@@ -300,6 +307,7 @@ final class VisualizerPresenterStatistics: Sendable {
         window.withLock {
             $0.lastPresentedAt = nil
             $0.lastCallbackAt = nil
+            $0.pictures.restart()
         }
     }
 
@@ -309,7 +317,10 @@ final class VisualizerPresenterStatistics: Sendable {
     ///   - now: when it began, on the media clock.
     ///   - interval: the time the clock leaves between two callbacks.
     ///   - clock: the clock's name, as the frame line gives it.
-    func recordCallback(at now: CFTimeInterval, interval: CFTimeInterval, clock: String = "link") {
+    ///   - due: when the callback was asked for, when the clock says.
+    func recordCallback(
+        at now: CFTimeInterval, interval: CFTimeInterval, clock: String = "link", due: CFTimeInterval? = nil
+    ) {
         window.withLock { window in
             guard window.active else { return }
             window.clock = clock
@@ -318,6 +329,7 @@ final class VisualizerPresenterStatistics: Sendable {
                 window.lateGaps.append(Gap(from: last, to: now))
             }
             window.lastCallbackAt = now
+            window.pictures.woke(at: now, due: due, interval: interval)
         }
     }
 
@@ -334,6 +346,7 @@ final class VisualizerPresenterStatistics: Sendable {
         window.withLock { window in
             guard window.active else { return }
             window.noDrawable += 1
+            window.pictures.noDrawable()
         }
     }
 
@@ -404,6 +417,45 @@ final class VisualizerPresenterStatistics: Sendable {
         }
     }
 
+    /// Records a frame as it is committed to a drawable. See
+    /// ``VisualizerHeldPictures`` for the parameters; `take` is the take the
+    /// frame belongs to.
+    func recordFrameCommit(
+        frame: Int, epoch: Int, at now: CFTimeInterval, deadline: CFTimeInterval?,
+        expected: CFTimeInterval, period: CFTimeInterval, take: Int
+    ) {
+        window.withLock { window in
+            guard window.active, window.take == take else { return }
+            window.pictures.committed(
+                frame: frame, epoch: epoch, at: now, deadline: deadline, expected: expected, period: period)
+        }
+    }
+
+    /// Records when a frame's GPU work ended.
+    func recordFrameGPU(frame: Int, epoch: Int, end: CFTimeInterval, take: Int) {
+        window.withLock { window in
+            guard window.active, window.take == take else { return }
+            window.pictures.finishedGPU(frame: frame, epoch: epoch, at: end)
+        }
+    }
+
+    /// Records the display's report of a frame, shown or not.
+    func recordFrameReport(frame: Int, epoch: Int, presentedTime: CFTimeInterval, take: Int) {
+        window.withLock { window in
+            guard window.active, window.take == take else { return }
+            window.pictures.reported(frame: frame, epoch: epoch, presentedAt: presentedTime)
+        }
+    }
+
+    /// Records what the window the frames are shown in says of being seen.
+    func setWindowHidden(_ hidden: Bool) {
+        window.withLock { $0.pictures.setHidden(hidden) }
+    }
+
+    var debugWindowHidden: Bool {
+        window.withLock { $0.pictures.isHidden }
+    }
+
     /// The statistics of the take so far.
     func current() -> Summary {
         let snapshot = window.withLock { $0.snapshot }
@@ -443,8 +495,30 @@ final class VisualizerPresenterStatistics: Sendable {
             "clock": .string(summary.clock),
             "no_drawable": .int(summary.noDrawable),
             "long_waits": .int(summary.longWaits),
+            "held": .int(summary.pictures.held),
+            "held_wake_late": .int(summary.pictures.lateWake),
+            "held_no_drawable": .int(summary.pictures.noDrawable),
+            "held_commit_late": .int(summary.pictures.lateCommit),
+            "held_gpu_late": .int(summary.pictures.lateGPU),
+            "held_shown_late": .int(summary.pictures.shownLate),
+            "unshown_stretches": .int(summary.pictures.unshownStretches),
+            "unshown_longest_ms": .double(summary.pictures.unshownLongest * 1000),
+            "unshown_hidden": .int(summary.pictures.unshownHidden),
+            "gpu_longest_ms": .double(summary.pictures.gpuLongest * 1000),
+            "thermal_state": .string(Self.name(of: ProcessInfo.processInfo.thermalState)),
+            "low_power": .bool(ProcessInfo.processInfo.isLowPowerModeEnabled),
         ])
         return summary
+    }
+
+    private static func name(of state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .nominal: "nominal"
+        case .fair: "fair"
+        case .serious: "serious"
+        case .critical: "critical"
+        @unknown default: "unknown"
+        }
     }
 
     private static func summary(of snapshot: Snapshot) -> Summary {
@@ -470,7 +544,8 @@ final class VisualizerPresenterStatistics: Sendable {
             latePresented: snapshot.latePresented,
             clock: snapshot.clock,
             noDrawable: snapshot.noDrawable,
-            longWaits: snapshot.longWaits
+            longWaits: snapshot.longWaits,
+            pictures: snapshot.pictures
         )
     }
 }
