@@ -660,13 +660,14 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
         // next.
         let timer = CFRunLoopTimerCreateWithHandler(
             kCFAllocatorDefault, CFAbsoluteTimeGetCurrent(), 1e9, 0, 0
-        ) { [weak self] timer in
+        ) { [weak self, trace = options.trace] timer in
             autoreleasepool {
                 guard let next = self?.refreshFired(at: CACurrentMediaTime()) else { return }
                 CFRunLoopTimerSetNextFireDate(
                     timer, CFAbsoluteTimeGetCurrent() + max(0, next - CACurrentMediaTime())
                 )
             }
+            trace?(.returned(at: CACurrentMediaTime()))
         }
         CFRunLoopTimerSetTolerance(timer, 0)
         CFRunLoopAddTimer(CFRunLoopGetCurrent(), timer, .defaultMode)
@@ -723,7 +724,7 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
         }
         // The second ask for a drawable is part of the wake-up before it.
         if askedAgain != current {
-            options.trace?(.beat(at: now))
+            options.trace?(.beat(at: now, due: nextWake ?? now))
             channel.statistics.recordCallback(
                 at: now, interval: resting ?? grid.period, clock: clockName, due: nextWake
             )
@@ -841,6 +842,7 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
                 drawable: update.drawable
             )
         }
+        options.trace?(.returned(at: CACurrentMediaTime()))
     }
 
     /// One callback of the display link: draws the frame and counts what of it
@@ -857,6 +859,7 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
         presentation: CFTimeInterval,
         drawable: (any CAMetalDrawable)?
     ) {
+        options.trace?(.beat(at: now, due: previousCallback.map { $0 + linkInterval } ?? now))
         channel.statistics.recordCallback(at: now, interval: linkInterval, clock: clockName)
         frameNumber += 1
         self.commitDeadline = commitDeadline
@@ -921,6 +924,7 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
         let started = CACurrentMediaTime()
         rasterizer.render(frame, into: surface.context, geometry: geometry, canvas: canvas)
         channel.statistics.recordRaster(milliseconds: (CACurrentMediaTime() - started) * 1000)
+        options.trace?(.rastered(at: CACurrentMediaTime()))
 
         // A take the main thread has taken back, or a pause, is never shown.
         let epoch = appliedEpoch
