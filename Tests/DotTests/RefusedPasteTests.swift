@@ -39,7 +39,7 @@ private final class FakeMac: @unchecked Sendable {
     private var pasteboardAtKeyDown: String?
     private var dotsWrites: [String] = []
 
-    init(trusted: Bool = true, counting: Counting = .never, window: Duration? = .seconds(1)) {
+    init(trusted: Bool = true, counting: Counting = .never, window: Duration? = .milliseconds(20)) {
         self.trusted = trusted
         self.counting = counting
         self.window = window
@@ -173,6 +173,10 @@ private final class Shown {
             }
         }
     }
+
+    func clear() {
+        outcomes = []
+    }
 }
 
 /// A paste is reported at once, and taken back when macOS never counts its key.
@@ -216,13 +220,27 @@ final class RefusedPasteTests: XCTestCase {
         let shown: Shown
     }
 
+    /// What of a rig has to be gone once its test is over.
+    private struct Remains {
+        weak var delegate: AppDelegate?
+        weak var hud: HUD?
+        weak var runner: RewriteRunner?
+        /// The runner the delegate used, the app's own in one test.
+        weak var used: RewriteRunner?
+
+        var isGone: Bool { delegate == nil && hud == nil && runner == nil && used == nil }
+    }
+
     private var directory: URL!
     private var previousLogURL: URL?
     private var rigs: [Rig] = []
+    private var closed: [Remains] = []
 
     override func setUp() async throws {
         try await super.setUp()
         _ = NSApplication.shared
+        // No test here is about motion, and animations take the main thread.
+        DotMotion.reducesMotionOverride = true
         directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("dot-refused-paste-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -232,16 +250,45 @@ final class RefusedPasteTests: XCTestCase {
 
     override func tearDown() async throws {
         for rig in rigs {
-            rig.mac.release()
-            rig.delegate.beginQuit()
-            rig.microphone.signal()
-            rig.hud.hide()
+            await close(rig)
         }
-        rigs = []
+        await assertReleased(closed)
+        closed = []
+        DotMotion.reducesMotionOverride = nil
         Log.shared.flush()
         if let previousLogURL { _ = Log.shared.openFile(at: previousLogURL) }
         try? FileManager.default.removeItem(at: directory)
         try await super.tearDown()
+    }
+
+    /// Ends a rig as soon as its case is over, so that the cases after it do
+    /// not share the main thread with its card.
+    private func close(_ rig: Rig) async {
+        rig.mac.release()
+        await rig.delegate.pasteCheck?.value
+        rig.delegate.beginQuit()
+        rig.microphone.signal()
+        rig.hud.hide()
+        closed.append(Remains(
+            delegate: rig.delegate, hud: rig.hud, runner: rig.runner,
+            used: rig.delegate.rewriteForTesting
+        ))
+        rigs.removeAll { $0.delegate === rig.delegate }
+    }
+
+    /// Nothing a test built outlives it, into the suites that run after in the
+    /// same process.
+    private func assertReleased(_ remains: [Remains]) async {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while remains.contains(where: { !$0.isGone }), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        for (index, rig) in remains.enumerated() {
+            XCTAssertNil(rig.delegate, "rig \(index): the delegate is still held")
+            XCTAssertNil(rig.hud, "rig \(index): the HUD is still held")
+            XCTAssertNil(rig.runner, "rig \(index): the runner is still held")
+            XCTAssertNil(rig.used, "rig \(index): the delegate's runner is still held")
+        }
     }
 
     // MARK: - The routes
@@ -267,6 +314,7 @@ final class RefusedPasteTests: XCTestCase {
             XCTAssertFalse(try logLines().contains { $0["reason"] != nil }, "\(route)")
             await waitUntil("\(route) counted") { ((try? self.countLines()) ?? []).count == 1 }
             XCTAssertEqual(try countLines().first?["counted"] as? Bool, true, "\(route)")
+            await close(rig)
         }
     }
 
@@ -316,30 +364,43 @@ final class RefusedPasteTests: XCTestCase {
             for line in lines {
                 XCTAssertFalse("\(line)".contains(Self.words), "\(name): a log line carries the words")
             }
+            await close(rig)
           }
         }
     }
 
-    /// The window is the app's own here.
     func testACountLateButInsideTheWindowLeavesEveryRouteAsPasted() async throws {
         for route in Route.allCases {
-            let mac = FakeMac(counting: .after(.milliseconds(1200)), window: nil)
-            let rig = makeRig(mac)
-
-            await paste(route, on: rig)
-            let card = rig.runner.card
-            let mode = rig.hud.debugModel.mode
-            await theCheck(rig)
-
-            XCTAssertEqual(rig.runner.card, card, "\(route)")
-            XCTAssertEqual(rig.hud.debugModel.mode, mode, "\(route)")
-            XCTAssertFalse(try logLines().contains { $0["reason"] != nil }, "\(route)")
-            await waitUntil("\(route) counted") { ((try? self.countLines()) ?? []).count == 1 }
-            XCTAssertEqual(try countLines().first?["counted"] as? Bool, true, "\(route)")
-            XCTAssertGreaterThanOrEqual(
-                try XCTUnwrap(countLines().first?["ms"] as? Int), 1200, "\(route)"
-            )
+            try await assertPastedStays(route, counted: 100, window: .seconds(2))
         }
+    }
+
+    /// The window here is the app's own, which a count later than a second has
+    /// to fit in.
+    func testTheAppsOwnWindowAdmitsACountAfterMoreThanASecond() async throws {
+        try await assertPastedStays(.pasteAgain, counted: 1200, window: nil)
+    }
+
+    private func assertPastedStays(
+        _ route: Route, counted milliseconds: Int, window: Duration?
+    ) async throws {
+        let mac = FakeMac(counting: .after(.milliseconds(milliseconds)), window: window)
+        let rig = makeRig(mac)
+
+        await paste(route, on: rig)
+        let card = rig.runner.card
+        let mode = rig.hud.debugModel.mode
+        await theCheck(rig)
+
+        XCTAssertEqual(rig.runner.card, card, "\(route)")
+        XCTAssertEqual(rig.hud.debugModel.mode, mode, "\(route)")
+        XCTAssertFalse(try logLines().contains { $0["reason"] != nil }, "\(route)")
+        await waitUntil("\(route) counted") { ((try? self.countLines()) ?? []).count == 1 }
+        XCTAssertEqual(try countLines().first?["counted"] as? Bool, true, "\(route)")
+        XCTAssertGreaterThanOrEqual(
+            try XCTUnwrap(countLines().first?["ms"] as? Int), milliseconds, "\(route)"
+        )
+        await close(rig)
     }
 
     /// The card of a paste can leave after the shortest dwell, and the verdict
@@ -354,11 +415,16 @@ final class RefusedPasteTests: XCTestCase {
 
     func testOnlyTheCardOfThatPasteIsWrittenOn() async throws {
         for route in Route.allCases {
+            var shared: Rig?
             for move in Move.allCases {
-                let mac = FakeMac()
                 // A card that shows the transcript needs saved versions to have
-                // another one to select.
-                let rig = makeRig(mac, saved: move == .anotherVersion && route != .cardPaste)
+                // another one to select, and a recording cannot be undone in a
+                // moment. The other moves are undone on one rig for the route.
+                let saved = move == .anotherVersion && route != .cardPaste
+                let alone = saved || move == .recording
+                let rig = alone ? makeRig(FakeMac(), saved: saved) : shared ?? makeRig(FakeMac())
+                if !alone { shared = rig }
+                let mac = rig.mac
                 let name = "\(route) \(move)"
 
                 mac.holdTheWatch()
@@ -397,7 +463,9 @@ final class RefusedPasteTests: XCTestCase {
                     XCTAssertEqual(refusal?["corrected"] as? Bool, false, name)
                 }
                 XCTAssertEqual(mac.promptsShown, 0, name)
+                if alone { await close(rig) } else { undoMove(on: rig) }
             }
+            if let shared { await close(shared) }
         }
     }
 
@@ -423,6 +491,7 @@ final class RefusedPasteTests: XCTestCase {
                 }
 
                 XCTAssertEqual(header(rig), "COPIED", name)
+                await close(rig)
             }
         }
     }
@@ -453,6 +522,7 @@ final class RefusedPasteTests: XCTestCase {
 
             XCTAssertEqual(rig.runner.card?.phase, .copied(versionID: 1), name)
             XCTAssertEqual(header(rig), "COPIED", name)
+            await close(rig)
         }
     }
 
@@ -481,6 +551,7 @@ final class RefusedPasteTests: XCTestCase {
 
             await waitUntil("\(route) taken back") { self.feedback(rig) == .fallbackCopied }
             XCTAssertEqual(mac.clipboard, Self.meanwhile, "\(route)")
+            await close(rig)
         }
     }
 
@@ -503,6 +574,7 @@ final class RefusedPasteTests: XCTestCase {
 
             await waitUntil("taken back") { self.feedback(rig) == .fallbackCopied }
             XCTAssertEqual(mac.clipboard, expected, "over \(over), copied \(copiedMeanwhile)")
+            await close(rig)
         }
     }
 
@@ -526,6 +598,7 @@ final class RefusedPasteTests: XCTestCase {
             XCTAssertEqual(mac.clipboard, route == .cardPaste ? Self.version : Self.words, "\(route)")
             XCTAssertEqual(mac.promptsShown, route.asks ? 1 : 0, "\(route)")
             XCTAssertEqual(mac.countReads, 0, "\(route)")
+            await close(rig)
         }
     }
 
@@ -571,6 +644,7 @@ final class RefusedPasteTests: XCTestCase {
                 XCTAssertEqual(
                     mac.promptsShown, route.asks && !quitting ? 1 : 0, "\(route), quitting \(quitting)"
                 )
+                await close(rig)
             }
         }
     }
@@ -600,6 +674,7 @@ final class RefusedPasteTests: XCTestCase {
 
             XCTAssertEqual(mac.posted, [], "\(move)")
             XCTAssertNil(delivery(rig), "\(move)")
+            await close(rig)
         }
     }
 
@@ -696,6 +771,13 @@ final class RefusedPasteTests: XCTestCase {
         case .terminating:
             rig.delegate.setTerminatingForTesting(true)
         }
+    }
+
+    /// Takes back what `make` did to a rig that another move is made on.
+    private func undoMove(on rig: Rig) {
+        rig.runner.cancelStream()
+        rig.delegate.setQuitPendingForTesting(false)
+        rig.delegate.setTerminatingForTesting(false)
     }
 
     private func makeRunner(
@@ -805,10 +887,14 @@ final class RefusedPasteTests: XCTestCase {
 
     /// Takes the route and waits for the card to say "pasted".
     private func paste(_ route: Route, on rig: Rig) async {
+        // A rig that has pasted before still shows it.
+        let earlier = rig.delegate.pasteCheck
+        rig.shown.clear()
         startLog()
         trigger(route, on: rig)
         await waitUntil("\(route) reported") {
-            switch route {
+            guard rig.delegate.pasteCheck != earlier else { return false }
+            return switch route {
             case .cardPaste:
                 self.feedback(rig) == .pasted && rig.runner.card?.phase == .applied(versionID: 1)
             case .pasteAgain, .shortcut:
