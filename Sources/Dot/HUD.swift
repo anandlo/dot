@@ -1109,6 +1109,19 @@ final class HUD {
         }
     }
 
+    /// Turns the "pasted" card on screen into a "copied" one where it is: no
+    /// application is named, and its size, version and stream stay. With
+    /// `announced`, its dwell starts again as a copied card's and the paste
+    /// button says what happened.
+    func takeBackPaste(announced: Bool) {
+        guard case .transcript(let text, _, let elapsed, _) = model.mode else { return }
+        model.mode = .transcript(text: text, delivery: .copied, elapsed: elapsed, destination: nil)
+        guard announced else { return }
+        let versions = model.rewrite != nil
+        startDwelling(duration: versions ? max(dwellSeconds, HUDDwell.rewriteSeconds) : dwellSeconds)
+        showActionFeedback(for: .paste, outcome: .fallbackCopied)
+    }
+
     /// Shows temporary confirmation feedback directly on a HUD action button and its tooltip.
     func showActionFeedback(for action: HUDAction, outcome: HUDActionOutcome) {
         actionFeedbackTask?.cancel()

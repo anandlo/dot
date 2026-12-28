@@ -53,6 +53,23 @@ final class RewriteRunner {
     /// the runner never logs the edited words.
     var onVersionEditFlush: ((RewriteCard, RewriteVersion) -> Void)?
 
+    /// What a card must still be for a later answer about one of its pastes to
+    /// be written on it: the same take and version, with no rewrite since.
+    struct CardIdentity: Equatable {
+        let take: Int
+        let requests: Int
+        let versionID: Int?
+    }
+
+    /// The card as it is now.
+    var identity: CardIdentity {
+        CardIdentity(take: take, requests: requests, versionID: card?.selectedVersionID)
+    }
+
+    /// Called when a card Paste's Command-V went out, with the watch of its key,
+    /// the version and the card that was clicked.
+    var onPasteSent: ((Task<Bool, Never>, RewriteVersion, CardIdentity) -> Void)?
+
     /// How long a version edit waits for another keystroke before it is saved.
     static let versionEditFlushDelay: TimeInterval = 1.0
 
@@ -78,6 +95,8 @@ final class RewriteRunner {
     private let copyToClipboard: (String) -> Void
     /// The Command-V the card's Paste sends to the frontmost application.
     private let sendPasteCommand: @MainActor () async -> Bool
+    /// Reads the key-down count ahead of a paste, when its key is to be watched.
+    private let watchKeyDown: () -> Paste.KeyDownWatch?
     /// Whether Dot may post a synthetic key event.
     private let accessibilityGranted: () -> Bool
     /// The bundle id of a running process, so a paste command never goes to Dot.
@@ -138,6 +157,8 @@ final class RewriteRunner {
     /// Counts requests inside a take, so a late event from a cancelled one is
     /// ignored even when the take is still on screen.
     private var generation = 0
+    /// Counts the rewrites asked for, and nothing else that stops one.
+    private var requests = 0
     /// Whether the service has shown any sign of work in the current request.
     ///
     /// An answer token and the reasoning that can precede it are both work. The
@@ -164,6 +185,7 @@ final class RewriteRunner {
         copy: @escaping (String) -> Void,
         sendPasteCommand: @escaping @MainActor () async -> Bool,
         accessibilityGranted: @escaping () -> Bool = { Paste.accessibilityGranted },
+        watchKeyDown: @escaping () -> Paste.KeyDownWatch? = { nil },
         bundleIdentifier: @escaping (Int32) -> String? = {
             NSRunningApplication(processIdentifier: $0)?.bundleIdentifier
         },
@@ -184,6 +206,7 @@ final class RewriteRunner {
         self.copyToClipboard = copy
         self.sendPasteCommand = sendPasteCommand
         self.accessibilityGranted = accessibilityGranted
+        self.watchKeyDown = watchKeyDown
         self.bundleIdentifier = bundleIdentifier
         self.frontmost = frontmost
         self.now = now
@@ -764,7 +787,10 @@ final class RewriteRunner {
     ///
     /// Every fallback puts the version on the clipboard and logs its reason,
     /// and the card shows the note too unless it has moved on to another take
-    /// or version by the time the paste returns. Nothing is retried.
+    /// or version by the time the paste returns. Nothing is retried. A
+    /// Command-V that went out and was never counted is taken back later,
+    /// through ``pasteWasRefused(_:sameTake:onCard:ownsClipboard:)``
+    /// (`post_refused`).
     ///
     /// - Returns: what the click did: a Command-V, a clipboard fallback, or
     ///   nothing when the click named no version.
@@ -797,7 +823,7 @@ final class RewriteRunner {
         let selected = context.version
         endVersionEdit()
 
-        return await pasteByCommand(text, version: selected)
+        return await pasteByCommand(text, version: selected, take: take)
     }
 
     /// Puts the version on the clipboard and sends Command-V to the frontmost
@@ -810,7 +836,8 @@ final class RewriteRunner {
     /// created.
     private func pasteByCommand(
         _ text: String,
-        version: RewriteVersion
+        version: RewriteVersion,
+        take: Int
     ) async -> RewriteDeliveryOutcome {
         guard accessibilityGranted() else {
             fallBackToClipboard(
@@ -865,6 +892,8 @@ final class RewriteRunner {
         // The words have to be on the clipboard before the keystroke is posted,
         // because that is how the cursor receives them.
         copyToClipboard(text)
+        let clicked = CardIdentity(take: take, requests: requests, versionID: version.id)
+        let watch = watchKeyDown()
         guard await sendPasteCommand() else {
             // The words are already on the clipboard: only the card is left to
             // tell the person the paste did not go out, and only while that
@@ -880,6 +909,7 @@ final class RewriteRunner {
             }
             return .fallbackCopied
         }
+        if let watch { onPasteSent?(watch(), version, clicked) }
 
         let logged: [String: LogValue] = [
             "version": .int(version.id),
@@ -900,6 +930,39 @@ final class RewriteRunner {
         card?.deliveryDestination = applicationName(frontmostIdentifier)
         Log.shared.info("rewrite.version.pastedByCommand", logged)
         return .pastedByCommand
+    }
+
+    /// Says that a version reported pasted was only copied, because macOS did
+    /// not count its Command-V. Without `onCard` the card has moved on and no
+    /// note is shown; while it is still of the `sameTake`, neither its phase
+    /// nor the one a rewrite asked since goes back to on Not Now may go on
+    /// saying pasted. A version edited since is copied again, unless the edit is
+    /// still open or something newer is on the clipboard (`ownsClipboard`
+    /// false).
+    func pasteWasRefused(
+        _ version: RewriteVersion,
+        sameTake: Bool,
+        onCard: Bool,
+        ownsClipboard: Bool
+    ) {
+        guard onCard else {
+            if sameTake {
+                let claim = RewriteCard.Phase.applied(versionID: version.id)
+                let copy = RewriteCard.Phase.copied(versionID: version.id)
+                if phaseBeforeAttempt == claim { phaseBeforeAttempt = copy }
+                if card?.phase == claim { card?.phase = copy }
+            }
+            logFallback(version: version, reason: "post_refused", cardChanged: true)
+            return
+        }
+        if ownsClipboard, versionEdit == nil,
+           let shown = card?.selectedVersion, shown.text != version.text {
+            copyToClipboard(deliveryText(for: shown))
+        }
+        card?.deliveryDestination = nil
+        showClipboardFallback(
+            version: version, note: RewriteCard.pasteFailedNote, reason: "post_refused"
+        )
     }
 
     /// Puts the transcript back through the anchor the paste used.
@@ -963,6 +1026,7 @@ final class RewriteRunner {
         cancelWork()
         cancelNoteCountdown()
         generation += 1
+        requests += 1
         let token = generation
         let takeToken = take
         phaseBeforeAttempt = current.phase

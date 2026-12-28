@@ -375,12 +375,20 @@ final class AppleLivePreviewAppTests: XCTestCase {
         await drainMainActor()
         XCTAssertEqual(rig.hud.debugModel.liveText, "preview words")
 
+        // The transcript replaces the live words, so the card is read while the
+        // engine is still finishing and nothing can have been delivered.
+        let gate = holdFinish(rig.engine)
         rig.delegate.stopRecordingForTesting()
         rig.engine.emit("late words", start: 1)
+        await waitUntil("the engine is finishing") { rig.engine.finishes.get() == 1 }
         await drainMainActor()
         await drainMainActor()
-        XCTAssertEqual(rig.hud.debugModel.liveText, "preview words", "the card was redrawn after Stop")
+        XCTAssertEqual(rig.hud.debugModel.mode, .working)
+        XCTAssertEqual(rig.hud.debugModel.liveText, "preview words", "the words left the card at Stop")
+        // Later partials change only the frame model, which the card draws.
+        XCTAssertEqual(rig.hud.debugFrameModel.liveText, "preview words", "the card was redrawn after Stop")
 
+        gate.openGate()
         await waitForHistory(rig, text: "preview words late words")
     }
 
