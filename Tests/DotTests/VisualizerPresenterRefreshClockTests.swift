@@ -206,6 +206,52 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         for (a, b) in zip(drawn, drawn.dropFirst()) { XCTAssertGreaterThan(b, a) }
     }
 
+    /// The display and the thread stall for eight refreshes with two frames
+    /// out. The frame asked for after the stall already has the wait in its
+    /// time, so the late report must not add it again: the next frame is not
+    /// drawn for a time far past the one it is shown at.
+    func testALateReportDoesNotCountAStallTwice() {
+        var moments = VisualizerDrawnMoments(period: period, phase: start)
+        var drawn: [Double] = []
+        for frame in 1...11 {
+            // Shown two refreshes after the one it was asked for in.
+            if frame > 3 { moments.shown(frame: frame - 3, at: moment(frame - 2)) }
+            drawn.append(moments.moment(frame: frame, at: wake(frame - 1)))
+        }
+        moments.shown(frame: 9, at: moment(10))
+        XCTAssertEqual(moments.moment(frame: 12, at: wake(18)), moment(20), accuracy: 1e-9)
+        moments.shown(frame: 10, at: moment(19))
+        XCTAssertEqual(moments.moment(frame: 13, at: wake(19)), moment(21) + 0.0005, accuracy: 1e-9)
+        XCTAssertEqual(moments.expectedShowing ?? 0, moment(22), accuracy: 1e-9)
+    }
+
+    /// Only the thread stalls, and the report then shows frame 10 a refresh
+    /// late. The frame asked for after the stall cannot be shown right after
+    /// the ones before it, so it keeps the time its own ask allowed.
+    func testACorrectionKeepsAFrameAskedForAfterAStallWhereItIs() {
+        var moments = VisualizerDrawnMoments(period: period, phase: start)
+        for frame in 1...11 {
+            if frame > 3 { moments.shown(frame: frame - 3, at: moment(frame - 2)) }
+            _ = moments.moment(frame: frame, at: wake(frame - 1))
+        }
+        moments.shown(frame: 9, at: moment(10))
+        XCTAssertEqual(moments.moment(frame: 12, at: wake(18)), moment(20), accuracy: 1e-9)
+        moments.shown(frame: 10, at: moment(12))
+        XCTAssertEqual(moments.moment(frame: 13, at: wake(19)), moment(21), accuracy: 1e-9)
+        XCTAssertEqual(moments.expectedShowing ?? 0, moment(21), accuracy: 1e-9)
+    }
+
+    /// Frames that wait for their report and had no stall all move with a
+    /// correction.
+    func testACorrectionMovesTheFramesThatWait() {
+        var moments = VisualizerDrawnMoments(period: period, phase: start)
+        for frame in 1...3 { _ = moments.moment(frame: frame, at: wake(frame - 1)) }
+        // The first is shown a refresh later than expected.
+        moments.shown(frame: 1, at: moment(3))
+        _ = moments.moment(frame: 4, at: wake(3))
+        XCTAssertEqual(moments.expectedShowing ?? 0, moment(6), accuracy: 1e-9)
+    }
+
     /// Reports of dropped or lost frames, wake-ups that draw nothing and a new
     /// clock never move the drawn moment back.
     func testTheDrawnMomentNeverStepsBack() {

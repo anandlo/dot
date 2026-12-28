@@ -65,6 +65,8 @@ struct VisualizerDrawnMoments: Sendable {
         let frame: Int
         /// When it is expected on screen.
         var showing: CFTimeInterval
+        /// The earliest it could be shown, as of when it was asked for.
+        let earliest: CFTimeInterval
     }
 
     let period: CFTimeInterval
@@ -100,9 +102,15 @@ struct VisualizerDrawnMoments: Sendable {
         phase = time
         let error = time - first.showing
         guard abs(error) > period / 2 else { return }
-        let shift = (error / period).rounded() * period
-        if let expected { self.expected = expected + shift }
-        for index in pending.indices { pending[index].showing += shift }
+        // Each frame still waiting is placed again, a refresh after the one
+        // before and no earlier than its own ask allowed. A frame asked for
+        // after a stall has the wait in that time already.
+        var previous = time
+        for index in pending.indices {
+            previous = max(previous + period, pending[index].earliest)
+            pending[index].showing = previous
+        }
+        expected = previous
     }
 
     /// The moment to draw `frame` for, asked at `now`.
@@ -126,7 +134,7 @@ struct VisualizerDrawnMoments: Sendable {
         expected = showing
         last = moment
         if pending.count == Self.capacity { pending.removeFirst() }
-        pending.append(Pending(frame: frame, showing: showing))
+        pending.append(Pending(frame: frame, showing: showing, earliest: earliest))
         return moment
     }
 }
