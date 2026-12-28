@@ -832,39 +832,102 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         XCTAssertEqual(VisualizerPresenter.Environment().clock, .refresh)
     }
 
-    /// The thread's own timer, in a window off every display: a frame for
-    /// each refresh of a 60 Hz display, committed to a Metal layer.
-    func testTheTimerDrawsAFrameEachRefresh() throws {
+    /// The thread's own timer, in a window off every display, beats once a
+    /// refresh of a 60 Hz display, and each beat ends in a frame committed to a
+    /// Metal layer or, with every drawable held, in a counted miss.
+    ///
+    /// The frames a second are not asked for: a window server can be slow to
+    /// give back the drawables of a layer it never shows.
+    func testTheTimerBeatsEachRefreshAndDrawsWheneverADrawableIsFree() throws {
         _ = try requirePresenterTestDevice()
         _ = NSApplication.shared
-        let drawn = OSAllocatedUnfairLock(initialState: 0)
+        let events = OSAllocatedUnfairLock(initialState: [VisualizerFrameEvent]())
         var environment = VisualizerPresenter.Environment()
         environment.isOnScreen = { _ in true }
         environment.maximumFramesPerSecond = { _ in 60 }
-        environment.frameDelivered = { drawn.withLock { $0 += 1 } }
+        environment.refreshInterval = { _ in 1.0 / 60 }
+        environment.fallbackDelay = 3600
+        environment.presentationDelay = 3600
+        environment.trace = { event in events.withLock { $0.append(event) } }
         let presenter = VisualizerPresenter(reader: ScriptedVoice.liveReader, environment: environment)
         defer { presenter.shutdown() }
-        let frame = NSRect(x: 0, y: 0, width: 316, height: 26)
-        let window = OffscreenWindow(size: frame.size, styleMask: [.borderless])
-        let view = NSView(frame: frame)
-        view.wantsLayer = true
-        window.contentView = view
-        window.orderFrontRegardless()
+        let (window, view) = offscreenView()
         defer { window.orderOut(nil) }
-        presenter.beginTake(calibration: nil)
-        presenter.update { config in
-            config.visualizer = .matrix
-            config.visible = true
-            config.isRecording = true
-            config.revealTarget = 1
-        }
+        liveTake(presenter)
         presenter.show(on: view)
-        XCTAssertTrue(spinMainRunLoop(upTo: 5) { drawn.withLock { $0 > 5 } }, "the timer drew nothing")
-        let before = drawn.withLock { $0 }
+        XCTAssertTrue(
+            spinMainRunLoop(upTo: 30) {
+                events.withLock { $0.filter { if case .committed = $0 { true } else { false } }.count } > 5
+            },
+            "the timer drew nothing"
+        )
         let started = CACurrentMediaTime()
+        let longWaitsBefore = presenter.statistics.current().longWaits
         spinMainRunLoop(upTo: 1)
-        let rate = Double(drawn.withLock { $0 } - before) / (CACurrentMediaTime() - started)
-        XCTAssertEqual(rate, 60, accuracy: 6)
+        let ended = CACurrentMediaTime()
+        // The last beat of the second gets its outcome.
+        spinMainRunLoop(upTo: 0.1)
+        let longWaits = presenter.statistics.current().longWaits - longWaitsBefore
+        presenter.pause()
+
+        var beats: [(at: Double, outcomes: Int)] = []
+        var frames = 0
+        var missing = 0
+        var missedWithADrawableFree = 0
+        // As the thread counts them: a frame two behind a reported one has no
+        // report coming.
+        var unreported: Set<Int> = []
+        var counting = false
+        for event in events.withLock({ $0 }) {
+            switch event {
+            case .beat(let at):
+                counting = at >= started && at < ended
+                if counting { beats.append((at, 0)) }
+            case .committed(let id, _, _, _, _, _, _):
+                unreported.insert(id)
+                if counting {
+                    frames += 1
+                    beats[beats.count - 1].outcomes += 1
+                }
+            case .noDrawable:
+                if counting {
+                    missing += 1
+                    beats[beats.count - 1].outcomes += 1
+                    if unreported.count < VisualizerPresentationReports.drawableCount { missedWithADrawableFree += 1 }
+                }
+            case .presented(let id, _):
+                unreported = unreported.filter { $0 != id && $0 >= id - 1 }
+            case .completed:
+                break
+            }
+        }
+        let gap = zip(beats, beats.dropFirst()).map { $1.at - $0.at }.max() ?? 0
+        let figures = "\(beats.count) beats in \(Int((ended - started) * 1000)) ms, \(frames) frames,"
+            + " \(missing) without a drawable (\(missedWithADrawableFree) with one free), \(longWaits) long waits,"
+            + " longest gap between beats \(Int(gap * 1000)) ms"
+        XCTAssertEqual(Double(beats.count) / (ended - started), 60, accuracy: 6, figures)
+        XCTAssertEqual(beats.filter { $0.outcomes != 1 }.count, 0, "a beat ended in neither or both: \(figures)")
+        XCTAssertEqual(missedWithADrawableFree, 0, "a free drawable was not drawn into: \(figures)")
+    }
+
+    /// A second ask that wakes after its refresh has passed leaves that refresh
+    /// counted as without a drawable, not as one the thread slept through.
+    func testASecondAskThatComesTooLateLeavesItsRefreshWithoutADrawable() throws {
+        let events = OSAllocatedUnfairLock(initialState: [VisualizerFrameEvent]())
+        let rig = makeRig(trace: { event in events.withLock { $0.append(event) } })
+        rig.display.free = false
+        XCTAssertNotNil(rig.worker.refreshFired(at: wake(0)))
+        rig.display.free = true
+        XCTAssertNotNil(rig.worker.refreshFired(at: wake(1)))
+        XCTAssertEqual(
+            events.withLock { $0 },
+            [
+                .beat(at: wake(0)), .noDrawable(due: moment(0) + 0.001, woke: wake(0)), .beat(at: wake(1)),
+            ]
+        )
+        let summary = rig.channel.statistics.finishTake()
+        XCTAssertEqual(summary?.noDrawable, 1)
+        XCTAssertEqual(summary?.skipped, 0)
     }
 
     // MARK: - The app's clock through the card's changes
@@ -897,6 +960,7 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
                 what = "committed \(id), drawable after \(Int((obtained - woke) * 1000)) ms"
             case .presented(let id, let time): what = "\(time > 0 ? "shown" : "dropped") \(id)"
             case .noDrawable: what = "no drawable"
+            case .beat: return
             case .completed(let id, _, _, _): what = "GPU done \(id)"
             }
             let at = CACurrentMediaTime()

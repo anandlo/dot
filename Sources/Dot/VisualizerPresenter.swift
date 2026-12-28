@@ -713,11 +713,17 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
             if askedAgain != nil { askedAgain = grid.index(at: askedAt) }
         }
         let current = grid.index(at: now)
+        // A second ask that woke after its refresh had passed: that refresh
+        // got no drawable.
+        if let asked = askedAgain, asked < current, asked > lastRefresh ?? .min {
+            leaveWithoutDrawable(asked, on: grid, woke: askedAt)
+        }
         if let last = lastRefresh, current <= last {
             return nextWake
         }
         // The second ask for a drawable is part of the wake-up before it.
         if askedAgain != current {
+            options.trace?(.beat(at: now))
             channel.statistics.recordCallback(
                 at: now, interval: resting ?? grid.period, clock: clockName, due: nextWake
             )
@@ -735,11 +741,7 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
                 nextWake = again
                 return again
             }
-            channel.statistics.recordNoDrawable()
-            options.trace?(.noDrawable(due: grid.moment(current) + Self.wakeAfterRefresh, woke: now))
-            lastRefresh = current
-            lastFrameAt = now
-            resting = nil
+            leaveWithoutDrawable(current, on: grid, woke: now)
             nextWake = next
             return next
         }
@@ -751,6 +753,15 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
         let wake = grid.moment(drawn + refreshes) + Self.wakeAfterRefresh
         nextWake = wake
         return wake
+    }
+
+    /// Counts a refresh that got no drawable and leaves it.
+    private func leaveWithoutDrawable(_ refresh: Int, on grid: VisualizerRefreshGrid, woke: CFTimeInterval) {
+        channel.statistics.recordNoDrawable()
+        options.trace?(.noDrawable(due: grid.moment(refresh) + Self.wakeAfterRefresh, woke: woke))
+        lastRefresh = refresh
+        lastFrameAt = woke
+        resting = nil
     }
 
     /// Wakes a resting clock at the next refresh once a frame of it was shown.
