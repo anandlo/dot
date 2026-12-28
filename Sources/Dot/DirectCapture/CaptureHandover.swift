@@ -809,7 +809,11 @@ final class TakeInputs: @unchecked Sendable {
                 next: next?.quietReading() ?? .empty
             )
         }
-        if ending { self.ending = true }
+        if ending {
+            self.ending = true
+            current?.retire()
+        }
+        next?.retire()
         nextSession = nil
         chosen = nil
         if ending { ownOpening = nil }

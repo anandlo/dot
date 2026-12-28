@@ -843,6 +843,11 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
     private var startCountStorage = 0
     private var stopCountStorage = 0
     private var installCountStorage = 0
+    private var tapAttemptsStorage = 0
+    private var tapsRefused = 0
+    private var raisesNextPrepare = false
+    private var raisesNextStart = false
+    private var deviceRate: Double?
     private var startDelay: TimeInterval = 0
     private var startGate: DispatchSemaphore?
     private var failStartAlways = false
@@ -875,6 +880,51 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return installCountStorage
+    }
+
+    /// How many times a tap was asked for, refused ones included.
+    var tapAttempts: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return tapAttemptsStorage
+    }
+
+    /// What AVFAudio raises when the route changes under a call.
+    static let raised = AudioEngineException(
+        name: "com.apple.coreaudio.avfaudio",
+        reason: "Failed to create tap due to format mismatch"
+    )
+
+    /// Refuses this many taps from now on, every one by default.
+    func refuseTaps(_ count: Int = .max) {
+        lock.lock()
+        tapsRefused = count
+        lock.unlock()
+    }
+
+    func raiseOnNextPrepare() {
+        lock.lock()
+        raisesNextPrepare = true
+        lock.unlock()
+    }
+
+    func raiseOnNextStart() {
+        lock.lock()
+        raisesNextStart = true
+        lock.unlock()
+    }
+
+    /// The rate Core Audio names for the device, when a test gives it one.
+    func setHardwareRate(_ rate: Double?) {
+        lock.lock()
+        deviceRate = rate
+        lock.unlock()
+    }
+
+    func hardwareSampleRate() -> Double? {
+        lock.lock()
+        defer { lock.unlock() }
+        return deviceRate
     }
 
     var hasTap: Bool {
@@ -1021,12 +1071,17 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
         bufferSize: AVAudioFrameCount,
         format: AVAudioFormat?,
         block: @escaping (AVAudioPCMBuffer, AVAudioTime) -> Void
-    ) {
+    ) throws {
         lock.lock()
+        defer { lock.unlock() }
+        tapAttemptsStorage += 1
+        if tapsRefused > 0 {
+            tapsRefused -= 1
+            throw Self.raised
+        }
         installCountStorage += 1
         tapBlock = block
         if let format { self.format = format }
-        lock.unlock()
     }
 
     func removeTap(onBus bus: AVAudioNodeBus) {
@@ -1035,9 +1090,20 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
         lock.unlock()
     }
 
-    func prepare() {}
+    func prepare() throws {
+        lock.lock()
+        let raises = raisesNextPrepare
+        raisesNextPrepare = false
+        lock.unlock()
+        if raises { throw Self.raised }
+    }
 
     func start() throws {
+        lock.lock()
+        let raisesNow = raisesNextStart
+        raisesNextStart = false
+        lock.unlock()
+        if raisesNow { throw Self.raised }
         lock.lock()
         let delay = startDelay
         let gate = startGate
@@ -1146,6 +1212,12 @@ final class WarningLogBox: @unchecked Sendable {
         lock.unlock()
     }
 
+    func fields(of event: String) -> [[String: LogValue]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return lines.filter { $0.0 == event }.map(\.1)
+    }
+
     var fallbackLines: [[String: LogValue]] {
         lock.lock()
         defer { lock.unlock() }
@@ -1183,7 +1255,8 @@ final class DirectCaptureHarness {
         afterAdmission: (@Sendable () -> Void)? = nil,
         afterHandle: (@Sendable () -> Void)? = nil,
         beforeMove: (@Sendable () -> Void)? = nil,
-        makeEngine: (@Sendable () -> CaptureEngine)? = nil
+        makeEngine: (@Sendable () -> CaptureEngine)? = nil,
+        enginePause: @escaping @Sendable () -> Void = {}
     ) {
         let wakeCenter = NotificationCenter()
         let previousCatalog = MicrophoneCatalog.cache
@@ -1222,7 +1295,8 @@ final class DirectCaptureHarness {
                 afterHandle?()
             },
             beforeMove: beforeMove,
-            directCapture: standby
+            directCapture: standby,
+            enginePause: enginePause
         ))
     }
 
