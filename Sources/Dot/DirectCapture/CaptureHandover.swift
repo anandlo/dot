@@ -113,6 +113,9 @@ final class TakeInputs: @unchecked Sendable {
     private var previous: Loss?
     private var chosen: Chosen?
     private var nextSession: CaptureSession?
+    /// The last input taken off the take, which may still be opening. A test
+    /// waits for its queue.
+    private weak var detached: CaptureSession?
     private var ending = false
     /// The chosen input this take's own input was when it started directly on
     /// one or moved to it, recalled when the take leaves it for the built-in
@@ -809,7 +812,12 @@ final class TakeInputs: @unchecked Sendable {
                 next: next?.quietReading() ?? .empty
             )
         }
-        if ending { self.ending = true }
+        if ending {
+            self.ending = true
+            current?.retire()
+        }
+        next?.retire()
+        if let next { detached = next }
         nextSession = nil
         chosen = nil
         if ending { ownOpening = nil }
@@ -818,9 +826,10 @@ final class TakeInputs: @unchecked Sendable {
     }
 
     func drainForTesting() {
-        let (current, next) = lock.withLock { (own, nextSession) }
+        let (current, next, gone) = lock.withLock { (own, nextSession, detached) }
         current?.queue.sync {}
         next?.queue.sync {}
+        gone?.queue.sync {}
     }
 
     private func stop(_ session: CaptureSession, _ logWarning: WarningLog? = nil) {
