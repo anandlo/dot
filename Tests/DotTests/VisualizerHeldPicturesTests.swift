@@ -130,7 +130,7 @@ final class VisualizerHeldPicturesTests: XCTestCase {
 
     /// The frame that ended a hold was shown with refreshes to spare that no
     /// pipeline needs, so it does not say how early the next must be done.
-    func testTheDepthIsThatOfTheLastFrameShownOnTime() {
+    func testTheDepthIsThatOfAFrameShownOnTime() {
         let run = held { run in
             commit(&run, 5)
             commit(&run, 6, gpu: 1.5 * period)
@@ -138,6 +138,36 @@ final class VisualizerHeldPicturesTests: XCTestCase {
         var held = run
         report(&held, 6, at: 12)
         XCTAssertEqual(held.causes, [.shownLate, .shownLate])
+    }
+
+    /// After a hold the frames waiting are shown on time with more refreshes
+    /// to spare than the display needs, so the smallest depth of the last
+    /// second says how early a frame has to be finished.
+    func testTheDepthIsTheSmallestOfTheFramesShownOnTime() {
+        var run = Run()
+        for frame in 1...3 { commit(&run, frame) }
+        // Finished a refresh earlier than the others: a depth of 3.
+        commit(&run, 4, gpu: -0.003)
+        for frame in 1...4 { report(&run, frame, at: frame + 3) }
+        run.held.noDrawable()
+        // Finished 2.8 refreshes before the refresh after frame 4's.
+        commit(&run, 5, gpu: 0.2 * period)
+        report(&run, 5, at: 9)
+        XCTAssertEqual(run.causes, [.shownLate])
+    }
+
+    func testADepthNoFrameHasShownForASecondNoLongerCounts() {
+        var run = Run()
+        for frame in 1...3 { commit(&run, frame) }
+        for frame in 1...3 { report(&run, frame, at: frame + 3) }
+        for frame in 4...70 {
+            commit(&run, frame, gpu: -0.003)
+            report(&run, frame, at: frame + 3)
+        }
+        run.held.noDrawable()
+        commit(&run, 71, gpu: 0.2 * period)
+        report(&run, 71, at: 75)
+        XCTAssertEqual(run.causes, [.noDrawable])
     }
 
     func testWithoutAFrameShownOnTimeTheCauseIsUndecided() {

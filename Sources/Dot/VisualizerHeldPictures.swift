@@ -8,12 +8,17 @@ import QuartzCore
 /// ``heldAfter`` refreshes apart. Each such time is one ``Cause``.
 ///
 /// The display takes a frame some refreshes before it shows it. How many, the
-/// last frame shown on time says, one shown no more than ``heldAfter``
-/// refreshes after the one before: its depth is the whole refreshes between the
-/// end of its GPU work and the screen. So a frame could follow the one shown
-/// last only if its GPU work ended before that one's showing, less a depth less
-/// one refresh: the latch. (The frame that ends a hold says nothing of this,
-/// and nor does the moment it was drawn for.)
+/// frames shown on time say, those shown no more than ``heldAfter`` refreshes
+/// after the one before. The depth of one is the whole refreshes between the
+/// end of its GPU work and the screen; the display needs no more than the
+/// smallest depth of the last ``depthAge``, since after a hold the frames that
+/// waited go out on time with refreshes to spare. So a frame could follow the
+/// one shown last only if its GPU work ended before that one's showing, less
+/// that depth less one refresh: the latch. (The moment a frame was drawn for
+/// says nothing of this.)
+///
+/// The causes are not to be compared with the display link's, whose frames are
+/// paced otherwise.
 ///
 /// A value with no clock of its own. It keeps the last ``capacity`` frames in
 /// storage made once; its caller guards it.
@@ -22,8 +27,8 @@ struct VisualizerHeldPictures: Sendable {
         /// A frame on the way to the one that ends the hold came back unshown:
         /// the card was not seen, which says nothing of the frames' timing.
         case unshown
-        /// No frame was shown on time in the last ``depthAge``, or it or the
-        /// frame that ends the hold has no GPU time.
+        /// No frame with a GPU time was shown on time in the last
+        /// ``depthAge``, or the frame that ends the hold has none.
         case undecided
         /// The frame that ends the hold was finished before the latch, so
         /// nothing the thread did kept it from the screen.
@@ -73,6 +78,8 @@ struct VisualizerHeldPictures: Sendable {
     static let capacity = 16
     /// How long a frame shown on time goes on saying how deep the display is.
     static let depthAge: CFTimeInterval = 1
+    /// Depths are kept apart up to this one; no layer queues so many frames.
+    private static let depths = 16
 
     private struct Slot: Sendable {
         var epoch = -1
@@ -82,14 +89,6 @@ struct VisualizerHeldPictures: Sendable {
         /// When its GPU work ended, or `0` while unknown.
         var gpuEnd: CFTimeInterval = 0
         var faults = Faults()
-    }
-
-    /// The last frame shown on time.
-    private struct OnTime: Sendable {
-        var shownAt: CFTimeInterval
-        /// The whole refreshes from the end of its GPU work to the screen,
-        /// when that is known.
-        var depth: Double?
     }
 
     /// The faults of the take up to one commit.
@@ -119,7 +118,8 @@ struct VisualizerHeldPictures: Sendable {
     private var faults = Faults()
     private var lastWake: CFTimeInterval?
     private var lastShown: Shown?
-    private var onTime: OnTime?
+    /// For each depth, when a frame of it was last shown on time.
+    private var shownOnTimeAt = [CFTimeInterval](repeating: -.infinity, count: depths)
     private var withdrawn = false
     private var stretch: Stretch?
     /// What the window said last of being seen.
@@ -214,8 +214,10 @@ struct VisualizerHeldPictures: Sendable {
         defer { lastShown = Shown(epoch: epoch, frame: frame, time: time, faults: slot.faults) }
         guard let last = lastShown else { return nil }
         guard time - last.time > Self.heldAfter * slot.period else {
-            let depth = slot.gpuEnd > 0 ? ((time - slot.gpuEnd) / slot.period + 1e-6).rounded(.down) : nil
-            onTime = OnTime(shownAt: time, depth: depth)
+            if slot.gpuEnd > 0 {
+                let depth = Int(((time - slot.gpuEnd) / slot.period + 1e-6).rounded(.down))
+                shownOnTimeAt[min(max(depth, 0), Self.depths - 1)] = time
+            }
             return nil
         }
         let cause = cause(of: slot, after: last, spansUnshown: spansUnshown)
@@ -234,9 +236,10 @@ struct VisualizerHeldPictures: Sendable {
     /// Why the frame of `slot` did not follow `last` at the next refresh.
     private func cause(of slot: Slot, after last: Shown, spansUnshown: Bool) -> Cause {
         if spansUnshown { return .unshown }
-        guard let onTime, last.time - onTime.shownAt <= Self.depthAge, let depth = onTime.depth, slot.gpuEnd > 0
+        guard slot.gpuEnd > 0,
+              let depth = shownOnTimeAt.firstIndex(where: { last.time - $0 <= Self.depthAge })
         else { return .undecided }
-        if slot.gpuEnd < last.time + (1 - depth) * slot.period { return .shownLate }
+        if slot.gpuEnd < last.time + Double(1 - depth) * slot.period { return .shownLate }
         if slot.faults.lateWakes > last.faults.lateWakes { return .lateWake }
         if slot.faults.missedDrawables > last.faults.missedDrawables { return .noDrawable }
         if slot.faults.lateCommits > last.faults.lateCommits { return .lateCommit }
@@ -260,7 +263,7 @@ struct VisualizerHeldPictures: Sendable {
         if let stretch { Self.add(stretch, to: &closed) }
         stretch = nil
         lastShown = nil
-        onTime = nil
+        for index in shownOnTimeAt.indices { shownOnTimeAt[index] = -.infinity }
         withdrawn = false
         lastWake = nil
         for index in slots.indices { slots[index] = Slot() }
