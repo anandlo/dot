@@ -543,7 +543,11 @@ struct SettingsView: View {
     /// SwiftUI tree when its window is simply ordered back in.
     private func performShowWork() {
         credentials.endpointControl = credentialEndpoint
-        refreshAccessibilityStatus()
+        if headless {
+            accessibilityGranted = Paste.accessibilityGranted
+        } else {
+            refreshAccessibilityStatusAsync()
+        }
         defaultInputUID = defaultInputUIDOverride
             ?? (headless ? nil : MicrophoneCatalog.recordingDeviceUID(configured: nil))
         if !headless {
@@ -567,19 +571,9 @@ struct SettingsView: View {
         }
     }
 
-    /// A headless view, for a test or a preview, reads on the spot so that its
-    /// layout is settled from the first frame.
-    private func refreshAccessibilityStatus() {
-        if headless {
-            accessibilityGranted = Paste.System().readAccess().granted
-        } else {
-            refreshAccessibilityStatusAsync()
-        }
-    }
-
     private func refreshAccessibilityStatusAsync() {
         Task.detached(priority: .userInitiated) {
-            let trusted = await Paste.accessibilityGranted
+            let trusted = Paste.accessibilityGranted
             await MainActor.run {
                 if self.accessibilityGranted != trusted {
                     self.accessibilityGranted = trusted
@@ -677,7 +671,7 @@ struct SettingsView: View {
                 ) {
                     Button("Grant Access") {
                         Paste.requestAccessibility()
-                        refreshAccessibilityStatus()
+                        accessibilityGranted = Paste.accessibilityGranted
                         SystemAction.openAccessibilitySettings()
                     }
                     .buttonStyle(DotSecondaryButtonStyle())
@@ -2717,12 +2711,10 @@ struct SettingsView: View {
             set: { value in
                 guard config.autoPaste != value else { return }
                 config.autoPaste = value
-                if value, !headless {
-                    Task { @MainActor in
-                        if !(await Paste.accessibilityGranted) { Paste.requestAccessibility() }
-                    }
+                if value, !headless, !Paste.accessibilityGranted {
+                    Paste.requestAccessibility()
                 }
-                refreshAccessibilityStatus()
+                accessibilityGranted = Paste.accessibilityGranted
             }
         )
     }

@@ -920,7 +920,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     versionID: versionID,
                     take: take
                 )
-                guard !self.isTerminating else { return }
+                guard !self.isTerminating, !self.cardMovedOn(since: take) else { return }
                 switch outcome {
                 case .pastedByCommand:
                     self.hud.showActionFeedback(for: .paste, outcome: .pasted)
@@ -3167,7 +3167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 atDelivery: { self.pasteSystem.frontmost() },
                 accessibilityGranted: {
                     access = await self.pasteSystem.access()
-                    return access.granted
+                    return access.trusted
                 },
                 ownBundleIdentifier: ownBundleIdentifier,
                 shouldCaptureAnchor: { shouldCapture },
@@ -3267,7 +3267,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "delivery": .string(pasteSystem.frontmost()?.bundleIdentifier ?? "none"),
         ]
         if reason.isWarning {
-            let missing = copiedOnlyFields("accessibility_missing", access)
+            let outcome: Paste.Outcome = reason == .postRefused ? .refused : .notPermitted
+            let missing = copiedOnlyFields(outcome.failureReason ?? "", access)
             fields.merge(missing) { current, _ in current }
             Log.shared.warn(reason.logEvent, fields)
         } else {
@@ -3509,6 +3510,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastTranscript = transcript
         copyToClipboard(transcript)
         let written = pasteSystem.clipboardChanges()
+        let take = rewrite.currentTake
         Task { @MainActor in
             let access = await pasteSystem.access()
             guard !isQuitting else {
@@ -3516,19 +3518,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             // Something copied during the wait would be pasted instead.
-            if access.granted, pasteSystem.clipboardChanges() != written {
+            if access.trusted, pasteSystem.clipboardChanges() != written {
                 copyToClipboard(transcript)
             }
             let outcome = await Paste.pasteCommandAsync(pasteSystem, access: access)
-            guard !isTerminating else { return }
-            showPastedAgain(transcript, outcome: outcome, access: access)
+            guard !isQuitting else {
+                Paste.logUnreportedForQuit()
+                return
+            }
+            showPastedAgain(transcript, outcome: outcome, access: access, since: take)
         }
     }
 
     private func showPastedAgain(
         _ transcript: String,
         outcome: Paste.Outcome,
-        access: Paste.Access
+        access: Paste.Access,
+        since take: Int
     ) {
         if let reason = outcome.failureReason {
             let fields = copiedOnlyFields(reason, access)
@@ -3536,6 +3542,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             Log.shared.info("transcript.pasted.again")
         }
+        guard !cardMovedOn(since: take) else { return }
         let sent = outcome == .sent
         showRememberedTranscript(transcript, delivery: sent ? .pasted : .copied)
         hud.showActionFeedback(for: .paste, outcome: sent ? .pasted : .fallbackCopied)
@@ -3603,6 +3610,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         copyToClipboard(text)
         let system = pasteSystem
         let written = system.clipboardChanges()
+        let take = rewrite.currentTake
         Task { @MainActor in
             // Asked while the wait below runs, so that it adds no delay.
             async let answer = system.access()
@@ -3617,30 +3625,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             // Something copied during the waits would be pasted instead.
-            if access.granted, system.clipboardChanges() != written {
+            if access.trusted, system.clipboardChanges() != written {
                 copyToClipboard(text)
             }
             let outcome = await Paste.pasteCommandAsync(system, access: access)
-            guard !isTerminating else { return }
-            if outcome == .notPermitted {
-                showPaletteCopiedOnly(text, access: access)
+            guard !isQuitting else {
+                Paste.logUnreportedForQuit()
+                return
+            }
+            if outcome == .notPermitted || outcome == .refused {
+                showPaletteCopiedOnly(text, outcome: outcome, access: access, since: take)
                 return
             }
             let delivery: HUDDelivery = outcome == .sent ? .pasted : .copied
-            showRememberedTranscript(text, delivery: delivery)
             Log.shared.info("palette.inserted", [
                 "characters": .int(text.count),
                 "delivery": .string(delivery == .pasted ? "pasted" : "copied"),
             ])
+            guard !cardMovedOn(since: take) else { return }
+            showRememberedTranscript(text, delivery: delivery)
         }
     }
 
-    private func showPaletteCopiedOnly(_ text: String, access: Paste.Access) {
+    private func showPaletteCopiedOnly(
+        _ text: String,
+        outcome: Paste.Outcome,
+        access: Paste.Access,
+        since take: Int
+    ) {
         requestAccessibilityOnce()
+        let fields = copiedOnlyFields(outcome.failureReason ?? "", access)
+        Log.shared.warn("palette.inserted.copiedOnly", fields)
+        guard !cardMovedOn(since: take) else { return }
         showRememberedTranscript(text, delivery: .copied)
         hud.showActionFeedback(for: .paste, outcome: .fallbackCopied)
-        let fields = copiedOnlyFields("accessibility_missing", access)
-        Log.shared.warn("palette.inserted.copiedOnly", fields)
+    }
+
+    /// Whether something else has taken the HUD since the card numbered `take`,
+    /// as a newer card or a recording does. A card that only timed out has not.
+    private func cardMovedOn(since take: Int) -> Bool {
+        rewrite.currentTake != take && hud.isVisible
     }
 
     /// Copies a transcript the person picked in the palette, without inserting
@@ -4491,10 +4515,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func toggleAutoPaste() {
         config.autoPaste.toggle()
-        if config.autoPaste {
-            Task { @MainActor in
-                if !(await Paste.accessibilityGranted) { Paste.requestAccessibility() }
-            }
+        if config.autoPaste && !Paste.accessibilityGranted {
+            Paste.requestAccessibility()
         }
         saveConfiguration()
         refreshMenu()
@@ -4876,7 +4898,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func logConfiguration() {
-        var fields: [String: LogValue] = [
+        Log.shared.info("config.loaded", [
             "hotkey": .string(config.hotkey.label),
             "paste_hotkey": .string(config.pasteHotkey.label),
             "provider": .string(config.provider),
@@ -4886,12 +4908,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "max_segment_s": .int(config.maxSegmentSeconds),
             "material": .string(config.hudMaterial.rawValue),
             "recording_mode": .string(config.recordingMode.rawValue),
+            "accessibility": .bool(Paste.accessibilityGranted),
             "history": .int(history.count),
-        ]
-        Task { @MainActor in
-            fields["accessibility"] = .bool(await Paste.accessibilityGranted)
-            Log.shared.info("config.loaded", fields)
-        }
+        ])
     }
 }
 

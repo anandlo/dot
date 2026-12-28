@@ -43,7 +43,7 @@ struct DispatchedTranscript {
 /// on it only when a paste is allowed, and the original words are restored
 /// after a successful paste of a rewritten transcript. Something the person
 /// copies while the delivery waits stays on the clipboard unless a paste goes
-/// out.
+/// out. A key macOS did not take ends as a copy, with its own reason.
 @MainActor
 func dispatchTranscriptAsync(
     transcript: String,
@@ -105,11 +105,15 @@ func dispatchTranscriptAsync(
         }
         let outcome = await pasteCommand()
         guard outcome == .sent else {
-            copy(plan.clipboard)
+            // A refused key is known up to a second after it went out, time
+            // enough to copy something else.
+            if clipboardUnchanged() {
+                copy(plan.clipboard)
+            }
             return DispatchedTranscript(
                 grammar: formatted.grammar,
                 plan: plan,
-                decision: decision,
+                decision: outcome == .refused ? .copy(.postRefused) : decision,
                 delivery: .copied,
                 anchor: nil
             )

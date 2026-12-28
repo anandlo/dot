@@ -770,7 +770,9 @@ final class RewriteRunner {
     /// (`focused_secure`) or is owned by a process other than the frontmost one
     /// (`focus_in_other_app`). A Command-V that cannot be sent
     /// (`command_failed`) falls back the same way, since the words are already on
-    /// the clipboard.
+    /// the clipboard, and so does one macOS did not count (`post_refused`): where
+    /// the two permission answers disagree, the click ends only once the key
+    /// has been counted or given up on.
     ///
     /// The version goes on the clipboard at the click, before macOS is asked
     /// about permission. It is written again only for a Command-V, and only if
@@ -781,7 +783,7 @@ final class RewriteRunner {
     ///
     /// - Returns: what the click did: a Command-V, a clipboard fallback, or
     ///   nothing when the click named no version or a quit began while macOS
-    ///   was being asked.
+    ///   was being asked or was counting the key.
     @discardableResult
     func pasteSelectedOutcome(versionID: Int, take: Int) async -> RewriteDeliveryOutcome {
         await pasteSelectedOutcome(versionID: versionID, take: take, matching: nil)
@@ -840,7 +842,7 @@ final class RewriteRunner {
             Paste.logAbandonedForQuit()
             return .ignored
         }
-        guard access.granted else {
+        guard access.trusted else {
             showClipboardFallback(
                 version: version,
                 note: RewriteCard.pasteFailedNote,
@@ -898,7 +900,14 @@ final class RewriteRunner {
         // The keystroke pastes whatever the pasteboard holds, so the words are
         // written again if anything has been copied since the click.
         if clipboardChanges() != written { copyToClipboard(text) }
-        if let reason = await sendPasteCommand(access).failureReason {
+        let outcome = await sendPasteCommand(access)
+        // Where the answers disagreed the key was waited on, long enough for a
+        // quit to begin.
+        guard !isQuitting() else {
+            Paste.logUnreportedForQuit()
+            return .ignored
+        }
+        if let reason = outcome.failureReason {
             // The words are on the clipboard: only the card is left to tell the
             // person the paste did not go out.
             showClipboardFallback(

@@ -10,11 +10,14 @@ enum Paste {
     private static let vKeyCode: CGKeyCode = 9
 
     /// What macOS answered when asked whether Dot may post key events.
+    ///
+    /// Without the first answer nothing is posted. Either one can be stale in a
+    /// running app: `trusted` can stay yes after the Accessibility entry is
+    /// removed, and `postAccess` stays no after it is granted. Where only
+    /// `trusted` says yes, the key is posted and macOS's count of it decides.
     struct Access: Equatable, Sendable {
         var trusted: Bool
         var postAccess: Bool
-
-        var granted: Bool { trusted && postAccess }
 
         /// Both answers, for the log of a paste that did not go out.
         var logFields: [String: LogValue] {
@@ -41,19 +44,10 @@ enum Paste {
         /// reads none of the contents.
         var clipboardChanges: @Sendable () -> Int = { NSPasteboard.general.changeCount }
 
-        /// Both answers, read on the caller's thread.
-        ///
-        /// `AXIsProcessTrusted` alone is not enough: it can go on saying yes
-        /// after the Accessibility entry is removed from under a running Dot.
-        /// The second answer is a blocking call to `tccd` that takes tens of
-        /// milliseconds, so anything a person waits on uses ``access()``.
-        func readAccess() -> Access {
-            Access(trusted: trusted(), postAccess: postAccess() == kIOHIDAccessTypeGranted)
-        }
-
-        /// Both answers, read off the main thread.
+        /// Both answers, read off the main thread: the second is a blocking
+        /// call to `tccd` that takes tens of milliseconds.
         func access() async -> Access {
-            readAccess()
+            Access(trusted: trusted(), postAccess: postAccess() == kIOHIDAccessTypeGranted)
         }
     }
 
@@ -62,6 +56,8 @@ enum Paste {
         case sent
         /// Dot may not post, so nothing was posted.
         case notPermitted
+        /// The key went out, the two answers disagreed and macOS did not count it.
+        case refused
         /// The events could not be made.
         case failed
 
@@ -70,14 +66,26 @@ enum Paste {
             switch self {
             case .sent: nil
             case .notPermitted: "accessibility_missing"
+            case .refused: "post_refused"
             case .failed: "command_failed"
             }
         }
     }
 
-    /// Whether Dot may post synthetic key events.
+    /// Whether Settings, the auto-paste toggle and the launch line call the
+    /// Accessibility permission granted.
+    ///
+    /// The first answer alone, which follows a grant at once. It can still say
+    /// yes after the entry is removed from under a running Dot, which only a
+    /// paste finds out.
     static var accessibilityGranted: Bool {
-        get async { await System().access().granted }
+        AXIsProcessTrusted()
+    }
+
+    /// Records that a key went out and its outcome was not shown, because the
+    /// app is quitting.
+    static func logUnreportedForQuit() {
+        Log.shared.info("paste.unreported", ["reason": .string("quitting")])
     }
 
     /// Records that a paste stopped because the app is quitting.
@@ -155,12 +163,18 @@ enum Paste {
     /// Sends a ⌘V to the frontmost application without blocking the calling thread,
     /// guaranteeing key-up even if the task is cancelled during the key hold.
     ///
+    /// The key is not held back for the count. Where the two answers disagree
+    /// only the outcome is: it is returned once the key has been counted, or
+    /// after ``System/countWindow`` without. Nothing is remembered from one
+    /// paste to the next, because an entry removed after a grant leaves both
+    /// answers as the grant did, and only its own count tells it apart.
+    ///
     /// - Parameter access: what macOS answered for this paste. The caller asks
     ///   first, so that its own checks on the frontmost app come after the wait.
     /// - Returns: what became of the key press.
     @discardableResult
     static func pasteCommandAsync(_ system: System = System(), access: Access) async -> Outcome {
-        guard access.granted else { return .notPermitted }
+        guard access.trusted else { return .notPermitted }
         guard let source = CGEventSource(stateID: .combinedSessionState) else { return .failed }
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: false)
@@ -170,23 +184,26 @@ enum Paste {
         let before = system.keyDowns()
         let posted = ContinuousClock.now
         system.post(down)
-        logCount(after: before, since: posted, system)
+        let count = countKeyDown(after: before, since: posted, system)
         try? await Task.sleep(for: .milliseconds(15))
         system.post(up)
-        return .sent
+        guard !access.postAccess else { return .sent }
+        return await count.value ? .sent : .refused
     }
 
-    /// Logs whether the key-down count rose after a paste and when it was seen
-    /// to, without holding the paste up.
+    /// Watches for the key-down count to rise after a paste, and logs whether it
+    /// did and when it was seen to.
     ///
-    /// Nothing is decided by it. A refused event was not counted when probed,
-    /// but an accepted key has not yet been seen to be counted, and a key the
-    /// person presses meanwhile raises the count too.
-    private static func logCount(
+    /// A ⌘V macOS accepted was counted after 319 to 370 ms (3 of 3, build
+    /// 27a4e3c), and an event it refused was not counted (1 of 1, a mouse move).
+    /// A key the person presses meanwhile raises the count too, so a refused
+    /// paste can then read as sent. A task of its own, so that cancelling the
+    /// paste does not cut the wait short.
+    private static func countKeyDown(
         after before: UInt32,
         since posted: ContinuousClock.Instant,
         _ system: System
-    ) {
+    ) -> Task<Bool, Never> {
         Task.detached {
             let clock = ContinuousClock()
             let deadline = posted.advanced(by: system.countWindow)
@@ -199,6 +216,7 @@ enum Paste {
                 "counted": .bool(counted),
                 "ms": .int(Int(posted.duration(to: clock.now) / .milliseconds(1))),
             ])
+            return counted
         }
     }
 }

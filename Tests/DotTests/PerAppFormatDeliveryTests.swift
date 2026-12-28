@@ -351,6 +351,53 @@ final class PerAppFormatDeliveryTests: XCTestCase {
     }
 
     @MainActor
+    func testARefusedKeyIsCopiedAndSaysWhy() async throws {
+        let config = try loadedConfig(enabled: true)
+        let recorder = PasteboardRecorder()
+        recorder.pasteRefused = true
+        let pressed = app("com.tinyspeck.slackmacgap")
+
+        let result = await dispatched(
+            transcript: transcript,
+            config: config,
+            atPress: pressed,
+            atDelivery: pressed,
+            recorder: recorder,
+            anchor: sentinelAnchor(for: chatInsertion)
+        )
+
+        XCTAssertEqual(result.decision, .copy(.postRefused))
+        XCTAssertEqual(result.delivery, .copied)
+        XCTAssertNil(result.anchor)
+        XCTAssertEqual(recorder.copies, [transcript, chatInsertion, transcript])
+        XCTAssertTrue(recorder.scheduledRestores.isEmpty)
+        XCTAssertEqual(recorder.finalClipboard, transcript)
+    }
+
+    /// A disputed key has its answer up to a second later.
+    @MainActor
+    func testWhatWasCopiedWhileTheKeyWasCountedStays() async throws {
+        for refused in [true, false] {
+            let config = try loadedConfig(enabled: true)
+            let recorder = PasteboardRecorder()
+            recorder.pasteRefused = refused
+            recorder.whileTheKeyIsCounted = { recorder.personCopies(Self.meanwhile) }
+            let pressed = app("com.tinyspeck.slackmacgap")
+
+            _ = await dispatched(
+                transcript: transcript,
+                config: config,
+                atPress: pressed,
+                atDelivery: pressed,
+                recorder: recorder
+            )
+            recorder.runDeferredRestore()
+
+            XCTAssertEqual(recorder.finalClipboard, Self.meanwhile, "refused \(refused)")
+        }
+    }
+
+    @MainActor
     func testUnformattedInsertionPastesTheOriginalOnceWithoutRestore() async throws {
         var cases: [(String, DotConfig)] = []
         cases.append(("formatting off", try loadedConfig(enabled: false)))
@@ -564,6 +611,9 @@ private final class PasteboardRecorder {
     var copies: [String] = []
     var pasteCommands = 0
     var pasteSucceeds = true
+    var pasteRefused = false
+    /// Runs after the key, while a disputed one would be counted.
+    var whileTheKeyIsCounted: (() -> Void)?
     var pastedText: String?
     var scheduledRestores: [(String, String)] = []
     var restoredClipboard: String?
@@ -594,6 +644,8 @@ private final class PasteboardRecorder {
         if pasteSucceeds {
             pastedText = copies.last
         }
+        whileTheKeyIsCounted?()
+        if pasteRefused { return .refused }
         return pasteSucceeds ? .sent : .failed
     }
 

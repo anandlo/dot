@@ -46,7 +46,9 @@ final class RewriteRunnerTests: XCTestCase {
             copy: { [weak self] text in self?.copied.append(text) },
             clipboardChanges: { [weak self] in self?.copied.count ?? 0 },
             sendPasteCommand: { _ in await pasteSender.send() },
-            askAccess: { Paste.Access(trusted: true, postAccess: accessibilityGranted()) },
+            askAccess: {
+                Paste.Access(trusted: accessibilityGranted(), postAccess: accessibilityGranted())
+            },
             bundleIdentifier: bundleIdentifier,
             frontmost: frontmost,
             now: { [weak self] in self?.clock.value ?? Date() },

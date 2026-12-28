@@ -120,6 +120,7 @@ final class PasteDecisionTests: XCTestCase {
 
     func testOnlyAMissingPermissionIsAWarning() {
         XCTAssertTrue(PasteDecision.CopyReason.accessibilityMissing.isWarning)
+        XCTAssertTrue(PasteDecision.CopyReason.postRefused.isWarning)
         for reason: PasteDecision.CopyReason in [
             .autoPasteOff, .noApplicationAtPress, .applicationGone,
             .dotIsFrontmost, .applicationChanged,
@@ -130,7 +131,7 @@ final class PasteDecisionTests: XCTestCase {
 
     func testEveryReasonLogsItsOwnLine() {
         let reasons: [PasteDecision.CopyReason] = [
-            .autoPasteOff, .accessibilityMissing, .noApplicationAtPress,
+            .autoPasteOff, .accessibilityMissing, .postRefused, .noApplicationAtPress,
             .applicationGone, .dotIsFrontmost, .applicationChanged,
         ]
         let events = reasons.map(\.logEvent)
