@@ -26,27 +26,7 @@ final class DotWindowEditingTests: XCTestCase {
     }
 
     private func press(_ window: NSWindow, at point: NSPoint) throws {
-        func event(_ type: NSEvent.EventType) throws -> NSEvent {
-            try XCTUnwrap(NSEvent.mouseEvent(
-                with: type,
-                location: point,
-                modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber,
-                context: nil,
-                eventNumber: 1,
-                clickCount: 1,
-                pressure: type == .leftMouseDown ? 1 : 0
-            ))
-        }
-        // A text view tracks the press and takes the release from the queue.
-        NSApplication.shared.postEvent(try event(.leftMouseUp), atStart: false)
-        window.sendEvent(try event(.leftMouseDown))
-        if let up = NSApplication.shared.nextEvent(
-            matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true
-        ) {
-            window.sendEvent(up)
-        }
+        try pressAndRelease(window, at: point)
         pump(0.2)
     }
 
