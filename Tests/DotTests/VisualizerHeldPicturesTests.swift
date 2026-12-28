@@ -7,8 +7,9 @@ final class VisualizerHeldPicturesTests: XCTestCase {
 
     private func moment(_ refresh: Int) -> Double { 100 + Double(refresh) * period }
 
-    /// One frame a refresh, asked 1 ms after it and shown three refreshes
-    /// after it.
+    /// One frame a refresh, asked 1 ms after it, finished 3 ms after it and
+    /// shown three refreshes after it: two whole refreshes are left between
+    /// the end of its GPU work and the screen.
     private struct Run {
         var held = VisualizerHeldPictures()
         var causes: [VisualizerHeldPictures.Cause] = []
@@ -22,7 +23,7 @@ final class VisualizerHeldPicturesTests: XCTestCase {
         run.held.woke(at: woke, due: moment(frame) + 0.001, interval: period)
         run.held.committed(
             frame: frame, epoch: epoch, at: woke - 0.001 + commitAfter,
-            deadline: moment(frame + 1) + late, expected: moment(frame + 3), period: period
+            deadline: moment(frame + 1) + late, period: period
         )
         if let gpu { run.held.finishedGPU(frame: frame, epoch: epoch, at: moment(frame) + gpu) }
     }
@@ -53,6 +54,10 @@ final class VisualizerHeldPicturesTests: XCTestCase {
         XCTAssertEqual(run.held.counts.held, 0)
     }
 
+    /// Finished too late for the refresh after frame 4's: after the start of
+    /// refresh 6.
+    private var unfinished: Double { period + 0.001 }
+
     func testAHeldPictureIsMoreThanARefreshAndAHalf() {
         var run = Run()
         for frame in 1...3 { commit(&run, frame) }
@@ -64,7 +69,7 @@ final class VisualizerHeldPicturesTests: XCTestCase {
     }
 
     func testAWakeMoreThanEightMillisecondsLate() {
-        let run = held { commit(&$0, 5, late: 0.009) }
+        let run = held { commit(&$0, 5, late: 0.009, gpu: unfinished) }
         XCTAssertEqual(run.causes, [.lateWake])
         XCTAssertEqual(run.held.counts.lateWake, 1)
         XCTAssertEqual(run.held.counts.held, 1)
@@ -73,8 +78,8 @@ final class VisualizerHeldPicturesTests: XCTestCase {
     func testAWakeMoreThanEightMillisecondsAfterTheOneBeforeItWasDue() {
         let run = held { run in
             run.held.woke(at: moment(4) + 0.001 + period + 0.009, due: moment(5) + 0.001 + 0.009, interval: period)
-            run.held.committed(
-                frame: 5, epoch: 1, at: moment(5) + 0.012, deadline: moment(6), expected: moment(8), period: period)
+            run.held.committed(frame: 5, epoch: 1, at: moment(5) + 0.012, deadline: moment(6), period: period)
+            run.held.finishedGPU(frame: 5, epoch: 1, at: moment(6) + 0.001)
         }
         XCTAssertEqual(run.causes, [.lateWake])
     }
@@ -82,86 +87,195 @@ final class VisualizerHeldPicturesTests: XCTestCase {
     func testTheIntervalOfARestIsNotALateWake() {
         let run = held { run in
             run.held.woke(at: moment(10) + 0.001, due: moment(10) + 0.001, interval: 6 * period)
-            run.held.committed(
-                frame: 5, epoch: 1, at: moment(10) + 0.002, deadline: moment(11), expected: moment(13), period: period)
+            run.held.committed(frame: 5, epoch: 1, at: moment(10) + 0.002, deadline: moment(11), period: period)
+            run.held.finishedGPU(frame: 5, epoch: 1, at: moment(10) + 0.003)
         }
-        XCTAssertEqual(run.causes, [.shownLate])
+        XCTAssertEqual(run.causes, [.lateGPU])
     }
 
     func testAWakeThatFoundNoDrawable() {
         let run = held { run in
             run.held.noDrawable()
-            commit(&run, 5)
+            commit(&run, 5, gpu: unfinished)
         }
         XCTAssertEqual(run.causes, [.noDrawable])
         XCTAssertEqual(run.held.counts.noDrawable, 1)
     }
 
     func testACommitAfterItsDeadline() {
-        let run = held { commit(&$0, 5, commitAfter: 0.02) }
+        let run = held { commit(&$0, 5, commitAfter: 0.02, gpu: unfinished) }
         XCTAssertEqual(run.causes, [.lateCommit])
         XCTAssertEqual(run.held.counts.lateCommit, 1)
     }
 
-    /// The frame was drawn for refresh 8, so the display had to take it in
-    /// refresh 7.
-    func testGPUWorkThatEndedAfterTheRefreshBeforeTheOneItWasDrawnFor() {
-        let late = held { commit(&$0, 5, gpu: 2 * period + 0.0001) }
+    /// Frame 4 was shown in refresh 7 with two refreshes to spare, so the next
+    /// had to be finished before the start of refresh 6 to be shown in 8.
+    func testGPUWorkThatEndedAfterTheLatchOfTheNextFrame() {
+        let late = held { commit(&$0, 5, gpu: period + 0.0001) }
         XCTAssertEqual(late.causes, [.lateGPU])
         XCTAssertEqual(late.held.counts.lateGPU, 1)
-        let inTime = held { commit(&$0, 5, gpu: 2 * period - 0.0001) }
+        let inTime = held { commit(&$0, 5, gpu: period - 0.0001) }
         XCTAssertEqual(inTime.causes, [.shownLate])
         XCTAssertEqual(inTime.held.counts.shownLate, 1)
     }
 
-    func testAFrameWithNoGPUTimeThatWasShownLate() {
-        XCTAssertEqual(held { commit(&$0, 5, gpu: nil) }.causes, [.shownLate])
+    func testAFrameFinishedBeforeTheLatchWasShownLateWhateverElseHappened() {
+        let run = held { run in
+            run.held.noDrawable()
+            commit(&run, 5, late: 0.009, commitAfter: 0.02)
+        }
+        XCTAssertEqual(run.causes, [.shownLate])
+        XCTAssertEqual(run.held.counts.held, 1)
+    }
+
+    /// The frame that ended a hold was shown with refreshes to spare that no
+    /// pipeline needs, so it does not say how early the next must be done.
+    func testTheDepthIsThatOfTheLastFrameShownOnTime() {
+        let run = held { run in
+            commit(&run, 5)
+            commit(&run, 6, gpu: 1.5 * period)
+        }
+        var held = run
+        report(&held, 6, at: 12)
+        XCTAssertEqual(held.causes, [.shownLate, .shownLate])
+    }
+
+    func testWithoutAFrameShownOnTimeTheCauseIsUndecided() {
+        var run = Run()
+        commit(&run, 1)
+        commit(&run, 2)
+        report(&run, 1, at: 4)
+        report(&run, 2, at: 7)
+        XCTAssertEqual(run.causes, [.undecided])
+        XCTAssertEqual(run.held.counts.undecided, 1)
+        XCTAssertEqual(run.held.counts.held, 1)
+    }
+
+    func testAFrameShownOnTimeMoreThanASecondAgoSaysNothing() {
+        var run = held { commit(&$0, 5) }
+        commit(&run, 6)
+        report(&run, 6, at: 80)
+        commit(&run, 7)
+        report(&run, 7, at: 83)
+        XCTAssertEqual(run.causes, [.shownLate, .shownLate, .undecided])
+    }
+
+    func testWithoutAGPUTimeTheCauseIsUndecided() {
+        XCTAssertEqual(held { commit(&$0, 5, gpu: nil) }.causes, [.undecided])
+        var run = Run()
+        for frame in 1...3 { commit(&run, frame, gpu: nil) }
+        report(&run, 1, at: 4)
+        report(&run, 2, at: 5)
+        run.held.finishedGPU(frame: 3, epoch: 1, at: moment(3) + 0.003)
+        report(&run, 3, at: 8)
+        XCTAssertEqual(run.causes, [.undecided])
     }
 
     func testEachHeldPictureHasOneCauseTheEarliestInTheOrder() {
         let all = held { run in
             run.held.noDrawable()
-            commit(&run, 5, late: 0.009, commitAfter: 0.02, gpu: 0.05)
+            commit(&run, 5, late: 0.009, commitAfter: 0.02, gpu: unfinished)
         }
         XCTAssertEqual(all.causes, [.lateWake])
         XCTAssertEqual(all.held.counts.held, 1)
         let drawable = held { run in
             run.held.noDrawable()
-            commit(&run, 5, commitAfter: 0.02, gpu: 0.05)
+            commit(&run, 5, commitAfter: 0.02, gpu: unfinished)
         }
         XCTAssertEqual(drawable.causes, [.noDrawable])
-        XCTAssertEqual(held { commit(&$0, 5, commitAfter: 0.02, gpu: 0.05) }.causes, [.lateCommit])
+        XCTAssertEqual(held { commit(&$0, 5, commitAfter: 0.02, gpu: unfinished) }.causes, [.lateCommit])
     }
 
     /// A fault after the commit of the frame that ends a held picture belongs
     /// to the next one.
     func testAFaultBelongsToTheFramesUpToTheOneShown() {
         var run = Run()
-        for frame in 1...4 { commit(&run, frame) }
-        commit(&run, 5, late: 0.009)
-        report(&run, 1, at: 4)
-        report(&run, 2, at: 6)
-        report(&run, 3, at: 7)
+        for frame in 1...3 { commit(&run, frame) }
+        commit(&run, 4, gpu: unfinished)
+        commit(&run, 5, late: 0.009, gpu: 2 * period + 0.001)
+        for frame in 1...3 { report(&run, frame, at: frame + 3) }
         report(&run, 4, at: 8)
         report(&run, 5, at: 10)
-        XCTAssertEqual(run.causes, [.shownLate, .lateWake])
+        XCTAssertEqual(run.causes, [.lateGPU, .lateWake])
     }
 
-    /// Frames dropped between two shown are counted with the picture held
-    /// across them, however many they are.
+    /// The faults of frames whose reports never come are counted with the
+    /// picture held across them, however many they are.
     func testAFaultEarlyInALongHeldPictureIsNotForgotten() {
+        let run = held { run in
+            commit(&run, 5)
+            commit(&run, 6, late: 0.009)
+            for frame in 7...40 { commit(&run, frame) }
+        }
+        var long = run
+        long.causes = []
+        report(&long, 40, at: 60)
+        XCTAssertEqual(long.causes, [.lateWake])
+    }
+
+    /// A picture held over frames that came back unshown says nothing of the
+    /// thread or the pipeline, and is counted apart.
+    func testAHoldOverUnshownFramesHasNoCause() {
+        var run = Run()
+        for frame in 1...4 { commit(&run, frame) }
+        for frame in 1...4 { report(&run, frame, at: frame + 3) }
+        commit(&run, 5)
+        report(&run, 5, at: nil)
+        commit(&run, 6, late: 0.009, gpu: 2 * period)
+        report(&run, 6, at: 10)
+        XCTAssertEqual(run.causes, [.unshown])
+        XCTAssertEqual(run.held.counts.heldUnshown, 1)
+        XCTAssertEqual(run.held.counts.held, 0)
+    }
+
+    /// A frame dropped is reported at once, one shown only when it is on the
+    /// screen: the report of a later frame's drop comes first and says nothing
+    /// of the hold before it, only of the one after.
+    func testADropReportedEarlyBelongsToTheHoldThatSpansItsFrame() {
+        var early = held { run in
+            commit(&run, 5)
+            commit(&run, 6)
+        }
+        early.causes = []
+        commit(&early, 7)
+        commit(&early, 8)
+        report(&early, 8, at: nil)
+        report(&early, 6, at: 12)
+        commit(&early, 9)
+        report(&early, 7, at: 13)
+        report(&early, 9, at: 16)
+        XCTAssertEqual(early.causes, [.shownLate, .unshown])
+        XCTAssertEqual(early.held.counts.unshownStretches, 1)
+        // One dropped on each side of a frame shown.
+        var both = Run()
+        for frame in 1...3 { commit(&both, frame) }
+        report(&both, 1, at: 4)
+        report(&both, 3, at: nil)
+        commit(&both, 4)
+        report(&both, 4, at: nil)
+        report(&both, 2, at: 7)
+        XCTAssertEqual(both.causes, [.undecided])
+        commit(&both, 5)
+        report(&both, 5, at: 10)
+        XCTAssertEqual(both.causes, [.undecided, .unshown])
+    }
+
+    /// Frames dropped because the take was taken back are not a card that was
+    /// not seen.
+    func testDropsAfterTheTakeWasWithdrawnAreNoStretch() {
         var run = Run()
         commit(&run, 1)
         report(&run, 1, at: 4)
-        commit(&run, 2, late: 0.009)
+        commit(&run, 2)
+        run.held.withdraw()
         report(&run, 2, at: nil)
-        for frame in 3...40 {
-            commit(&run, frame)
-            report(&run, frame, at: nil)
-        }
-        commit(&run, 41)
-        report(&run, 41, at: 44)
-        XCTAssertEqual(run.causes, [.lateWake])
+        XCTAssertEqual(run.held.counts.unshownStretches, 0)
+        run.held.restart()
+        commit(&run, 1, epoch: 2)
+        report(&run, 1, epoch: 2, at: 20)
+        commit(&run, 2, epoch: 2)
+        report(&run, 2, epoch: 2, at: nil)
+        XCTAssertEqual(run.held.counts.unshownStretches, 1)
     }
 
     func testReportsOfAClockBeforeAreLeftOut() {
@@ -226,7 +340,7 @@ final class VisualizerHeldPicturesTests: XCTestCase {
         commit(&run, 1, gpu: 0.003)
         commit(&run, 2, gpu: 0.012)
         commit(&run, 3, gpu: 0.004)
-        XCTAssertEqual(run.held.counts.gpuLongest, 0.010, accuracy: 1e-9)
+        XCTAssertEqual(run.held.counts.commitToGPUEndLongest, 0.010, accuracy: 1e-9)
     }
 
     func testANewTakeStartsFromNothingButKeepsWhatTheWindowSaid() {

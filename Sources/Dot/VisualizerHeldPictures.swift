@@ -5,15 +5,31 @@ import QuartzCore
 /// time on screen.
 ///
 /// The picture is held when two frames shown one after the other are more than
-/// ``heldAfter`` refreshes apart. Each such time has one cause, the first of
-/// ``Cause`` that happened to the frames after the one shown before, up to the
-/// one that ends it.
+/// ``heldAfter`` refreshes apart. Each such time is one ``Cause``.
+///
+/// The display takes a frame some refreshes before it shows it. How many, the
+/// last frame shown on time says, one shown no more than ``heldAfter``
+/// refreshes after the one before: its depth is the whole refreshes between the
+/// end of its GPU work and the screen. So a frame could follow the one shown
+/// last only if its GPU work ended before that one's showing, less a depth less
+/// one refresh: the latch. (The frame that ends a hold says nothing of this,
+/// and nor does the moment it was drawn for.)
 ///
 /// A value with no clock of its own. It keeps the last ``capacity`` frames in
 /// storage made once; its caller guards it.
 struct VisualizerHeldPictures: Sendable {
-    /// In the order they are tried.
     enum Cause: Sendable, Equatable {
+        /// A frame on the way to the one that ends the hold came back unshown:
+        /// the card was not seen, which says nothing of the frames' timing.
+        case unshown
+        /// No frame was shown on time in the last ``depthAge``, or it or the
+        /// frame that ends the hold has no GPU time.
+        case undecided
+        /// The frame that ends the hold was finished before the latch, so
+        /// nothing the thread did kept it from the screen.
+        case shownLate
+        // It was not finished in time. The first of these that happened to the
+        // frames after the one shown before, up to this one:
         /// A wake-up came more than ``lateAllowance`` after it was due, or
         /// after the one before and its interval.
         case lateWake
@@ -21,15 +37,9 @@ struct VisualizerHeldPictures: Sendable {
         case noDrawable
         /// A frame was committed after its deadline.
         case lateCommit
-        /// The GPU work of a frame ended too late for the display to take it.
-        /// A frame drawn for one refresh has to be taken in the refresh before
-        /// it, so work that ends after that one has begun is late. The moment
-        /// drawn for is never before the second refresh after the frame was
-        /// asked for, so a frame is not late merely for being asked for late.
+        /// None of those: the frame's GPU work ended after the latch with no
+        /// fault of a wake-up or a commit to name.
         case lateGPU
-        /// None of the above: the frame was finished and shown late all the
-        /// same.
-        case shownLate
     }
 
     struct Counts: Equatable, Sendable {
@@ -38,8 +48,12 @@ struct VisualizerHeldPictures: Sendable {
         var lateCommit = 0
         var lateGPU = 0
         var shownLate = 0
-        /// How many times the picture was held.
-        var held: Int { lateWake + noDrawable + lateCommit + lateGPU + shownLate }
+        var undecided = 0
+        var heldUnshown = 0
+        /// How many times the picture was held with every frame on the way
+        /// shown or unreported: the sum of the causes above.
+        var held: Int { lateWake + noDrawable + lateCommit + lateGPU + shownLate + undecided }
+        /// Held pictures over frames that came back unshown, in none of them.
         /// Runs of frames that came back unshown after one had been shown.
         var unshownStretches = 0
         /// The longest of them, from the commit of its first frame to that of
@@ -49,7 +63,7 @@ struct VisualizerHeldPictures: Sendable {
         var unshownHidden = 0
         /// The longest time from a commit to the end of its GPU work, in
         /// seconds.
-        var gpuLongest: CFTimeInterval = 0
+        var commitToGPUEndLongest: CFTimeInterval = 0
     }
 
     static let lateAllowance: CFTimeInterval = 0.008
@@ -57,16 +71,25 @@ struct VisualizerHeldPictures: Sendable {
     /// Far more than the drawables a layer has, so a frame is still kept when
     /// its report comes.
     static let capacity = 16
+    /// How long a frame shown on time goes on saying how deep the display is.
+    static let depthAge: CFTimeInterval = 1
 
     private struct Slot: Sendable {
         var epoch = -1
         var frame = -1
         var period: CFTimeInterval = 0
         var committedAt: CFTimeInterval = 0
-        /// When the display has to have the frame.
-        var latch: CFTimeInterval = 0
+        /// When its GPU work ended, or `0` while unknown.
+        var gpuEnd: CFTimeInterval = 0
         var faults = Faults()
-        var lateGPU = false
+    }
+
+    /// The last frame shown on time.
+    private struct OnTime: Sendable {
+        var shownAt: CFTimeInterval
+        /// The whole refreshes from the end of its GPU work to the screen,
+        /// when that is known.
+        var depth: Double?
     }
 
     /// The faults of the take up to one commit.
@@ -84,6 +107,9 @@ struct VisualizerHeldPictures: Sendable {
     }
 
     private struct Stretch: Sendable {
+        /// The first and last of its frames reported so far.
+        var firstFrame: Int
+        var lastFrame: Int
         var from: CFTimeInterval
         var to: CFTimeInterval
         var hidden: Bool
@@ -93,6 +119,8 @@ struct VisualizerHeldPictures: Sendable {
     private var faults = Faults()
     private var lastWake: CFTimeInterval?
     private var lastShown: Shown?
+    private var onTime: OnTime?
+    private var withdrawn = false
     private var stretch: Stretch?
     /// What the window said last of being seen.
     private(set) var isHidden = false
@@ -130,16 +158,14 @@ struct VisualizerHeldPictures: Sendable {
     ///   - epoch: the clock it belongs to, whose numbers it shares.
     ///   - now: when it was committed, on the media clock.
     ///   - deadline: when it had to be, when the clock says.
-    ///   - expected: when it was drawn to be on screen.
     ///   - period: the time between two refreshes.
     mutating func committed(
         frame: Int, epoch: Int, at now: CFTimeInterval, deadline: CFTimeInterval?,
-        expected: CFTimeInterval, period: CFTimeInterval
+        period: CFTimeInterval
     ) {
         if let deadline, now > deadline { faults.lateCommits += 1 }
         slots[Self.slot(frame)] = Slot(
-            epoch: epoch, frame: frame, period: period, committedAt: now,
-            latch: expected - period, faults: faults
+            epoch: epoch, frame: frame, period: period, committedAt: now, faults: faults
         )
     }
 
@@ -147,8 +173,8 @@ struct VisualizerHeldPictures: Sendable {
     mutating func finishedGPU(frame: Int, epoch: Int, at end: CFTimeInterval) {
         let index = Self.slot(frame)
         guard end > 0, slots[index].frame == frame, slots[index].epoch == epoch else { return }
-        closed.gpuLongest = max(closed.gpuLongest, end - slots[index].committedAt)
-        slots[index].lateGPU = end > slots[index].latch
+        closed.commitToGPUEndLongest = max(closed.commitToGPUEndLongest, end - slots[index].committedAt)
+        slots[index].gpuEnd = end
     }
 
     /// Records the display's report of a frame.
@@ -160,39 +186,67 @@ struct VisualizerHeldPictures: Sendable {
         let slot = slots[Self.slot(frame)]
         guard slot.frame == frame, slot.epoch == epoch else { return nil }
         guard time > 0 else {
-            // Before the first frame shown the card may not be up yet.
-            guard lastShown != nil else { return nil }
-            var open = stretch ?? Stretch(from: slot.committedAt, to: slot.committedAt, hidden: isHidden)
+            // Before the first frame shown the card may not be up yet, and
+            // after the take was withdrawn its drops are the layer's removal.
+            guard !withdrawn, let last = lastShown, frame > last.frame else { return nil }
+            var open = stretch ?? Stretch(
+                firstFrame: frame, lastFrame: frame, from: slot.committedAt, to: slot.committedAt, hidden: isHidden)
+            open.firstFrame = min(open.firstFrame, frame)
+            open.lastFrame = max(open.lastFrame, frame)
             open.to = max(open.to, slot.committedAt)
             stretch = open
             return nil
         }
         if let last = lastShown, time <= last.time { return nil }
-        if var open = stretch {
-            open.to = max(open.to, slot.committedAt)
+        // A drop is reported at once and a shown frame only when it is on the
+        // screen, so frames after this one may be known unshown by now.
+        let spansUnshown = stretch.map { $0.firstFrame < frame } ?? false
+        if spansUnshown, var open = stretch {
+            let later = open.lastFrame > frame
+            let after = open.to
+            open.to = slot.committedAt
             Self.add(open, to: &closed)
-            stretch = nil
+            stretch = later
+                ? Stretch(
+                    firstFrame: open.lastFrame, lastFrame: open.lastFrame, from: after, to: after, hidden: isHidden)
+                : nil
         }
         defer { lastShown = Shown(epoch: epoch, frame: frame, time: time, faults: slot.faults) }
-        guard let last = lastShown, time - last.time > Self.heldAfter * slot.period else { return nil }
-        if slot.faults.lateWakes > last.faults.lateWakes {
-            closed.lateWake += 1
-            return .lateWake
+        guard let last = lastShown else { return nil }
+        guard time - last.time > Self.heldAfter * slot.period else {
+            let depth = slot.gpuEnd > 0 ? ((time - slot.gpuEnd) / slot.period + 1e-6).rounded(.down) : nil
+            onTime = OnTime(shownAt: time, depth: depth)
+            return nil
         }
-        if slot.faults.missedDrawables > last.faults.missedDrawables {
-            closed.noDrawable += 1
-            return .noDrawable
+        let cause = cause(of: slot, after: last, spansUnshown: spansUnshown)
+        switch cause {
+        case .unshown: closed.heldUnshown += 1
+        case .undecided: closed.undecided += 1
+        case .shownLate: closed.shownLate += 1
+        case .lateWake: closed.lateWake += 1
+        case .noDrawable: closed.noDrawable += 1
+        case .lateCommit: closed.lateCommit += 1
+        case .lateGPU: closed.lateGPU += 1
         }
-        if slot.faults.lateCommits > last.faults.lateCommits {
-            closed.lateCommit += 1
-            return .lateCommit
-        }
-        if slots.contains(where: { $0.epoch == epoch && $0.frame > last.frame && $0.frame <= frame && $0.lateGPU }) {
-            closed.lateGPU += 1
-            return .lateGPU
-        }
-        closed.shownLate += 1
-        return .shownLate
+        return cause
+    }
+
+    /// Why the frame of `slot` did not follow `last` at the next refresh.
+    private func cause(of slot: Slot, after last: Shown, spansUnshown: Bool) -> Cause {
+        if spansUnshown { return .unshown }
+        guard let onTime, last.time - onTime.shownAt <= Self.depthAge, let depth = onTime.depth, slot.gpuEnd > 0
+        else { return .undecided }
+        if slot.gpuEnd < last.time + (1 - depth) * slot.period { return .shownLate }
+        if slot.faults.lateWakes > last.faults.lateWakes { return .lateWake }
+        if slot.faults.missedDrawables > last.faults.missedDrawables { return .noDrawable }
+        if slot.faults.lateCommits > last.faults.lateCommits { return .lateCommit }
+        return .lateGPU
+    }
+
+    /// Records that the take was taken back: its layer goes, and frames on
+    /// their way to it come back unshown for that.
+    mutating func withdraw() {
+        withdrawn = true
     }
 
     /// Records what the window says of being seen.
@@ -206,6 +260,8 @@ struct VisualizerHeldPictures: Sendable {
         if let stretch { Self.add(stretch, to: &closed) }
         stretch = nil
         lastShown = nil
+        onTime = nil
+        withdrawn = false
         lastWake = nil
         for index in slots.indices { slots[index] = Slot() }
     }

@@ -1048,7 +1048,7 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
         commandBuffer.present(drawable)
         channel.statistics.recordFrameCommit(
             frame: id, epoch: epoch, at: CACurrentMediaTime(), deadline: commitDeadline,
-            expected: expected, period: period, take: take
+            period: period, take: take
         )
         commandBuffer.commit()
         if let trace, let traced {
@@ -1392,6 +1392,7 @@ final class VisualizerPresenter {
         fallbackTimer = nil
         guard running else { return }
         running = false
+        channel.statistics.recordWithdrawal()
         config.generation += 1
         let config = config
         let doorbell = channel.state.withLock { state -> VisualizerWorkerDoorbell? in
@@ -1410,6 +1411,7 @@ final class VisualizerPresenter {
         fallbackTimer?.invalidate()
         fallbackTimer = nil
         running = false
+        channel.statistics.recordWithdrawal()
         config.generation += 1
         let config = config
         let (publication, doorbell) = channel.state.withLock { state in

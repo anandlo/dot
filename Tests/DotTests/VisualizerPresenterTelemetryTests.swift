@@ -142,7 +142,6 @@ final class VisualizerPresenterTelemetryTests: XCTestCase {
         XCTAssertEqual(summary.presented, 1)
     }
 
-    /// A pause is not an interval between two frames.
     /// The frame line says why the picture was held, what came back unshown
     /// and in what state the machine ended the take.
     func testTheFrameLineSaysWhyThePictureWasHeld() throws {
@@ -154,7 +153,7 @@ final class VisualizerPresenterTelemetryTests: XCTestCase {
             statistics.recordCallback(at: woke, interval: period, clock: "refresh", due: woke)
             statistics.recordFrameCommit(
                 frame: number, epoch: 1, at: woke + 0.001, deadline: woke + period,
-                expected: woke - 0.001 + 3 * period, period: period, take: 1
+                period: period, take: 1
             )
             statistics.recordFrameGPU(frame: number, epoch: 1, end: woke + 0.004, take: 1)
             statistics.recordFrameReport(
@@ -174,23 +173,26 @@ final class VisualizerPresenterTelemetryTests: XCTestCase {
         statistics.recordFrameReport(frame: 6, epoch: 1, presentedTime: 200, take: 0)
         let summary = try XCTUnwrap(statistics.finishTake())
         let line = try XCTUnwrap(log.lines("visualizer.presenter.frames").last)
-        XCTAssertEqual(line["held"] as? Int, 2)
+        XCTAssertEqual(line["held"] as? Int, 1)
+        XCTAssertEqual(line["held_unshown"] as? Int, 1)
+        XCTAssertEqual(line["held_undecided"] as? Int, 0)
         XCTAssertEqual(line["held_wake_late"] as? Int, 0)
-        XCTAssertEqual(line["held_no_drawable"] as? Int, 1)
+        XCTAssertEqual(line["held_no_drawable"] as? Int, 0)
         XCTAssertEqual(line["held_commit_late"] as? Int, 0)
         XCTAssertEqual(line["held_gpu_late"] as? Int, 0)
         XCTAssertEqual(line["held_shown_late"] as? Int, 1)
         XCTAssertEqual(line["unshown_stretches"] as? Int, 1)
         XCTAssertEqual(line["unshown_longest_ms"] as? Double ?? -1, 2000 * period, accuracy: 0.001)
         XCTAssertEqual(line["unshown_hidden"] as? Int, 1)
-        XCTAssertEqual(line["gpu_longest_ms"] as? Double ?? -1, 3, accuracy: 0.001)
+        XCTAssertEqual(line["commit_to_gpu_end_longest_ms"] as? Double ?? -1, 3, accuracy: 0.001)
         XCTAssertTrue(["nominal", "fair", "serious", "critical"].contains(line["thermal_state"] as? String))
         XCTAssertEqual(line["low_power"] as? Bool, ProcessInfo.processInfo.isLowPowerModeEnabled)
-        XCTAssertEqual(summary.pictures.held, 2)
+        XCTAssertEqual(summary.pictures.held, 1)
         statistics.beginTake(now: 300, take: 2)
         XCTAssertEqual(statistics.current().pictures, VisualizerHeldPictures.Counts())
     }
 
+    /// A pause is not an interval between two frames.
     func testAPauseIsNotCountedAsAGap() throws {
         let statistics = VisualizerPresenterStatistics()
         statistics.beginTake()

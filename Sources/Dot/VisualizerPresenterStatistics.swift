@@ -422,12 +422,12 @@ final class VisualizerPresenterStatistics: Sendable {
     /// frame belongs to.
     func recordFrameCommit(
         frame: Int, epoch: Int, at now: CFTimeInterval, deadline: CFTimeInterval?,
-        expected: CFTimeInterval, period: CFTimeInterval, take: Int
+        period: CFTimeInterval, take: Int
     ) {
         window.withLock { window in
             guard window.active, window.take == take else { return }
             window.pictures.committed(
-                frame: frame, epoch: epoch, at: now, deadline: deadline, expected: expected, period: period)
+                frame: frame, epoch: epoch, at: now, deadline: deadline, period: period)
         }
     }
 
@@ -445,6 +445,12 @@ final class VisualizerPresenterStatistics: Sendable {
             guard window.active, window.take == take else { return }
             window.pictures.reported(frame: frame, epoch: epoch, presentedAt: presentedTime)
         }
+    }
+
+    /// Records that the take was taken back from the thread or paused: a
+    /// frame that comes back unshown from now on says nothing of the card.
+    func recordWithdrawal() {
+        window.withLock { $0.pictures.withdraw() }
     }
 
     /// Records what the window the frames are shown in says of being seen.
@@ -501,10 +507,12 @@ final class VisualizerPresenterStatistics: Sendable {
             "held_commit_late": .int(summary.pictures.lateCommit),
             "held_gpu_late": .int(summary.pictures.lateGPU),
             "held_shown_late": .int(summary.pictures.shownLate),
+            "held_undecided": .int(summary.pictures.undecided),
+            "held_unshown": .int(summary.pictures.heldUnshown),
             "unshown_stretches": .int(summary.pictures.unshownStretches),
             "unshown_longest_ms": .double(summary.pictures.unshownLongest * 1000),
             "unshown_hidden": .int(summary.pictures.unshownHidden),
-            "gpu_longest_ms": .double(summary.pictures.gpuLongest * 1000),
+            "commit_to_gpu_end_longest_ms": .double(summary.pictures.commitToGPUEndLongest * 1000),
             "thermal_state": .string(Self.name(of: ProcessInfo.processInfo.thermalState)),
             "low_power": .bool(ProcessInfo.processInfo.isLowPowerModeEnabled),
         ])

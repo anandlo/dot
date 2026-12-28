@@ -1125,8 +1125,8 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(time.end, time.start)
         }
         let summary = rig.channel.statistics.finishTake()
-        XCTAssertGreaterThan(summary?.pictures.gpuLongest ?? 0, 0)
-        XCTAssertLessThan(summary?.pictures.gpuLongest ?? 0, 5)
+        XCTAssertGreaterThan(summary?.pictures.commitToGPUEndLongest ?? 0, 0)
+        XCTAssertLessThan(summary?.pictures.commitToGPUEndLongest ?? 0, 5)
     }
 
     /// What the window says of being seen reaches the take's figures when it
@@ -1158,6 +1158,23 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         window.seen = true
         NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
         XCTAssertFalse(presenter.statistics.debugWindowHidden, "a window left behind still counts")
+    }
+
+    /// Taking the take back removes the layer, which drops what was on its way
+    /// to it, before the take's line is written.
+    func testTakingTheTakeBackCountsNoUnshownStretch() {
+        let (presenter, _) = makeAppPresenter()
+        defer { presenter.shutdown() }
+        let statistics = presenter.statistics
+        statistics.beginTake(take: 1)
+        for frame in 1...2 {
+            statistics.recordFrameCommit(
+                frame: frame, epoch: 1, at: Double(frame), deadline: nil, period: period, take: 1)
+        }
+        statistics.recordFrameReport(frame: 1, epoch: 1, presentedTime: 3, take: 1)
+        _ = presenter.takeBack()
+        statistics.recordFrameReport(frame: 2, epoch: 1, presentedTime: 0, take: 1)
+        XCTAssertEqual(statistics.finishTake()?.pictures.unshownStretches, 0)
     }
 
     private final class OccludedWindow: NSWindow {
