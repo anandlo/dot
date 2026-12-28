@@ -8,6 +8,28 @@ enum Paste {
     /// The virtual key code of `V`.
     private static let vKeyCode: CGKeyCode = 9
 
+    /// What a paste asks of macOS, replaceable so a test can answer for it.
+    struct System: Sendable {
+        var trusted: @Sendable () -> Bool = { AXIsProcessTrusted() }
+        var post: @Sendable (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
+        /// The key downs macOS has counted in the login session.
+        var keyDowns: @Sendable () -> UInt32 = {
+            CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
+        }
+        /// How long after a paste its key down is looked for in that count:
+        /// well past the 319 to 370 ms an accepted ⌘V took, and short of the
+        /// shortest dwell, so that the card is still up to be corrected.
+        var countWindow = Duration.milliseconds(1500)
+        var askForAccess: @Sendable () -> Void = { Paste.requestAccessibility() }
+        var frontmost: @Sendable () -> FrontmostApp? = { Paste.frontmostApp }
+        /// Rises with every write to the pasteboard, by anyone. Reading it
+        /// reads none of the contents.
+        var clipboardChanges: @Sendable () -> Int = { NSPasteboard.general.changeCount }
+    }
+
+    /// Starts watching one paste's key down, in a task of its own.
+    typealias KeyDownWatch = @Sendable () -> Task<Bool, Never>
+
     /// Whether Dot may post synthetic key events.
     ///
     /// Posting a ⌘V needs the Accessibility permission.
@@ -88,18 +110,53 @@ enum Paste {
     /// - Returns: `false` when the Accessibility permission is missing or the
     ///   event could not be created.
     @discardableResult
-    static func pasteCommandAsync() async -> Bool {
-        guard accessibilityGranted else { return false }
+    static func pasteCommandAsync(_ system: System = System()) async -> Bool {
+        guard system.trusted() else { return false }
         guard let source = CGEventSource(stateID: .combinedSessionState) else { return false }
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: false)
         else { return false }
         down.flags = .maskCommand
         up.flags = .maskCommand
-        down.post(tap: .cghidEventTap)
-        defer { up.post(tap: .cghidEventTap) }
+        system.post(down)
+        defer { system.post(up) }
         try? await Task.sleep(for: .milliseconds(15))
         return true
+    }
+
+    /// Reads the key-down count ahead of a ⌘V, and returns what watches for it
+    /// to rise once the key has gone out.
+    ///
+    /// macOS can drop a posted key and say nothing, for one when the
+    /// Accessibility entry is removed from under a running Dot. The watch ends
+    /// when the count has risen, or after ``System/countWindow`` without, logs
+    /// `paste.counted` and yields whether it rose. A ⌘V macOS accepted was
+    /// counted after 319 to 370 ms (3 of 3, build 27a4e3c), and an event it
+    /// refused was not counted (1 of 1, a mouse move).
+    ///
+    /// Known limits. A key pressed meanwhile raises the count too and can hide
+    /// a refusal, the paste shortcut's own key and Return in the palette among
+    /// them. Settings and the auto-paste toggle follow `AXIsProcessTrusted`
+    /// alone and may not show a removal while Dot runs.
+    static func keyDownWatch(_ system: System = System()) -> KeyDownWatch {
+        let before = system.keyDowns()
+        let started = ContinuousClock.now
+        return {
+            Task.detached {
+                let clock = ContinuousClock()
+                let deadline = started.advanced(by: system.countWindow)
+                var counted = system.keyDowns() != before
+                while !counted, clock.now < deadline {
+                    try? await Task.sleep(for: .milliseconds(5))
+                    counted = system.keyDowns() != before
+                }
+                Log.shared.info("paste.counted", [
+                    "counted": .bool(counted),
+                    "ms": .int(Int(started.duration(to: clock.now) / .milliseconds(1))),
+                ])
+                return counted
+            }
+        }
     }
 }
 
