@@ -251,8 +251,16 @@ enum VisualizerStepOutcome: Equatable {
 }
 
 /// What the visualizer's thread is started with.
+/// Measurement only: how the refresh clock waits.
+struct VisualizerWait: Sendable, Equatable {
+    enum Source: Sendable, Equatable { case runLoopTimer, strictSource, machWait }
+    var source: Source = .runLoopTimer
+    var activity = false
+}
+
 struct VisualizerWorkerOptions: Sendable {
     var clock: VisualizerPresenterClock
+    var wait = VisualizerWait()
     /// The largest visualizer the thread is asked to draw, in points.
     var canvasSize: CGSize = VisualizerRasterGeometry.maximumSize
     var delivery: (@Sendable (VisualizerDeliveredFrame) -> Void)?
@@ -275,6 +283,15 @@ struct VisualizerWorkerOptions: Sendable {
     /// Told of each step of each frame, on the visualizer's thread and Metal's;
     /// `nil` in the app.
     var trace: (@Sendable (VisualizerFrameEvent) -> Void)?
+}
+
+private struct VisualizerStrictRing: @unchecked Sendable {
+    let loop: CFRunLoop
+    let source: CFRunLoopSource
+    func ring() {
+        CFRunLoopSourceSignal(source)
+        CFRunLoopWakeUp(loop)
+    }
 }
 
 /// The visualizer's own thread: its clock, its frames and its surfaces.
@@ -322,6 +339,10 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
     private var askedAgain: Int?
     private var grid: VisualizerRefreshGrid?
     private var refreshTimer: CFRunLoopTimer?
+    var machWake: CFTimeInterval?
+    private var strictTimer: (any DispatchSourceTimer)?
+    private var strictSignal: CFRunLoopSource?
+    private var waitActivity: (any NSObjectProtocol)?
     private var reports = VisualizerPresentationReports()
     /// The moments the refresh clock draws for. Kept when the clock stops, so
     /// the next one does not draw an earlier moment.
@@ -395,7 +416,16 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
             channel.state.withLock { $0.doorbell = doorbell }
             while worker.reconcile() {
                 autoreleasepool {
-                    _ = RunLoop.current.run(mode: .default, before: .distantFuture)
+                    if let wake = worker.machWake {
+                        _ = RunLoop.current.run(mode: .default, before: Date())
+                        guard worker.reconcile(), worker.machWake != nil else { return }
+                        var base = mach_timebase_info_data_t()
+                        mach_timebase_info(&base)
+                        mach_wait_until(UInt64(wake * 1e9 * Double(base.denom) / Double(base.numer)))
+                        worker.fire()
+                    } else {
+                        _ = RunLoop.current.run(mode: .default, before: .distantFuture)
+                    }
                 }
             }
             worker.stopClock()
@@ -575,6 +605,13 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
     func stopClock() {
         if let refreshTimer { CFRunLoopTimerInvalidate(refreshTimer) }
         refreshTimer = nil
+        machWake = nil
+        strictTimer?.cancel()
+        strictTimer = nil
+        if let strictSignal { CFRunLoopSourceInvalidate(strictSignal) }
+        strictSignal = nil
+        if let waitActivity { ProcessInfo.processInfo.endActivity(waitActivity) }
+        waitActivity = nil
         grid = nil
         previousCallback = nil
         link?.invalidate()
@@ -656,22 +693,60 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
         phaseUnknown = true
         channel.statistics.resetCadence()
         guard options.clock == .refresh else { return }
-        // Repeats only so that it outlives its first shot; each shot sets the
-        // next.
-        let timer = CFRunLoopTimerCreateWithHandler(
-            kCFAllocatorDefault, CFAbsoluteTimeGetCurrent(), 1e9, 0, 0
-        ) { [weak self, trace = options.trace] timer in
-            autoreleasepool {
-                guard let next = self?.refreshFired(at: CACurrentMediaTime()) else { return }
-                CFRunLoopTimerSetNextFireDate(
-                    timer, CFAbsoluteTimeGetCurrent() + max(0, next - CACurrentMediaTime())
-                )
-            }
-            trace?(.returned(at: CACurrentMediaTime()))
+        if options.wait.activity {
+            waitActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+                reason: "Draw the visualizer"
+            )
         }
-        CFRunLoopTimerSetTolerance(timer, 0)
-        CFRunLoopAddTimer(CFRunLoopGetCurrent(), timer, .defaultMode)
-        refreshTimer = timer
+        switch options.wait.source {
+        case .runLoopTimer:
+            // Repeats only so that it outlives its first shot; each shot sets
+            // the next.
+            let timer = CFRunLoopTimerCreateWithHandler(
+                kCFAllocatorDefault, CFAbsoluteTimeGetCurrent(), 1e9, 0, 0
+            ) { [weak self] _ in self?.fire() }
+            CFRunLoopTimerSetTolerance(timer, 0)
+            CFRunLoopAddTimer(CFRunLoopGetCurrent(), timer, .defaultMode)
+            refreshTimer = timer
+        case .strictSource:
+            var context = CFRunLoopSourceContext()
+            context.info = Unmanaged.passUnretained(self).toOpaque()
+            context.perform = { info in
+                guard let info else { return }
+                Unmanaged<VisualizerPresenterWorker>.fromOpaque(info).takeUnretainedValue().fire()
+            }
+            let signal = CFRunLoopSourceCreate(kCFAllocatorDefault, 0, &context)!
+            let loop = CFRunLoopGetCurrent()!
+            CFRunLoopAddSource(loop, signal, .defaultMode)
+            strictSignal = signal
+            let ring = VisualizerStrictRing(loop: loop, source: signal)
+            let timer = DispatchSource.makeTimerSource(
+                flags: .strict, queue: DispatchQueue(label: "dot.visualizer.wait", qos: .userInteractive)
+            )
+            timer.setEventHandler { ring.ring() }
+            timer.schedule(deadline: .now(), leeway: .nanoseconds(0))
+            timer.resume()
+            strictTimer = timer
+        case .machWait:
+            machWake = CACurrentMediaTime()
+        }
+    }
+
+    func fire() {
+        autoreleasepool {
+            if let next = refreshFired(at: CACurrentMediaTime()) { arm(at: next) }
+        }
+        options.trace?(.returned(at: CACurrentMediaTime()))
+    }
+
+    private func arm(at next: CFTimeInterval) {
+        let delay = max(0, next - CACurrentMediaTime())
+        if let refreshTimer {
+            CFRunLoopTimerSetNextFireDate(refreshTimer, CFAbsoluteTimeGetCurrent() + delay)
+        }
+        strictTimer?.schedule(deadline: .now() + delay, leeway: .nanoseconds(0))
+        if machWake != nil { machWake = next }
     }
 
     /// One wake-up of the refresh clock: draws at most one frame. A wake-up
@@ -772,11 +847,7 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
         let soon = grid.moment(grid.index(at: now) + 1) + Self.wakeAfterRefresh
         guard soon < nextWake else { return }
         self.nextWake = soon
-        if let refreshTimer {
-            CFRunLoopTimerSetNextFireDate(
-                refreshTimer, CFAbsoluteTimeGetCurrent() + max(0, soon - CACurrentMediaTime())
-            )
-        }
+        arm(at: soon)
     }
 
     /// Draws the frame of one wake-up.
@@ -1184,6 +1255,7 @@ final class VisualizerPresenter {
         var makeDevice: @Sendable () -> (any MTLDevice)? = { MTLCreateSystemDefaultDevice() }
         /// See ``VisualizerWorkerOptions/trace``.
         var trace: (@Sendable (VisualizerFrameEvent) -> Void)?
+        var wait = VisualizerWait()
     }
 
     nonisolated private static let workers = OSAllocatedUnfairLock(initialState: 0)
@@ -1259,7 +1331,7 @@ final class VisualizerPresenter {
         Self.workers.withLock { $0 += 1 }
         let channel = channel
         let reader = reader
-        let options = VisualizerWorkerOptions(
+        var options = VisualizerWorkerOptions(
             clock: environment.clock,
             canvasSize: environment.canvasSize,
             delivery: environment.delivery,
@@ -1268,8 +1340,10 @@ final class VisualizerPresenter {
             makeDevice: environment.makeDevice,
             trace: environment.trace
         )
+        options.wait = environment.wait
+        let configured = options
         let thread = Thread {
-            VisualizerPresenterWorker.run(channel: channel, reader: reader, options: options)
+            VisualizerPresenterWorker.run(channel: channel, reader: reader, options: configured)
         }
         thread.name = "Dot visualizer"
         thread.qualityOfService = .userInteractive

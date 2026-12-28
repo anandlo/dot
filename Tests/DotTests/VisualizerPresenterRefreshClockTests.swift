@@ -855,6 +855,8 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
     private struct Second {
         var clock: String
         var duration = 0.0
+        var instructions = 0.0
+        var processor = 0.0
         var longWaits = 0
         var beats: [Beat] = []
         var frames: Int {
@@ -900,7 +902,127 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         }
     }
 
-    private func oneSecond(of clock: VisualizerPresenterClock) -> Second {
+    func testMeasureWaits() throws {
+        _ = try requirePresenterTestDevice()
+        let timer = VisualizerPresenterClock.refresh
+        let candidates: [(String, VisualizerPresenterClock, VisualizerWait)] = [
+            ("a-runloop", timer, VisualizerWait()),
+            ("b-activity", timer, VisualizerWait(source: .runLoopTimer, activity: true)),
+            ("c-strict", timer, VisualizerWait(source: .strictSource)),
+            ("d-mach", timer, VisualizerWait(source: .machWait)),
+            ("bc", timer, VisualizerWait(source: .strictSource, activity: true)),
+            ("bd", timer, VisualizerWait(source: .machWait, activity: true)),
+            ("link", .displayLink, VisualizerWait()),
+        ]
+        let rounds = candidates.count
+        var late: [String: [Double]] = [:]
+        var beats: [String: Int] = [:]
+        var time: [String: Double] = [:]
+        var instructions: [String: Double] = [:]
+        var processor: [String: Double] = [:]
+        var frames: [String: Int] = [:]
+        let display = CGDisplayIsAsleep(CGMainDisplayID())
+        print("WAIT display_asleep \(display) low_power \(ProcessInfo.processInfo.isLowPowerModeEnabled)")
+        let offset = Int(ProcessInfo.processInfo.environment["GITHUB_RUN_NUMBER"] ?? "") ?? 0
+        for round in 0..<rounds {
+            for slot in 0..<candidates.count {
+                let (name, clock, wait) = candidates[(round + slot + offset) % candidates.count]
+                let second = oneSecond(of: clock, wait: wait, name: name, saying: round == 0)
+                late[name, default: []] += second.beats.map { $0.late }
+                beats[name, default: 0] += second.beats.count
+                time[name, default: 0] += second.duration
+                instructions[name, default: 0] += second.instructions
+                processor[name, default: 0] += second.processor
+                frames[name, default: 0] += second.frames
+                print("WAIT-SECOND r\(round) \(second.line)")
+            }
+        }
+        for (name, _, _) in candidates {
+            let sorted: [Double] = (late[name] ?? []).sorted()
+            let count = sorted.count
+            let seconds: Double = time[name] ?? 1
+            var figures = "-"
+            if count > 0 {
+                let median: Double = sorted[count / 2] * 1000
+                let high: Double = sorted[min(count - 1, count * 95 / 100)] * 1000
+                let most: Double = sorted[count - 1] * 1000
+                figures = String(format: "%.2f/%.2f/%.2f", median, high, most)
+            }
+            let rate: Double = Double(beats[name] ?? 0) / seconds
+            let drawn: Double = Double(frames[name] ?? 0) / seconds
+            let perSecond: Double = (instructions[name] ?? 0) / seconds / 1e6
+            let busy: Double = (processor[name] ?? 0) / seconds * 1000
+            var line = "WAIT-TOTAL \(name) seconds " + String(format: "%.1f", seconds)
+            line += " late_ms " + figures
+            line += String(format: " beats_per_s %.1f frames_per_s %.1f Minstr_per_s %.1f cpu_ms_per_s %.1f", rate, drawn, perSecond, busy)
+            print(line)
+        }
+    }
+
+    private static func usage() -> (instructions: Double, processor: Double) {
+        var info = rusage_info_v4()
+        _ = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0)
+            }
+        }
+        var base = mach_timebase_info_data_t()
+        mach_timebase_info(&base)
+        let ticks = Double(info.ri_user_time + info.ri_system_time)
+        return (Double(info.ri_instructions), ticks * Double(base.numer) / Double(base.denom) / 1e9)
+    }
+
+    /// What the kernel says of the calling thread and its task.
+    nonisolated private static func scheduling() -> String {
+        let thread = mach_thread_self()
+        defer { mach_port_deallocate(mach_task_self_, thread) }
+        var latency = thread_latency_qos_policy_data_t()
+        var latencyCount = mach_msg_type_number_t(
+            MemoryLayout<thread_latency_qos_policy_data_t>.size / MemoryLayout<integer_t>.size)
+        var isDefault: boolean_t = 0
+        let latencyResult = withUnsafeMutablePointer(to: &latency) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(latencyCount)) {
+                thread_policy_get(thread, thread_policy_flavor_t(THREAD_LATENCY_QOS_POLICY), $0, &latencyCount, &isDefault)
+            }
+        }
+        var extended = thread_extended_info()
+        var extendedCount = mach_msg_type_number_t(
+            MemoryLayout<thread_extended_info>.size / MemoryLayout<integer_t>.size)
+        _ = withUnsafeMutablePointer(to: &extended) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(extendedCount)) {
+                thread_info(thread, thread_flavor_t(THREAD_EXTENDED_INFO), $0, &extendedCount)
+            }
+        }
+        var task = task_qos_policy()
+        var taskCount = mach_msg_type_number_t(
+            MemoryLayout<task_qos_policy>.size / MemoryLayout<integer_t>.size)
+        var taskDefault: boolean_t = 0
+        _ = withUnsafeMutablePointer(to: &task) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(taskCount)) {
+                task_policy_get(mach_task_self_, task_policy_flavor_t(TASK_BASE_QOS_POLICY), $0, &taskCount, &taskDefault)
+            }
+        }
+        var role = task_category_policy_data_t()
+        var roleCount = mach_msg_type_number_t(
+            MemoryLayout<task_category_policy_data_t>.size / MemoryLayout<integer_t>.size)
+        var roleDefault: boolean_t = 0
+        _ = withUnsafeMutablePointer(to: &role) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(roleCount)) {
+                task_policy_get(mach_task_self_, task_policy_flavor_t(TASK_CATEGORY_POLICY), $0, &roleCount, &roleDefault)
+            }
+        }
+        var text = "qos_class \(qos_class_self().rawValue)"
+        text += " latency_tier \(latency.thread_latency_qos_tier) result \(latencyResult)"
+        text += " priority \(extended.pth_curpri)/base \(extended.pth_priority)/max \(extended.pth_maxpriority)"
+        text += " task_latency_tier \(task.task_latency_qos_tier) task_throughput_tier \(task.task_throughput_qos_tier)"
+        text += " task_role \(role.role) nice \(getpriority(PRIO_PROCESS, 0))"
+        return text
+    }
+
+    private func oneSecond(
+        of clock: VisualizerPresenterClock, wait: VisualizerWait = VisualizerWait(), name: String? = nil,
+        saying: Bool = false
+    ) -> Second {
         _ = NSApplication.shared
         let events = OSAllocatedUnfairLock(initialState: [VisualizerFrameEvent]())
         var environment = VisualizerPresenter.Environment()
@@ -910,7 +1032,14 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         environment.refreshInterval = { _ in 1.0 / 60 }
         environment.fallbackDelay = 3600
         environment.presentationDelay = 3600
-        environment.trace = { event in events.withLock { $0.append(event) } }
+        environment.wait = wait
+        let said = OSAllocatedUnfairLock(initialState: !saying)
+        environment.trace = { event in
+            events.withLock { $0.append(event) }
+            if case .rastered = event, said.withLock({ done in defer { done = true }; return !done }) {
+                print("WAIT-THREAD \(name ?? "") \(Self.scheduling())")
+            }
+        }
         let presenter = VisualizerPresenter(reader: ScriptedVoice.liveReader, environment: environment)
         defer { presenter.shutdown() }
         let (window, view) = offscreenView()
@@ -923,8 +1052,12 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         }
         let started = CACurrentMediaTime()
         let longWaitsBefore = presenter.statistics.current().longWaits
+        let before = Self.usage()
         spinMainRunLoop(upTo: 1)
-        var second = Second(clock: clock == .refresh ? "timer" : "link")
+        let after = Self.usage()
+        var second = Second(clock: name ?? (clock == .refresh ? "timer" : "link"))
+        second.instructions = after.instructions - before.instructions
+        second.processor = after.processor - before.processor
         let ended = CACurrentMediaTime()
         second.duration = ended - started
         // The last beat of the second gets its outcome.
