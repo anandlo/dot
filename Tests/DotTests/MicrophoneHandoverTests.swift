@@ -5585,11 +5585,15 @@ final class MicrophoneHandoverTests: XCTestCase {
             lock.unlock()
         }
 
+        /// Past this many engines they are no longer configured, so a looking
+        /// that has lost its limit ends and fails its test instead of hanging.
+        private static let deadline = 200
+
         func next() -> CaptureEngine {
             lock.lock()
             defer { lock.unlock() }
             let engine = SimpleCaptureEngine(rate: rate(engines.count))
-            configure(engines.count, engine)
+            if engines.count < Self.deadline { configure(engines.count, engine) }
             engines.append(engine)
             return engine
         }
@@ -5715,7 +5719,11 @@ final class MicrophoneHandoverTests: XCTestCase {
         guard case .failure(let error)? = box.report?.result else {
             return XCTFail("the take started without a tap")
         }
-        XCTAssertEqual(error, .engineFailed(SimpleCaptureEngine.raised.reason))
+        XCTAssertEqual(error, .microphoneUnsettled)
+        XCTAssertEqual(
+            error.localizedDescription,
+            "The microphone kept changing its format. Try again, or choose another microphone."
+        )
         XCTAssertGreaterThan(engines.tapAttempts, 3, "the start gave up early")
         XCTAssertEqual(engines.made.count, engines.tapAttempts, "an engine was made after the last one")
         XCTAssertEqual(harness.log.fields(of: "capture.engine.raised").count, engines.tapAttempts)
@@ -6131,7 +6139,10 @@ final class MicrophoneHandoverTests: XCTestCase {
         let (hardware, harness) = onlyAirPods(
             engines, clock: clock, enginePause: { pauses.pause() },
             device: Device({
-                pauses.count == 0 ? 48_000 : (pauses.count % 2 == 0 ? 24_000 : 16_000)
+                // It holds still after 2,000 reads, far past the limit, so
+                // that a wait without one still returns.
+                pauses.count == 0 ? 48_000
+                    : (pauses.count > 2_000 || pauses.count % 2 == 0 ? 24_000 : 16_000)
             })
         )
         harness.warm()
@@ -6261,6 +6272,98 @@ final class MicrophoneHandoverTests: XCTestCase {
         XCTAssertEqual(recording.samples, try pcm16(word))
         XCTAssertEqual(engines.made.count, 1, "an ended take made another engine")
         XCTAssertTrue(failures.isEmpty, "an ended take messaged the person: \(failures)")
+        finishTake(harness, hardware: hardware)
+    }
+
+    /// The built-in microphone's engine compares formats itself when it starts,
+    /// and dropping it for a rate would keep the standby borrowed.
+    func testARateThatDisagreesWithTheStandbyEngineKeepsItForThisTakeAndTheNext() async throws {
+        let hardware = FakeAudioHardware()
+        hardware.autoEmitFrames = 64
+        hardware.autoEmitValue = 0
+        let harness = DirectCaptureHarness(hardware: hardware, deviceRate: { _ in 24_000 })
+        harness.warm()
+        for take in 1...2 {
+            let box = ReportBox()
+            harness.recorder.start(deviceUID: "builtin-mic") { box.set($0) }
+            await assertEventually({ box.report != nil }, "take \(take) did not answer")
+            XCTAssertEqual(harness.recorder.lastStartTiming?.backend, .direct, "take \(take)")
+            _ = harness.recorder.stop()
+            harness.recorder.drainForDirectCaptureTests()
+            harness.standby.flush()
+            XCTAssertTrue(harness.standby.debugIsReady, "take \(take) kept the standby")
+        }
+        XCTAssertEqual(harness.fallback.startCount, 0)
+        finishTake(harness, hardware: hardware)
+    }
+
+    func testAnEngineThatIsDroppedIsLetGo() async throws {
+        let engines = MadeEngines { index, engine in
+            if index == 0 { engine.refuseTaps() }
+        }
+        let (hardware, harness) = onlyAirPods(engines)
+        harness.warm()
+        _ = try await startChosen(harness)
+        guard engines.made.count == 2 else { return XCTFail("\(engines.made.count) engines") }
+        XCTAssertEqual(engines.made[0].resetCount, 1, "the engine refused at the open")
+        engines.made[1].refuseTaps()
+        engines.made[1].setFormat(rate: 24_000)
+        postChange(engines.made[1])
+        await assertEventually(
+            { engines.made.count == 3 && engines.made[2].startCount == 1 },
+            "the take did not restart"
+        )
+        harness.recorder.drainForDirectCaptureTests()
+        XCTAssertEqual(engines.made[1].resetCount, 1, "the engine refused in the rebuild")
+        _ = harness.recorder.stop()
+        finishTake(harness, hardware: hardware)
+    }
+
+    /// The rate moves at every read, so the rebuild reaches its limit without a
+    /// tap ever being asked. The chosen input still gets its deadline.
+    func testAChosenRebuildThatNeverGetsToATapStillExpires() async throws {
+        let (url, restore) = try openTempLog()
+        defer { restore() }
+        let clock = ManualClock()
+        let scheduler = RecoveryScheduler()
+        let pauses = Pauses()
+        let moving = BoolBox()
+        let engines = MadeEngines { _, _ in }
+        let hardware = airPodsHardware(.explicit)
+        hardware.autoEmitFrames = 64
+        hardware.autoEmitValue = 0
+        let harness = DirectCaptureHarness(
+            hardware: hardware, now: clock.now,
+            scheduleRecovery: { scheduler.schedule($0, $1) },
+            makeEngine: { engines.next() },
+            enginePause: {
+                pauses.pause()
+                clock.advance(0.02)
+            },
+            deviceRate: { uid in
+                guard uid == "airpods", moving.get else { return nil }
+                return pauses.count % 2 == 0 ? 24_000 : 16_000
+            }
+        )
+        harness.warm()
+        _ = try await startChosen(harness)
+        await assertEventually(
+            { engines.made.first?.startCount == 1 }, "the chosen input did not open"
+        )
+        harness.recorder.drainForDirectCaptureTests()
+        moving.set(true)
+        engines.made[0].stop()
+        postChange(engines.made[0])
+        await assertEventually({ scheduler.count == 1 }, "the chosen input got no deadline")
+        XCTAssertEqual(engines.tapAttempts, 1, "only the open asked for a tap")
+        clock.advance(2.1)
+        scheduler.fireNext()
+        await assertEventually(
+            { (try? self.handoverLines(at: url))?.isEmpty == false },
+            "the chosen input did not expire"
+        )
+        XCTAssertEqual(try handoverLines(at: url).first?["outcome"] as? String, "failed")
+        _ = harness.recorder.stop()
         finishTake(harness, hardware: hardware)
     }
 }

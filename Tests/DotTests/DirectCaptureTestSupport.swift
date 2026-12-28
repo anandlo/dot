@@ -843,6 +843,7 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
     private var startCountStorage = 0
     private var stopCountStorage = 0
     private var installCountStorage = 0
+    private var resetCountStorage = 0
     private var tapAttemptsStorage = 0
     private var tapsRefused = 0
     private var raisesNextPrepare = false
@@ -879,6 +880,13 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return stopCountStorage
+    }
+
+    /// How many times the engine was let go.
+    var resetCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return resetCountStorage
     }
 
     var installCount: Int {
@@ -1151,6 +1159,7 @@ final class SimpleCaptureEngine: CaptureEngine, @unchecked Sendable {
 
     func reset() {
         lock.lock()
+        resetCountStorage += 1
         let wasRunning = running
         running = false
         lock.unlock()

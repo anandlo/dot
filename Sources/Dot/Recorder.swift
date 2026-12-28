@@ -16,6 +16,9 @@ enum RecorderError: Error, LocalizedError, Equatable {
     case engineFailed(String)
     /// The microphone's format could not be converted.
     case unsupportedFormat(String)
+    /// Every engine was refused while the microphone's format moved. The
+    /// reason of each refusal is in the log.
+    case microphoneUnsettled
     /// The take was taken back before the microphone opened.
     ///
     /// A stop or a cancel that arrives while the engine is starting reports
@@ -33,6 +36,8 @@ enum RecorderError: Error, LocalizedError, Equatable {
             "The microphone could not be started: \(detail)"
         case .unsupportedFormat(let detail):
             "The microphone's format is not supported: \(detail)"
+        case .microphoneUnsettled:
+            "The microphone kept changing its format. Try again, or choose another microphone."
         case .cancelled:
             "The recording was stopped before the microphone started."
         }
@@ -976,11 +981,12 @@ final class CaptureSession: @unchecked Sendable {
                 return
             } catch let raised as AudioEngineException {
                 self.engine = nil
+                engine.reset()
                 let rate = settledRate(of: deviceUID, until: deadline)
                 // A take that ended meanwhile wants no other engine.
                 guard !isRetired else { throw RecorderError.noInputDevice }
                 log(raised, asked: askedRate, device: rate)
-                guard now() < deadline else { throw RecorderError.engineFailed(raised.reason) }
+                guard now() < deadline else { throw RecorderError.microphoneUnsettled }
                 engine = makeEngine()
             }
         }
@@ -989,15 +995,19 @@ final class CaptureSession: @unchecked Sendable {
     /// Refuses, like a raised tap, an engine whose format is not the one the
     /// chosen device runs at.
     ///
+    /// The standby's engine is left out: its ``start`` compares the formats.
+    ///
     /// Some devices' two rates never agree. The same pair a second time, with
     /// the device's rate held still in between, is tapped: the guard catches
     /// what the tap raises if the engine was wrong after all.
     private func checkRate(
-        _ format: AVAudioFormat,
+        of engine: CaptureEngine,
+        against format: AVAudioFormat,
         deviceUID: String?,
         refused: inout [Double]?
     ) throws {
-        guard let deviceUID, let device = deviceRate(deviceUID), device != format.sampleRate,
+        guard !(engine is DirectCaptureEngine),
+              let deviceUID, let device = deviceRate(deviceUID), device != format.sampleRate,
               refused != [format.sampleRate, device]
         else { return }
         refused = [format.sampleRate, device]
@@ -1089,7 +1099,7 @@ final class CaptureSession: @unchecked Sendable {
             self.engine = nil
             throw RecorderError.noInputDevice
         }
-        try checkRate(format, deviceUID: deviceUID, refused: &refused)
+        try checkRate(of: engine, against: format, deviceUID: deviceUID, refused: &refused)
 
         let store = AudioSampleStore()
         self.store = store
@@ -1407,7 +1417,10 @@ final class CaptureSession: @unchecked Sendable {
         while true {
             var prepared = false
             do {
-                try checkRate(format, deviceUID: requestedDeviceUID, refused: &refused)
+                try checkRate(
+                    of: engine, against: format,
+                    deviceUID: requestedDeviceUID, refused: &refused
+                )
                 let details = try prepareCandidate(on: engine, format: format)
                 try engine.prepare()
                 prepared = true
@@ -1420,6 +1433,7 @@ final class CaptureSession: @unchecked Sendable {
                     tapInstalled = false
                 }
                 engine.stop()
+                engine.reset()
                 let rate = settledRate(of: requestedDeviceUID, until: deadline)
                 // The stop queued behind this collects what the take holds.
                 guard !isRetired else { return .unchanged }
@@ -1429,6 +1443,9 @@ final class CaptureSession: @unchecked Sendable {
                 noteEngine(next)
                 guard now() < deadline else {
                     retireFailedCandidate(on: next)
+                    // With every engine refused before its tap there was no
+                    // candidate, and the input still needs its deadline.
+                    enterRejectionEpisode()
                     return rejectionOutcome()
                 }
                 if let requestedDeviceUID {
