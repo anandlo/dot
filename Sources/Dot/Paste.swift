@@ -16,8 +16,10 @@ enum Paste {
         var keyDowns: @Sendable () -> UInt32 = {
             CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
         }
-        /// How long after a paste its key down is looked for in that count.
-        var countWindow = Duration.seconds(2)
+        /// How long after a paste its key down is looked for in that count:
+        /// well past the 319 to 370 ms an accepted ⌘V took, and short of the
+        /// shortest dwell, so that the card is still up to be corrected.
+        var countWindow = Duration.milliseconds(1500)
         var askForAccess: @Sendable () -> Void = { Paste.requestAccessibility() }
         var frontmost: @Sendable () -> FrontmostApp? = { Paste.frontmostApp }
         /// Rises with every write to the pasteboard, by anyone. Reading it

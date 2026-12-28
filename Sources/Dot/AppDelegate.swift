@@ -3255,10 +3255,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return await Paste.pasteCommandAsync(pasteSystem) ? watch() : nil
     }
 
-    /// Takes back the "pasted" the card on screen now reports, if macOS never
-    /// counts the key of that paste. A card that has since gone, changed or
-    /// started a rewrite is left alone, and so is every card once a quit has
-    /// begun.
+    /// Takes back the "pasted" a paste was reported with, if macOS never counts
+    /// its key. While the card is of the same take its stored delivery becomes
+    /// a copy, so that no later state of it reads "pasted". The card says so
+    /// only if it still shows what was pasted: not after another version was
+    /// looked at or a rewrite started. A newer or closed card is left alone,
+    /// and so is every card once a quit has begun.
     private func takeBackIfRefused(_ counted: Task<Bool, Never>?, event: String, asks: Bool) {
         guard let counted else { return }
         let card = rewrite.identity
@@ -3266,8 +3268,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard await !counted.value, let self else { return }
             let quitting = self.isTerminating || self.quitPending
             let corrected = !quitting && card == self.rewrite.identity
-            if corrected {
-                self.hud.takeBackPaste()
+            if !quitting, card.take == self.rewrite.currentTake {
+                self.hud.takeBackPaste(announced: corrected)
             }
             if asks, !quitting {
                 self.requestAccessibilityOnce()
@@ -3288,9 +3290,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let written = pasteSystem.clipboardChanges()
         pasteCheck = Task { @MainActor [weak self] in
             guard await !counted.value, let self else { return }
-            let onCard = !(self.isTerminating || self.quitPending) && clicked == self.rewrite.identity
+            let quitting = self.isTerminating || self.quitPending
+            let onCard = !quitting && clicked == self.rewrite.identity
             self.rewrite.pasteWasRefused(
                 version,
+                sameTake: !quitting && clicked.take == self.rewrite.currentTake,
                 onCard: onCard,
                 ownsClipboard: self.pasteSystem.clipboardChanges() == written
             )

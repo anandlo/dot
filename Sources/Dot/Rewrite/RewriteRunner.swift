@@ -789,7 +789,8 @@ final class RewriteRunner {
     /// and the card shows the note too unless it has moved on to another take
     /// or version by the time the paste returns. Nothing is retried. A
     /// Command-V that went out and was never counted is taken back later,
-    /// through ``pasteWasRefused(_:onCard:ownsClipboard:)`` (`post_refused`).
+    /// through ``pasteWasRefused(_:sameTake:onCard:ownsClipboard:)``
+    /// (`post_refused`).
     ///
     /// - Returns: what the click did: a Command-V, a clipboard fallback, or
     ///   nothing when the click named no version.
@@ -932,15 +933,30 @@ final class RewriteRunner {
     }
 
     /// Says that a version reported pasted was only copied, because macOS did
-    /// not count its Command-V. Without `onCard` the card has moved on and this
-    /// is only logged. A version edited since is copied again, unless something
-    /// newer is on the clipboard (`ownsClipboard` false).
-    func pasteWasRefused(_ version: RewriteVersion, onCard: Bool, ownsClipboard: Bool) {
+    /// not count its Command-V. Without `onCard` the card has moved on and no
+    /// note is shown; while it is still of the `sameTake`, neither its phase
+    /// nor the one a rewrite asked since goes back to on Not Now may go on
+    /// saying pasted. A version edited since is copied again, unless the edit is
+    /// still open or something newer is on the clipboard (`ownsClipboard`
+    /// false).
+    func pasteWasRefused(
+        _ version: RewriteVersion,
+        sameTake: Bool,
+        onCard: Bool,
+        ownsClipboard: Bool
+    ) {
         guard onCard else {
+            if sameTake {
+                let claim = RewriteCard.Phase.applied(versionID: version.id)
+                let copy = RewriteCard.Phase.copied(versionID: version.id)
+                if phaseBeforeAttempt == claim { phaseBeforeAttempt = copy }
+                if card?.phase == claim { card?.phase = copy }
+            }
             logFallback(version: version, reason: "post_refused", cardChanged: true)
             return
         }
-        if ownsClipboard, let shown = card?.selectedVersion, shown.text != version.text {
+        if ownsClipboard, versionEdit == nil,
+           let shown = card?.selectedVersion, shown.text != version.text {
             copyToClipboard(deliveryText(for: shown))
         }
         card?.deliveryDestination = nil

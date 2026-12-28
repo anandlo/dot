@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import XCTest
 
 @testable import Dot
@@ -135,6 +136,45 @@ private final class FakeMac: @unchecked Sendable {
     }
 }
 
+/// A rewrite whose question about the key stays open until Not Now.
+@MainActor
+private final class AskingFactory: RewriteProviderFactory {
+    private var question: CheckedContinuation<Void, Never>?
+    private let rest = RewriteFactorySpy(provider: RewriteStreamSpy(deltas: []))
+
+    var isAsking: Bool { question != nil }
+    var assistant: AssistantConfiguration { rest.assistant }
+    func hasKey() -> Bool { rest.hasKey() }
+    func model() -> String { rest.model() }
+
+    func makeProvider(temperature: Double) async throws -> any ChatProvider {
+        await withCheckedContinuation { question = $0 }
+        throw RewriteAccessDeferredError.deferred
+    }
+
+    func notNow() {
+        question?.resume()
+        question = nil
+    }
+}
+
+/// Every outcome the paste button has shown. The card clears each after a
+/// moment, so a test that looks late would miss it.
+@MainActor
+private final class Shown {
+    private(set) var outcomes: [HUDActionOutcome] = []
+    private var watch: AnyCancellable?
+
+    init(_ hud: HUD) {
+        watch = hud.debugModel.$actionFeedback.sink { [weak self] feedback in
+            MainActor.assumeIsolated {
+                guard let feedback, feedback.action == .paste else { return }
+                self?.outcomes.append(feedback.outcome)
+            }
+        }
+    }
+}
+
 /// A paste is reported at once, and taken back when macOS never counts its key.
 @MainActor
 final class RefusedPasteTests: XCTestCase {
@@ -173,6 +213,7 @@ final class RefusedPasteTests: XCTestCase {
         let mac: FakeMac
         /// Holds the microphone of a take in its opening.
         let microphone: DispatchSemaphore
+        let shown: Shown
     }
 
     private var directory: URL!
@@ -282,7 +323,7 @@ final class RefusedPasteTests: XCTestCase {
     /// The window is the app's own here.
     func testACountLateButInsideTheWindowLeavesEveryRouteAsPasted() async throws {
         for route in Route.allCases {
-            let mac = FakeMac(counting: .after(.milliseconds(1500)), window: nil)
+            let mac = FakeMac(counting: .after(.milliseconds(1200)), window: nil)
             let rig = makeRig(mac)
 
             await paste(route, on: rig)
@@ -296,9 +337,15 @@ final class RefusedPasteTests: XCTestCase {
             await waitUntil("\(route) counted") { ((try? self.countLines()) ?? []).count == 1 }
             XCTAssertEqual(try countLines().first?["counted"] as? Bool, true, "\(route)")
             XCTAssertGreaterThanOrEqual(
-                try XCTUnwrap(countLines().first?["ms"] as? Int), 1500, "\(route)"
+                try XCTUnwrap(countLines().first?["ms"] as? Int), 1200, "\(route)"
             )
         }
+    }
+
+    /// The card of a paste can leave after the shortest dwell, and the verdict
+    /// has to reach it first.
+    func testTheWatchEndsBeforeTheShortestDwell() {
+        XCTAssertLessThan(Paste.System().countWindow, .seconds(HUDDwell.minimumSeconds))
     }
 
     private enum Move: CaseIterable {
@@ -307,10 +354,11 @@ final class RefusedPasteTests: XCTestCase {
 
     func testOnlyTheCardOfThatPasteIsWrittenOn() async throws {
         for route in Route.allCases {
-            // A card that shows the transcript has no other version to select.
-            for move in Move.allCases where move != .anotherVersion || route == .cardPaste {
+            for move in Move.allCases {
                 let mac = FakeMac()
-                let rig = makeRig(mac)
+                // A card that shows the transcript needs saved versions to have
+                // another one to select.
+                let rig = makeRig(mac, saved: move == .anotherVersion && route != .cardPaste)
                 let name = "\(route) \(move)"
 
                 mac.holdTheWatch()
@@ -319,15 +367,26 @@ final class RefusedPasteTests: XCTestCase {
                 let card = rig.runner.card
                 let mode = rig.hud.debugModel.mode
                 let visible = rig.hud.isVisible
+                let remaining = rig.hud.debugDwellRemaining
                 mac.release()
                 await theCheck(rig)
 
                 await waitUntil("\(name) logged") {
                     ((try? self.logLines()) ?? []).contains { $0["reason"] as? String == "post_refused" }
                 }
-                XCTAssertEqual(rig.runner.card?.phase, card?.phase, name)
-                XCTAssertNil(rig.runner.card?.note, name)
-                XCTAssertEqual(rig.hud.debugModel.mode, mode, name)
+                // The version on screen and a running stream stay as they were.
+                XCTAssertEqual(rig.runner.card, card, name)
+                // In the same take the words under the header are still those of
+                // the refused paste, so they are a copy from here on.
+                if route != .cardPaste, move == .rewriting || move == .anotherVersion {
+                    XCTAssertEqual(delivery(rig), .copied, name)
+                    XCTAssertNil(destination(rig), name)
+                } else {
+                    XCTAssertEqual(rig.hud.debugModel.mode, mode, name)
+                }
+                if let remaining, let now = rig.hud.debugDwellRemaining {
+                    XCTAssertLessThanOrEqual(now, remaining, "\(name): the dwell started again")
+                }
                 XCTAssertEqual(rig.hud.isVisible, visible, name)
                 XCTAssertNotEqual(feedback(rig), .fallbackCopied, name)
                 let refusal = try logLines().first { $0["reason"] as? String == "post_refused" }
@@ -339,6 +398,61 @@ final class RefusedPasteTests: XCTestCase {
                 }
                 XCTAssertEqual(mac.promptsShown, 0, name)
             }
+        }
+    }
+
+    /// The card showed something else when the verdict came: cancelling the
+    /// rewrite, or going back to the original, must not read "pasted" again.
+    func testACardThatShowedSomethingElseAtTheVerdictNeverReadsPasted() async {
+        for route in Route.allCases where route != .cardPaste {
+            for move in [Move.rewriting, .anotherVersion] {
+                let mac = FakeMac()
+                let rig = makeRig(mac, saved: move == .anotherVersion)
+                let name = "\(route) \(move)"
+
+                mac.holdTheWatch()
+                await paste(route, on: rig)
+                XCTAssertEqual(header(rig), "PASTED", name)
+                make(move, on: rig)
+                mac.release()
+                await theCheck(rig)
+                if move == .rewriting {
+                    rig.runner.cancelStream()
+                } else {
+                    rig.runner.select(versionID: 0)
+                }
+
+                XCTAssertEqual(header(rig), "COPIED", name)
+            }
+        }
+    }
+
+    /// A rewrite asked after the card's Paste keeps "pasted" to go back to on
+    /// Not Now. The refusal reaches that too, whichever answer comes first.
+    func testNotNowDoesNotBringBackARefusedCardPaste() async {
+        for answeredFirst in [false, true] {
+            let mac = FakeMac()
+            let factory = AskingFactory()
+            let rig = makeRig(mac, factory: factory)
+            let name = "answered first \(answeredFirst)"
+
+            mac.holdTheWatch()
+            await paste(.cardPaste, on: rig)
+            make(.rewriting, on: rig)
+            await waitUntil("\(name): asked") { factory.isAsking }
+            if answeredFirst {
+                factory.notNow()
+                await waitUntil("\(name): back") { rig.runner.card?.isStreaming == false }
+            }
+            mac.release()
+            await theCheck(rig)
+            if !answeredFirst {
+                factory.notNow()
+                await waitUntil("\(name): back") { rig.runner.card?.isStreaming == false }
+            }
+
+            XCTAssertEqual(rig.runner.card?.phase, .copied(versionID: 1), name)
+            XCTAssertEqual(header(rig), "COPIED", name)
         }
     }
 
@@ -370,9 +484,11 @@ final class RefusedPasteTests: XCTestCase {
         }
     }
 
-    func testAVersionEditedSinceItsPasteIsTheOneOnTheClipboard() async throws {
+    func testAVersionEditedSinceItsPasteIsCopiedOnceTheEditIsOver() async throws {
         let edited = "Please send the agenda today."
-        for copiedMeanwhile in [false, true] {
+        for (over, copiedMeanwhile, expected) in [
+            (true, false, edited), (true, true, Self.meanwhile), (false, false, Self.version),
+        ] {
             let mac = FakeMac()
             let rig = makeRig(mac)
 
@@ -380,12 +496,13 @@ final class RefusedPasteTests: XCTestCase {
             await paste(.cardPaste, on: rig)
             XCTAssertTrue(rig.runner.beginVersionEdit(versionID: 1))
             XCTAssertTrue(rig.runner.editVersion(edited))
+            if over { rig.runner.endVersionEdit() }
             if copiedMeanwhile { mac.personCopies(Self.meanwhile) }
             mac.release()
             await theCheck(rig)
 
             await waitUntil("taken back") { self.feedback(rig) == .fallbackCopied }
-            XCTAssertEqual(mac.clipboard, copiedMeanwhile ? Self.meanwhile : edited)
+            XCTAssertEqual(mac.clipboard, expected, "over \(over), copied \(copiedMeanwhile)")
         }
     }
 
@@ -572,7 +689,8 @@ final class RefusedPasteTests: XCTestCase {
             rig.runner.choose(.concise, configuration: configuration)
             XCTAssertEqual(rig.runner.card?.isStreaming, true)
         case .anotherVersion:
-            rig.runner.select(versionID: 0)
+            rig.runner.select(versionID: rig.runner.card?.selectedVersionID == 0 ? 1 : 0)
+            XCTAssertNotNil(rig.runner.card)
         case .quitPending:
             rig.delegate.setQuitPendingForTesting(true)
         case .terminating:
@@ -580,10 +698,15 @@ final class RefusedPasteTests: XCTestCase {
         }
     }
 
-    private func makeRunner(_ mac: FakeMac, textFields: FakeTextFieldAccess) -> RewriteRunner {
+    private func makeRunner(
+        _ mac: FakeMac,
+        textFields: FakeTextFieldAccess,
+        factory: (any RewriteProviderFactory)?
+    ) -> RewriteRunner {
         let system = mac.system
         return RewriteRunner(
-            factory: RewriteFactorySpy(provider: RewriteStreamSpy(deltas: [], holdsOpen: true)),
+            factory: factory
+                ?? RewriteFactorySpy(provider: RewriteStreamSpy(deltas: [], holdsOpen: true)),
             textFields: textFields,
             copy: { mac.write($0) },
             sendPasteCommand: { await Paste.pasteCommandAsync(system) },
@@ -597,10 +720,24 @@ final class RefusedPasteTests: XCTestCase {
         )
     }
 
-    private func makeRig(_ mac: FakeMac, chips: Bool = true, ownRunner: Bool = false) -> Rig {
+    private func makeRig(
+        _ mac: FakeMac,
+        chips: Bool = true,
+        ownRunner: Bool = false,
+        saved: Bool = false,
+        factory: (any RewriteProviderFactory)? = nil
+    ) -> Rig {
         let historyURL = directory.appendingPathComponent("history-\(UUID().uuidString).json")
+        let versions = RewriteSnapshot(
+            versions: [RewriteVersion(
+                id: 1, origin: .style("concise"), title: "Concise", text: Self.version
+            )],
+            selectedVersionID: 0
+        )
         HistoryStore.saveEntries(
-            [HistoryStore.Entry(text: Self.words, addedAt: Date())], to: historyURL, limit: 10
+            [HistoryStore.Entry(text: Self.words, addedAt: Date(), rewrite: saved ? versions : nil)],
+            to: historyURL,
+            limit: 10
         )
         var config = DotConfig.default
         config.autoPaste = true
@@ -631,10 +768,13 @@ final class RefusedPasteTests: XCTestCase {
         )
         delegate.suppressMenuRefreshForTesting(true)
         delegate.pasteSystem = mac.system
-        let runner = makeRunner(mac, textFields: fields)
+        let runner = makeRunner(mac, textFields: fields, factory: factory)
         if !ownRunner { delegate.setRewriteRunnerForTesting(runner) }
         delegate.installHUDActions()
-        let rig = Rig(delegate: delegate, hud: hud, runner: runner, mac: mac, microphone: microphone)
+        let rig = Rig(
+            delegate: delegate, hud: hud, runner: runner, mac: mac,
+            microphone: microphone, shown: Shown(hud)
+        )
         rigs.append(rig)
         return rig
     }
@@ -687,6 +827,16 @@ final class RefusedPasteTests: XCTestCase {
         await rig.delegate.pasteCheck?.value
     }
 
+    /// The title the card's header draws.
+    private func header(_ rig: Rig) -> String? {
+        guard case .transcript(_, let delivery, _, let destination) = rig.hud.debugModel.mode
+        else { return nil }
+        guard let card = rig.hud.debugModel.rewrite else {
+            return HUDHeader.title(delivery: delivery, destination: destination)
+        }
+        return HUDHeader.title(for: card, delivery: delivery, destination: destination)
+    }
+
     private func countLines() throws -> [[String: Any]] {
         try logLines().filter { $0["event"] as? String == "paste.counted" }
     }
@@ -701,9 +851,9 @@ final class RefusedPasteTests: XCTestCase {
         return destination
     }
 
+    /// The latest outcome the paste button showed, still up or not.
     private func feedback(_ rig: Rig) -> HUDActionOutcome? {
-        guard let feedback = rig.hud.debugModel.actionFeedback, feedback.action == .paste else { return nil }
-        return feedback.outcome
+        rig.shown.outcomes.last
     }
 
     private func logLines() throws -> [[String: Any]] {
