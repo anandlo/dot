@@ -8,8 +8,7 @@ import QuartzCore
 enum VisualizerPresenterClock: Sendable, Equatable {
     /// A timer of the thread's own, locked to the display's refreshes, which
     /// draws one frame just after each and shows it at once. This is the app's
-    /// clock: the display link calls late, a timer of the same priority rarely
-    /// does.
+    /// clock: the display link calls late, a strict timer rarely does.
     case refresh
     /// The refresh clock with no timer: a test calls
     /// ``VisualizerPresenterWorker/refreshFired(at:)``.
@@ -122,15 +121,24 @@ final class VisualizerMetalLayerHandle: @unchecked Sendable {
 /// documents as safe from any thread; adding and removing the source happen on
 /// the visualizer's thread alone.
 final class VisualizerWorkerDoorbell: @unchecked Sendable {
+    /// What the run loop does on a ring, after its wait ends.
+    private final class Answer {
+        let run: () -> Void
+        init(_ run: @escaping () -> Void) { self.run = run }
+    }
+
     private let runLoop: CFRunLoop
     private let source: CFRunLoopSource
+    /// Held for the source, which keeps no reference of its own.
+    private let answer: Answer
 
-    /// Adds a source to the calling thread's run loop whose only work is to end
-    /// the loop's wait.
-    init?() {
+    /// Adds a source to the calling thread's run loop that ends the loop's wait
+    /// and calls `answer` on that thread.
+    init?(answer: @escaping () -> Void = {}) {
+        self.answer = Answer(answer)
         var context = CFRunLoopSourceContext(
             version: 0,
-            info: nil,
+            info: Unmanaged.passUnretained(self.answer).toOpaque(),
             retain: nil,
             release: nil,
             copyDescription: nil,
@@ -138,7 +146,10 @@ final class VisualizerWorkerDoorbell: @unchecked Sendable {
             hash: nil,
             schedule: nil,
             cancel: nil,
-            perform: { _ in }
+            perform: { info in
+                guard let info else { return }
+                Unmanaged<Answer>.fromOpaque(info).takeUnretainedValue().run()
+            }
         )
         guard let source = CFRunLoopSourceCreate(kCFAllocatorDefault, 0, &context),
               let runLoop = CFRunLoopGetCurrent()
@@ -321,7 +332,13 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
     /// The refresh the clock is asking a second time for.
     private var askedAgain: Int?
     private var grid: VisualizerRefreshGrid?
-    private var refreshTimer: CFRunLoopTimer?
+    /// The refresh clock's wait, while it runs: a strict dispatch timer, which
+    /// rings the thread's run loop. The system puts off a run loop timer and
+    /// `mach_wait_until`, by about 2 ms on this thread on a desktop Mac and by
+    /// tens of milliseconds on a hosted runner, and a latency critical activity
+    /// did not change that.
+    private var alarm: (timer: any DispatchSourceTimer, bell: VisualizerWorkerDoorbell)?
+    private let alarmQueue = DispatchQueue(label: "dot.visualizer.clock", qos: .userInteractive)
     private var reports = VisualizerPresentationReports()
     /// The moments the refresh clock draws for. Kept when the clock stops, so
     /// the next one does not draw an earlier moment.
@@ -573,8 +590,11 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
     var debugNextWake: CFTimeInterval? { nextWake }
 
     func stopClock() {
-        if let refreshTimer { CFRunLoopTimerInvalidate(refreshTimer) }
-        refreshTimer = nil
+        if let alarm {
+            alarm.timer.cancel()
+            alarm.bell.uninstall()
+        }
+        alarm = nil
         grid = nil
         previousCallback = nil
         link?.invalidate()
@@ -656,22 +676,30 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
         phaseUnknown = true
         channel.statistics.resetCadence()
         guard options.clock == .refresh else { return }
-        // Repeats only so that it outlives its first shot; each shot sets the
-        // next.
-        let timer = CFRunLoopTimerCreateWithHandler(
-            kCFAllocatorDefault, CFAbsoluteTimeGetCurrent(), 1e9, 0, 0
-        ) { [weak self, trace = options.trace] timer in
-            autoreleasepool {
-                guard let next = self?.refreshFired(at: CACurrentMediaTime()) else { return }
-                CFRunLoopTimerSetNextFireDate(
-                    timer, CFAbsoluteTimeGetCurrent() + max(0, next - CACurrentMediaTime())
-                )
-            }
-            trace?(.returned(at: CACurrentMediaTime()))
+        guard let bell = VisualizerWorkerDoorbell(answer: { [weak self] in self?.alarmFired() }) else {
+            channel.state.withLock { $0.failure = "start_failed" }
+            return
         }
-        CFRunLoopTimerSetTolerance(timer, 0)
-        CFRunLoopAddTimer(CFRunLoopGetCurrent(), timer, .defaultMode)
-        refreshTimer = timer
+        // One shot: each firing schedules the next.
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: alarmQueue)
+        timer.setEventHandler { bell.ring() }
+        timer.schedule(deadline: .now(), leeway: .nanoseconds(0))
+        timer.activate()
+        alarm = (timer, bell)
+    }
+
+    private func alarmFired() {
+        autoreleasepool {
+            if let next = refreshFired(at: CACurrentMediaTime()) { setAlarm(at: next) }
+        }
+        options.trace?(.returned(at: CACurrentMediaTime()))
+    }
+
+    /// - Parameter moment: when to wake, on the media clock.
+    private func setAlarm(at moment: CFTimeInterval) {
+        alarm?.timer.schedule(
+            deadline: .now() + max(0, moment - CACurrentMediaTime()), leeway: .nanoseconds(0)
+        )
     }
 
     /// One wake-up of the refresh clock: draws at most one frame. A wake-up
@@ -772,11 +800,7 @@ final class VisualizerPresenterWorker: NSObject, CAMetalDisplayLinkDelegate {
         let soon = grid.moment(grid.index(at: now) + 1) + Self.wakeAfterRefresh
         guard soon < nextWake else { return }
         self.nextWake = soon
-        if let refreshTimer {
-            CFRunLoopTimerSetNextFireDate(
-                refreshTimer, CFAbsoluteTimeGetCurrent() + max(0, soon - CACurrentMediaTime())
-            )
-        }
+        setAlarm(at: soon)
     }
 
     /// Draws the frame of one wake-up.

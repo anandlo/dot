@@ -1034,6 +1034,35 @@ final class VisualizerPresenterRefreshClockTests: XCTestCase {
         }
     }
 
+    /// A paused clock is cancelled: it wakes the thread no more.
+    func testAPausedAppClockWakesNoMore() throws {
+        _ = try requirePresenterTestDevice()
+        _ = NSApplication.shared
+        let wakes = OSAllocatedUnfairLock(initialState: 0)
+        var environment = VisualizerPresenter.Environment()
+        environment.isOnScreen = { _ in true }
+        environment.maximumFramesPerSecond = { _ in 60 }
+        environment.refreshInterval = { _ in 1.0 / 60 }
+        environment.fallbackDelay = 3600
+        environment.presentationDelay = 3600
+        environment.trace = { event in
+            if case .returned = event { wakes.withLock { $0 += 1 } }
+        }
+        let presenter = VisualizerPresenter(reader: ScriptedVoice.liveReader, environment: environment)
+        defer { presenter.shutdown() }
+        let (window, view) = offscreenView()
+        defer { window.orderOut(nil) }
+        liveTake(presenter)
+        presenter.show(on: view)
+        XCTAssertTrue(spinMainRunLoop(upTo: 30) { wakes.withLock { $0 } > 5 }, "the clock never ran")
+        presenter.pause()
+        // Long enough for a wake-up that was already under way.
+        spinMainRunLoop(upTo: 0.2)
+        let paused = wakes.withLock { $0 }
+        spinMainRunLoop(upTo: 0.5)
+        XCTAssertEqual(wakes.withLock { $0 }, paused)
+    }
+
     /// A second ask that wakes after its refresh has passed leaves that refresh
     /// counted as without a drawable, not as one the thread slept through.
     func testASecondAskThatComesTooLateLeavesItsRefreshWithoutADrawable() throws {
