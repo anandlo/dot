@@ -49,6 +49,8 @@ struct VisualizerPresenterConfig: Sendable, Equatable {
     var backingScale: CGFloat = 2
     /// The fastest the display refreshes, in frames per second.
     var maximumFramesPerSecond = 120
+    /// The time from one refresh of that display to the next, in seconds.
+    var refreshInterval: CFTimeInterval = 1.0 / 60
     var visualizer: HUDVisualizer = .stretch
     var material: HUDMaterial = .black
     var reduceMotion = false

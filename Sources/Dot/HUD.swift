@@ -773,7 +773,7 @@ final class HUD {
     }
 
     /// Ends the visualizer's own thread for good, as the app quits: a live
-    /// take comes back to this thread, and the thread and its display link
+    /// take comes back to this thread, and the thread and its clock
     /// stop. Safe to call more than once and when no take is live.
     func shutDownVisualizerPresenter() {
         endVisualizerTake(keepingHandoff: false)
@@ -4201,7 +4201,7 @@ final class HUD {
 
     /// Hands a take back from the visualizer's thread that cannot show it.
     ///
-    /// A missing device, or a thread or display link that could not start,
+    /// A missing device, or a thread or clock that could not start,
     /// will not get better, so the process stops using the thread. A display
     /// that showed no frame in time falls back for this take only; three such
     /// takes in a row stop it too, and a take that shows a frame starts the
