@@ -111,7 +111,8 @@ final class HUDShellMotion {
         _ appearance: Appearance,
         to size: CGSize?,
         in scene: HUDEmergence.Scene,
-        now: CFTimeInterval
+        now: CFTimeInterval,
+        keepsContent: Bool = false
     ) {
         self.scene = scene
         current = appearance
@@ -123,8 +124,16 @@ final class HUDShellMotion {
             layout += 1
             leadsSize = true
             aim(at: size, snapping: arrives || appearance.fade != nil)
-            content = .waiting(layout: layout, since: now)
-            shell.place(hidden(input(appearance, scene).sample()), content: holder.backing)
+            let sample = input(appearance, scene).sample()
+            if keepsContent {
+                // The words on the card stay until the commit carrying the new
+                // layout replaces them, so there is no empty frame or fade from zero.
+                content = .resting
+                shell.place(sample, content: holder.backing)
+            } else {
+                content = .waiting(layout: layout, since: now)
+                shell.place(hidden(sample), content: holder.backing)
+            }
         }
         let score = HUDMotionScore(input(appearance, scene))
         shell.clip(true, holder.backing)
