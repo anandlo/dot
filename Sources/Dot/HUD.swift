@@ -984,7 +984,18 @@ final class HUD {
             elapsed: elapsed,
             destination: destination
         )
-        if !trimmed.isEmpty { leadCard(to: mode, size: cardSize) }
+        // When the working card still shows live words at full strength, keep
+        // them on the card while the shape leads and the transcript is laid
+        // out: the words are replaced in the commit that carries the new
+        // layout, with no empty frame and no fade from zero.
+        let keepsWords: Bool
+        if !trimmed.isEmpty, !reduceMotion, shellDraws, model.isVisible,
+           debugAppearanceAtRest, case .working = model.mode, !model.liveText.isEmpty {
+            keepsWords = true
+        } else {
+            keepsWords = false
+        }
+        if !trimmed.isEmpty { leadCard(to: mode, size: cardSize, keepsWords: keepsWords) }
         endInlineEditing()
         model.transcriptIdentity += 1
         isPreviewingVisualizer = false
@@ -1006,7 +1017,7 @@ final class HUD {
         // A rewrite belongs to the take that carried it, so a new transcript
         // starts with no layer. The runner sets it once the card is up.
         model.rewrite = nil
-        setMode(mode, size: cardSize)
+        setMode(mode, size: cardSize, keepsWords: keepsWords)
         present()
         let effectiveDwell = delivery == .pasted ? min(dwellSeconds, 3.5) : dwellSeconds
         startDwelling(duration: effectiveDwell)
@@ -1920,7 +1931,7 @@ final class HUD {
     /// - Parameters:
     ///   - mode: the card that is about to be shown.
     ///   - size: its size.
-    private func leadCard(to mode: HUDMode, size: CGSize) {
+    private func leadCard(to mode: HUDMode, size: CGSize, keepsWords: Bool = false) {
         // After the commit below, so that emptying cannot delay the shape.
         defer { if keepsClosingContent { emptyCard() } }
         guard model.material == .black, shellAllowed, !model.isVisible || !Self.sameKind(mode, model.mode) else { return }
@@ -1933,11 +1944,18 @@ final class HUD {
         }
         guard shellDraws, let scene = placement?.scene else { return }
         aimAppearanceAtRest()
-        contentSpring.snap(to: 0)
-        contentSpring.to(target: 1, duration: 0.34, bounce: 0.10)
+        if keepsWords {
+            contentSpring.snap(to: 1)
+        } else {
+            contentSpring.snap(to: 0)
+            contentSpring.to(target: 1, duration: 0.34, bounce: 0.10)
+        }
         panel.rejoinDesktops("hud")
         if !panel.isVisible { orderPanelIn() }
-        shellMotion.lead(shellAppearance(), to: size, in: scene, now: now)
+        shellMotion.lead(
+            shellAppearance(), to: size, in: scene, now: now,
+            keepsContent: keepsWords
+        )
         ledAt = now
         CATransaction.flush()
     }
@@ -4325,7 +4343,7 @@ final class HUD {
     /// Moves the card to a state, restarting the content reveal when the kind
     /// of card changes. The clock of the recording card only changes text, so
     /// it does not restart anything.
-    private func setMode(_ mode: HUDMode, size: CGSize) {
+    private func setMode(_ mode: HUDMode, size: CGSize, keepsWords: Bool = false) {
         if case .transcript = mode {} else { endInlineEditing() }
         let changed = !Self.sameKind(mode, model.mode)
         var wasTranscript = false
@@ -4372,7 +4390,7 @@ final class HUD {
                 }
             }
         }
-        guard changed, !goesOnWithWords else { return }
+        guard changed, !goesOnWithWords, !keepsWords else { return }
         contentSpring.snap(to: 0)
         contentSpring.to(target: 1, duration: 0.34, bounce: 0.10)
         if reduceMotion {
