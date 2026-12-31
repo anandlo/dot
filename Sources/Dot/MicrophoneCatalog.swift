@@ -909,6 +909,35 @@ enum CoreAudioInput {
         )
     }
 
+    /// The device's own input stream format, on stream element 1 with the main
+    /// element as a fallback.
+    static func halDeviceStreamFormat(
+        _ device: AudioDeviceID
+    ) throws(AudioHALError) -> AudioStreamBasicDescription {
+        let elements: [AudioObjectPropertyElement] = [1, kAudioObjectPropertyElementMain]
+        var lastStatus: OSStatus = noErr
+        for element in elements {
+            var address = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyStreamFormat,
+                mScope: kAudioObjectPropertyScopeInput,
+                mElement: element
+            )
+            var description = AudioStreamBasicDescription()
+            var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+            let status = AudioObjectGetPropertyData(
+                AudioObjectID(device), &address, 0, nil, &size, &description
+            )
+            if status == noErr, description.mSampleRate > 0, description.mChannelsPerFrame > 0 {
+                return description
+            }
+            lastStatus = status
+        }
+        throw AudioHALError(
+            operation: "AudioObjectGetPropertyData:kAudioDevicePropertyStreamFormat",
+            status: lastStatus
+        )
+    }
+
     static func halBufferFrameSizeRange(
         _ device: AudioDeviceID
     ) throws(AudioHALError) -> AudioValueRange {

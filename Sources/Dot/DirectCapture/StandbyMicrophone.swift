@@ -171,7 +171,7 @@ final class StandbyMicrophone: @unchecked Sendable {
                 concernsEngine = borrowedTarget?.stream == stream
             case .serviceRestarted:
                 concernsEngine = true
-            case .deviceList:
+            case .deviceList, .deviceInputStreamFormat, .deviceNominalSampleRate:
                 concernsEngine = false
             }
             if concernsEngine { handler() }

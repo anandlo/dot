@@ -690,6 +690,7 @@ final class CaptureSession: @unchecked Sendable {
     }
 
     private let makeEngine: @Sendable () -> CaptureEngine
+    private let makeChosenEngine: (@Sendable (String?) -> CaptureEngine?)?
     private let readDeviceUID: @Sendable (CaptureEngine) -> String?
     private let now: @Sendable () -> TimeInterval
     let queue: DispatchQueue
@@ -833,17 +834,24 @@ final class CaptureSession: @unchecked Sendable {
     private let enginePause: @Sendable () -> Void
     private let retiredLock = NSLock()
     private var retired = false
+    /// Ends a chosen input's start that waits for its first callback.
+    private var wakeStart: (@Sendable () -> Void)?
 
     /// Marks this input's take as over: an open still under way makes no other
-    /// engine. Called from any thread.
+    /// engine, and a waiting start ends at once. Called from any thread.
     func retire() {
-        retiredLock.withLock { retired = true }
+        let wake = retiredLock.withLock { () -> (@Sendable () -> Void)? in
+            retired = true
+            return wakeStart
+        }
+        wake?()
     }
 
     private var isRetired: Bool { retiredLock.withLock { retired } }
 
     init(
         makeEngine: @escaping @Sendable () -> CaptureEngine,
+        makeChosenEngine: (@Sendable (String?) -> CaptureEngine?)? = nil,
         readDeviceUID: @escaping @Sendable (CaptureEngine) -> String?,
         now: @escaping @Sendable () -> TimeInterval = { CACurrentMediaTime() },
         afterAdmission: (@Sendable () -> Void)? = nil,
@@ -860,6 +868,7 @@ final class CaptureSession: @unchecked Sendable {
         self.enginePause = enginePause
         self.logWarning = logWarning
         self.makeEngine = makeEngine
+        self.makeChosenEngine = makeChosenEngine
         self.readDeviceUID = readDeviceUID
         self.now = now
         self.queue = DispatchQueue(
@@ -934,6 +943,15 @@ final class CaptureSession: @unchecked Sendable {
         }
     }
 
+    /// The engine for the next start of this session.
+    ///
+    /// A chosen input that the direct path can open gets its own IOProc on the
+    /// device, instead of an `AVAudioEngine` AUHAL whose stream format was read
+    /// from the default device before the selection.
+    private func nextEngine() -> CaptureEngine {
+        makeChosenEngine.flatMap { $0(requestedDeviceUID) } ?? makeEngine()
+    }
+
     /// Opens the engine, installs the tap and starts the input.
     ///
     /// An engine that raises is dropped, and a new one reads the format again.
@@ -967,7 +985,7 @@ final class CaptureSession: @unchecked Sendable {
         rejectionEpisode = nil
         rejectionStartedAt = nil
         deviceStart = 0
-        var engine = override ?? makeEngine()
+        var engine = override ?? nextEngine()
         let deadline = now() + Self.openSeconds
         var refused: [Double]?
         while true {
@@ -987,7 +1005,7 @@ final class CaptureSession: @unchecked Sendable {
                 guard !isRetired else { throw RecorderError.noInputDevice }
                 log(raised, asked: askedRate, device: rate)
                 guard now() < deadline else { throw RecorderError.microphoneUnsettled }
-                engine = makeEngine()
+                engine = nextEngine()
             }
         }
     }
@@ -1006,7 +1024,7 @@ final class CaptureSession: @unchecked Sendable {
         deviceUID: String?,
         refused: inout [Double]?
     ) throws {
-        guard !(engine is DirectCaptureEngine),
+        guard !(engine is DirectCaptureEngine), !(engine is DirectChosenEngine),
               let deviceUID, let device = deviceRate(deviceUID), device != format.sampleRate,
               refused != [format.sampleRate, device]
         else { return }
@@ -1199,6 +1217,14 @@ final class CaptureSession: @unchecked Sendable {
     /// property of the audio unit, not of the configuration, because the device can
     /// change while the take is running.
     private func start(_ engine: CaptureEngine) throws {
+        if let chosen = engine as? DirectChosenEngine {
+            let isOver = retiredLock.withLock { () -> Bool in
+                wakeStart = { chosen.cancelStart() }
+                return retired
+            }
+            if isOver { chosen.cancelStart() }
+        }
+        defer { retiredLock.withLock { wakeStart = nil } }
         try engine.start()
         // The samples the take had accepted before this start are the only ones
         // that can make it a take on two devices. The frames this start emitted
@@ -1438,7 +1464,7 @@ final class CaptureSession: @unchecked Sendable {
                 // The stop queued behind this collects what the take holds.
                 guard !isRetired else { return .unchanged }
                 log(raised, asked: format.sampleRate, device: rate)
-                let next = makeEngine()
+                let next = nextEngine()
                 self.engine = next
                 noteEngine(next)
                 guard now() < deadline else {
@@ -1507,7 +1533,7 @@ final class CaptureSession: @unchecked Sendable {
         }
         direct.stop()
         direct.reset()
-        let replacement = makeEngine()
+        let replacement = nextEngine()
         engine = replacement
         noteEngine(replacement)
         if let requestedDeviceUID {
@@ -1557,9 +1583,7 @@ final class CaptureSession: @unchecked Sendable {
         }
         let sameFormat = processor?.inputFormat.isEqual(format) ?? false
         let previousRate = processor?.inputFormat.sampleRate ?? format.sampleRate
-        if let direct = engine as? DirectCaptureEngine {
-            direct.finishInput()
-        }
+        engine.finishInput()
         gate?.suspend()
         if engine.isRunning { engine.stop() }
         if tapInstalled {
@@ -1965,6 +1989,9 @@ final class Recorder {
     struct Environment: Sendable {
         /// Builds the engine one take records with.
         var makeEngine: @Sendable () -> CaptureEngine
+        /// Builds a direct IOProc engine for a chosen input, or nil when that
+        /// device has to use `AVAudioEngine`.
+        var makeChosenEngine: (@Sendable (String?) -> CaptureEngine?)? = nil
         /// Whether the app may use the microphone right now.
         var isAuthorized: @Sendable () -> Bool
         /// Hands a start's answer to the main actor.
@@ -2035,6 +2062,7 @@ final class Recorder {
         /// The engine and the permission of the running app.
         static let live = Environment(
             makeEngine: { LiveCaptureEngine() },
+            makeChosenEngine: { DirectChosenEngine.live(uid: $0) },
             isAuthorized: { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized },
             deliver: { MainThreadTick.run($0) },
             directCapture: DirectCaptureRuntime.shared
@@ -2312,6 +2340,7 @@ final class Recorder {
         let makeEngine = environment.makeEngine
         return CaptureSession(
             makeEngine: { makeEngine() },
+            makeChosenEngine: environment.makeChosenEngine,
             readDeviceUID: environment.openedDeviceUID,
             now: environment.now,
             afterAdmission: environment.afterAdmission,

@@ -717,6 +717,70 @@ final class DirectCaptureTests: XCTestCase {
         XCTAssertEqual(harness.hardware.createCount, harness.hardware.destroyCount)
     }
 
+    /// The deterministic form of `testDirectRouteRestartReinstallsTheTakeOnTheSameFormat`:
+    /// hold the restarted consumer's first-callback report, emit segment B, call
+    /// Stop while `start()` still waits, then open the report gate. Every sample
+    /// A + partial + B must reach the take.
+    func testStopDuringRestartWithFirstCallbackHeldKeepsSegmentB() async throws {
+        let harness = DirectCaptureHarness()
+        harness.warm()
+        let box = ReportBox()
+        harness.recorder.start(deviceUID: nil) { box.set($0) }
+        await assertEventually({ harness.hardware.startCount == 1 }, "the direct IOProc never started")
+        let segmentA = tone(frequency: 440, frames: 4_800, rate: 48_000)
+        let partial = tone(frequency: 330, frames: 1_000, rate: 48_000)
+        let segmentB = tone(frequency: 660, frames: 4_800, rate: 48_000)
+        let wake = 480
+        harness.hardware.emitRunning(Array(segmentA[..<wake]))
+        await assertEventually({ box.report != nil }, "the direct start did not answer")
+        guard case .success? = box.report?.result else {
+            return XCTFail("the direct start failed: \(String(describing: box.report))")
+        }
+        harness.hardware.emitRunning(Array(segmentA[wake...]))
+        await assertEventually({ harness.recorder.sampleCount > 0 }, "no audio arrived before the route change")
+        let expectedBeforeRestart = try pcm16(
+            zeroingFirst30ms(segmentA, rate: 48_000) + partial,
+            rate: 48_000
+        )
+        let expectedAfterRestart = try pcm16(segmentB, rate: 48_000)
+        harness.hardware.emitRunning(partial)
+
+        let gate = DispatchSemaphore(value: 0)
+        let armed = LockedFlag()
+        DirectCaptureEngine.beforeFirstCallbackReportForTesting = {
+            guard armed.testAndSet() else { return }
+            gate.wait()
+        }
+        defer { DirectCaptureEngine.beforeFirstCallbackReportForTesting = nil }
+        harness.hardware.trigger(.ioStoppedAbnormally(1))
+        await assertEventually(
+            { harness.hardware.startCount >= 2 }, "the direct engine did not restart", timeout: 3
+        )
+        // A sub-block wake reaches the restarted consumer's first-callback
+        // report while start() is still waiting; the rest of segment B follows.
+        let segmentBWake = Array(segmentB[..<wake])
+        let segmentBRest = Array(segmentB[wake...])
+        harness.hardware.emitRunning(segmentBWake)
+        await assertEventually(
+            { armed.value }, "the restarted consumer did not reach the callback report", timeout: 3
+        )
+        harness.hardware.emitRunning(segmentBRest)
+        let claim = harness.recorder.claimStop()
+        gate.signal()
+        guard let claim, case .drained(let recording) = await claim.result else {
+            return XCTFail("the stop claim did not drain the take")
+        }
+        harness.recorder.drainForDirectCaptureTests()
+        harness.standby.flush()
+        XCTAssertEqual(
+            recording.samples,
+            expectedBeforeRestart + expectedAfterRestart,
+            "a restart lost, duplicated or reordered the partial block"
+        )
+        harness.finish()
+        XCTAssertEqual(harness.hardware.createCount, harness.hardware.destroyCount)
+    }
+
     func testDirectRouteFormatChangeMovesTheTakeToTheEngineWithExactSamples() async throws {
         let harness = DirectCaptureHarness()
         harness.warm()

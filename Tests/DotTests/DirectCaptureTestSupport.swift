@@ -29,6 +29,7 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         let property: AudioHardwareProperty
         let queue: DispatchQueue
         let handler: @Sendable () -> Void
+        let serial: Int
     }
 
     private let lock = NSLock()
@@ -49,6 +50,8 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
 
     // Counters and the handles they belong to.
     private var createCountStorage = 0
+    private var createByDevice: [AudioDeviceID: Int] = [:]
+    private var destroyByDevice: [AudioDeviceID: Int] = [:]
     private var createAttemptsStorage = 0
     private var destroyCountStorage = 0
     private var destroyAttemptsStorage = 0
@@ -65,6 +68,27 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         return createCountStorage
     }
 
+    /// How many IOProcs were created on one device.
+    func createCount(for device: AudioDeviceID) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return createByDevice[device, default: 0]
+    }
+
+    /// How many IOProcs were destroyed on one device.
+    func destroyCount(for device: AudioDeviceID) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return destroyByDevice[device, default: 0]
+    }
+
+    /// How many IOProcs are currently running on one device.
+    func runningProcCount(for device: AudioDeviceID) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return runningSerials.filter { procs[$0]?.handle.device == device }.count
+    }
+
     var createAttempts: Int {
         lock.lock()
         defer { lock.unlock() }
@@ -75,6 +99,13 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return destroyCountStorage
+    }
+
+    /// Suppresses the first `count` IOProc starts of `device`, not later ones.
+    func suppressFirstStarts(_ count: Int, device: AudioDeviceID) {
+        lock.lock()
+        silentStartsLeft[device] = count
+        lock.unlock()
     }
 
     var startCount: Int {
@@ -142,7 +173,21 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
     var failTransportByDevice: [AudioDeviceID: AudioHALError] = [:]
     var failInputStreams: AudioHALError?
     var failStreamFormat: AudioHALError?
+    var failDeviceStreamFormat: AudioHALError?
     var failBufferFrameSize: AudioHALError?
+    /// Flips a device's format when a chosen input is selected or its IOProc
+    /// starts, standing in for the AirPods' 48 kHz to 24 kHz microphone switch.
+    var formatOnSelection: [AudioDeviceID: AudioStreamBasicDescription] = [:]
+    var formatOnIOProcStart: [AudioDeviceID: AudioStreamBasicDescription] = [:]
+    /// How long after `AudioDeviceStart` `formatOnIOProcStart` takes effect;
+    /// the format listeners fire at that moment.
+    var formatOnIOProcStartDelay: TimeInterval = 0
+    /// Fires the format listeners when a device's stream format changes.
+    var triggerFormatListenersOnChange = false
+    /// Suppresses the first `n` IO callback deliveries per started IOProc.
+    var silentStarts: [AudioDeviceID: Int] = [:]
+    private var silentStartsRemaining: [Int: Int] = [:]
+    private var silentStartsLeft: [AudioDeviceID: Int] = [:]
     /// Makes `addListener` fail for one property, once or on every call.
     var failAddListener: AudioHALError?
     var failAddListenerOnce = false
@@ -154,10 +199,53 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
     /// Called after a HAL call returns, outside the fake's lock. A test uses it
     /// to inject a route change at one exact step of a start.
     var onCall: (@Sendable (String) -> Void)?
+    /// Fired once, right after the first sink write of the next started IOProc.
+    /// A test uses it to deliver a listener event between the first callback
+    /// and the end of an engine's `start()`.
+    private var firstSinkWriteHook: (@Sendable () -> Void)?
+    func setFirstSinkWriteHook(_ hook: @escaping @Sendable () -> Void) {
+        lock.lock()
+        firstSinkWriteHook = hook
+        lock.unlock()
+    }
+    private func fireFirstSinkWriteHook() {
+        lock.lock()
+        let hook = firstSinkWriteHook
+        firstSinkWriteHook = nil
+        lock.unlock()
+        hook?()
+    }
+    /// When set, handlers already queued by `trigger` wait on this gate before
+    /// running, so a test can remove the listener before its block executes.
+    private var queuedListenerGate: DispatchSemaphore?
+    private var deliveredQueuedListenersStorage = 0
+    private var queuedListenersStorage = 0
+    func holdQueuedListeners(on gate: DispatchSemaphore) {
+        lock.lock()
+        queuedListenerGate = gate
+        lock.unlock()
+    }
+    func clearQueuedListenerHold() {
+        lock.lock()
+        queuedListenerGate = nil
+        lock.unlock()
+    }
+    var deliveredQueuedListeners: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return deliveredQueuedListenersStorage
+    }
+
+    /// How many handlers `trigger` has queued so far.
+    var queuedListenerBlocks: Int { lock.withLock { queuedListenersStorage } }
 
     // What a start does by itself, the way a device delivers a first block.
     var autoEmitFrames = 0
     var autoEmitValue: Float = 0
+    /// Exact samples the next `AudioDeviceStart` delivers, when set.
+    var autoEmitSamples: [Float]?
+    /// Keeps `autoEmitSamples` for every start, not just the next one.
+    var autoEmitRepeat = false
     /// How long `AudioDeviceStart` takes to return.
     var startDelay: TimeInterval = 0
     /// How long after that return the first block arrives.
@@ -256,6 +344,13 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Clears the hook under the fake's lock, safe from inside a hook.
+    func clearOnCall() {
+        lock.lock()
+        onCall = nil
+        lock.unlock()
+    }
+
     private func fireHook(_ name: String) {
         lock.lock()
         let hook = onCall
@@ -341,13 +436,35 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         }
     }
 
+    private static func formatsDiffer(
+        _ lhs: [AudioStreamID: AudioStreamBasicDescription]?,
+        _ rhs: [AudioStreamID: AudioStreamBasicDescription]?
+    ) -> Bool {
+        guard let lhs, let rhs else { return lhs != nil || rhs != nil }
+        guard lhs.keys == rhs.keys else { return true }
+        return lhs.contains { stream, format in
+            guard let other = rhs[stream] else { return true }
+            return format.mFormatID != other.mFormatID
+                || format.mFormatFlags != other.mFormatFlags
+                || format.mSampleRate != other.mSampleRate
+                || format.mChannelsPerFrame != other.mChannelsPerFrame
+                || format.mBitsPerChannel != other.mBitsPerChannel
+                || format.mBytesPerFrame != other.mBytesPerFrame
+                || format.mFramesPerPacket != other.mFramesPerPacket
+        }
+    }
+
     func updateDevice(_ id: AudioDeviceID, _ change: (inout FakeAudioDevice) -> Void) {
         lock.lock()
+        let before = devices[id]?.formats
         if var device = devices[id] {
             change(&device)
             devices[id] = device
         }
+        let changed = Self.formatsDiffer(before, devices[id]?.formats)
+        let notify = triggerFormatListenersOnChange && changed
         lock.unlock()
+        if notify { fireFormatListeners(id) }
     }
 
     func setDefaultDevice(_ id: AudioDeviceID?) {
@@ -358,11 +475,24 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
 
     func setFormat(_ format: AudioStreamBasicDescription, forStream stream: AudioStreamID) {
         lock.lock()
+        var changed: [AudioDeviceID] = []
         for (id, var device) in devices where device.streams.contains(stream) {
+            if let current = device.formats[stream],
+               current.mFormatID != format.mFormatID
+                    || current.mFormatFlags != format.mFormatFlags
+                    || current.mSampleRate != format.mSampleRate
+                    || current.mChannelsPerFrame != format.mChannelsPerFrame
+                    || current.mBitsPerChannel != format.mBitsPerChannel {
+                changed.append(id)
+            }
             device.formats[stream] = format
             devices[id] = device
         }
+        let notify = triggerFormatListenersOnChange
         lock.unlock()
+        if notify {
+            for id in changed { fireFormatListeners(id) }
+        }
     }
 
     /// Waits until at least `count` IOProc starts have happened.
@@ -391,6 +521,12 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         return procs.count
     }
 
+    var liveProcSnapshot: [(serial: Int, device: AudioDeviceID, running: Bool)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return procs.values.map { ($0.handle.serial, $0.handle.device, $0.running) }.sorted { $0.serial < $1.serial }
+    }
+
     func stopSnapshot() -> (create: Int, destroy: Int, start: Int, stop: Int) {
         lock.lock()
         defer { lock.unlock() }
@@ -403,8 +539,20 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
     /// the listeners of that device and its streams, as the HAL does.
     func trigger(_ property: AudioHardwareProperty) {
         let matching = takeListeners(for: property)
+        let gate: DispatchSemaphore? = lock.withLock {
+            queuedListenersStorage += matching.count
+            return queuedListenerGate
+        }
         for listener in matching {
-            listener.queue.async { listener.handler() }
+            // The handler is kept by the queued block even after removeListener
+            // forgets the registration, as a real HAL's already-queued block is.
+            listener.queue.async {
+                gate?.wait()
+                listener.handler()
+                self.lock.lock()
+                self.deliveredQueuedListenersStorage += 1
+                self.lock.unlock()
+            }
         }
     }
 
@@ -415,6 +563,26 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         for listener in matching {
             listener.queue.sync { listener.handler() }
         }
+    }
+
+    private func applyFormatFlip(device: AudioDeviceID, format: AudioStreamBasicDescription) {
+        lock.lock()
+        var changed = false
+        if let stream = devices[device]?.streams.first {
+            let current = devices[device]?.formats[stream]
+            changed = current?.mSampleRate != format.mSampleRate
+                || current?.mFormatFlags != format.mFormatFlags
+                || current?.mChannelsPerFrame != format.mChannelsPerFrame
+            devices[device]?.formats[stream] = format
+        }
+        lock.unlock()
+        if changed { fireFormatListeners(device) }
+    }
+
+    /// Signs the two listeners a HAL format change wakes.
+    func fireFormatListeners(_ device: AudioDeviceID) {
+        trigger(.deviceInputStreamFormat(device))
+        trigger(.deviceNominalSampleRate(device))
     }
 
     private func takeListeners(for property: AudioHardwareProperty) -> [Listener] {
@@ -443,7 +611,9 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         streams: Set<AudioStreamID>
     ) -> Bool {
         switch property {
-        case .deviceAlive(let other), .deviceStreams(let other), .ioStoppedAbnormally(let other):
+        case .deviceAlive(let other), .deviceStreams(let other),
+             .deviceInputStreamFormat(let other), .deviceNominalSampleRate(let other),
+             .ioStoppedAbnormally(let other):
             return other == id
         case .streamVirtualFormat(let stream):
             return streams.contains(stream)
@@ -462,11 +632,80 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         interleaved: Bool = false
     ) {
         lock.lock()
-        let sinks = runningSerials.compactMap { procs[$0]?.sink }
+        let entries = runningSerials.compactMap { serial -> (Int, AudioInputSink)? in
+            guard let record = procs[serial] else { return nil }
+            return (serial, record.sink)
+        }
+        var toSuppress: [Int] = []
+        for (serial, _) in entries {
+            if let remaining = silentStartsRemaining[serial], remaining > 0 {
+                silentStartsRemaining[serial] = remaining - 1
+                toSuppress.append(serial)
+            }
+        }
+        lock.unlock()
+        for (serial, sink) in entries where !toSuppress.contains(serial) {
+            ioQueue.sync {
+                Self.deliver(sink, samples: samples, channels: channels, interleaved: interleaved)
+            }
+        }
+    }
+
+    /// Puts samples into the running IOProcs of one device only.
+    func emitRunning(
+        _ samples: [Float],
+        to device: AudioDeviceID,
+        channels: Int = 1,
+        interleaved: Bool = false
+    ) {
+        lock.lock()
+        let entries = runningSerials.compactMap { serial -> (Int, AudioInputSink)? in
+            guard let record = procs[serial], record.handle.device == device else { return nil }
+            return (serial, record.sink)
+        }
+        var toSuppress: [Int] = []
+        for (serial, _) in entries {
+            if let remaining = silentStartsRemaining[serial], remaining > 0 {
+                silentStartsRemaining[serial] = remaining - 1
+                toSuppress.append(serial)
+            }
+        }
+        lock.unlock()
+        for (serial, sink) in entries where !toSuppress.contains(serial) {
+            ioQueue.sync {
+                Self.deliver(sink, samples: samples, channels: channels, interleaved: interleaved)
+            }
+        }
+    }
+
+    /// Puts signed 16-bit integer samples into the running IOProcs of one device.
+    func emitInt16(_ samples: [Int16], to device: AudioDeviceID) {
+        lock.lock()
+        let sinks = runningSerials.compactMap { serial -> AudioInputSink? in
+            guard let record = procs[serial], record.handle.device == device else { return nil }
+            return record.sink
+        }
         lock.unlock()
         for sink in sinks {
             ioQueue.sync {
-                Self.deliver(sink, samples: samples, channels: channels, interleaved: interleaved)
+                let byteCount = MemoryLayout<AudioBufferList>.size + MemoryLayout<AudioBuffer>.size
+                let raw = UnsafeMutableRawPointer.allocate(
+                    byteCount: byteCount, alignment: MemoryLayout<AudioBufferList>.alignment
+                )
+                raw.initializeMemory(as: UInt8.self, repeating: 0, count: byteCount)
+                let header = raw.bindMemory(to: AudioBufferList.self, capacity: 1)
+                header.pointee.mNumberBuffers = 1
+                let list = UnsafeMutableAudioBufferListPointer(header)
+                let data = UnsafeMutablePointer<Int16>.allocate(capacity: samples.count)
+                data.initialize(from: samples, count: samples.count)
+                list[0] = AudioBuffer(
+                    mNumberChannels: 1,
+                    mDataByteSize: UInt32(samples.count * MemoryLayout<Int16>.size),
+                    mData: UnsafeMutableRawPointer(data)
+                )
+                sink.write(UnsafePointer(header))
+                data.deallocate()
+                raw.deallocate()
             }
         }
     }
@@ -568,6 +807,9 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         lock.lock()
         let error = failTranslate
         let found = devices.values.first { $0.uid == uid }?.id
+        if let found, let flip = formatOnSelection[found], let stream = devices[found]?.streams.first {
+            devices[found]?.formats[stream] = flip
+        }
         lock.unlock()
         if let error { throw error }
         fireHook("deviceID")
@@ -633,6 +875,19 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         return found ?? AudioStreamBasicDescription()
     }
 
+    func deviceStreamFormat(_ device: AudioDeviceID) throws(AudioHALError) -> AudioStreamBasicDescription {
+        noteCall("deviceStreamFormat")
+        lock.lock()
+        let error = failDeviceStreamFormat
+        let found = devices[device].flatMap { device in
+            device.streams.first.flatMap { device.formats[$0] }
+        }
+        lock.unlock()
+        if let error { throw error }
+        fireHook("deviceStreamFormat")
+        return found ?? AudioStreamBasicDescription()
+    }
+
     func bufferFrameSizeRange(_ device: AudioDeviceID) throws(AudioHALError) -> AudioValueRange {
         noteCall("bufferFrameSizeRange")
         lock.lock()
@@ -657,6 +912,7 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         let handle = AudioIOProcHandle(device: device, serial: serial, identifier: nil)
         procs[serial] = Proc(handle: handle, sink: sink, running: false, hasRun: false)
         createCountStorage += 1
+        createByDevice[device, default: 0] += 1
         lastCreatedSerialStorage = serial
         lock.unlock()
         fireHook("createIOProc")
@@ -679,9 +935,10 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         lock.unlock()
         if let error { throw error }
         lock.lock()
-        if procs.removeValue(forKey: proc.serial) != nil {
+        if let removed = procs.removeValue(forKey: proc.serial) {
             runningSerials.remove(proc.serial)
             destroyCountStorage += 1
+            destroyByDevice[removed.handle.device, default: 0] += 1
         }
         lock.unlock()
     }
@@ -735,8 +992,17 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         procs[proc.serial] = record
         runningSerials.insert(proc.serial)
         startCountStorage += 1
-        let frames = autoEmitFrames
-        let value = autoEmitValue
+        let flip = formatOnIOProcStart[proc.device]
+        let flipDelay = formatOnIOProcStartDelay
+        var silent = 0
+        if let left = silentStartsLeft[proc.device], left > 0 {
+            silent = silentStarts[proc.device] ?? 0
+            silentStartsLeft[proc.device] = left - 1
+        }
+        if silent > 0 { silentStartsRemaining[proc.serial] = silent }
+        let frames = (silentStartsRemaining[proc.serial] ?? 0) > 0 ? 0 : autoEmitFrames
+        let samples = autoEmitSamples ?? [Float](repeating: autoEmitValue, count: frames)
+        if !autoEmitRepeat { autoEmitSamples = nil }
         let emitDelay = autoEmitDelay
         let sink = record.sink
         lock.unlock()
@@ -746,16 +1012,26 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         startCondition.broadcast()
         startCondition.unlock()
         fireHook("startIOProc")
-        guard frames > 0 else { return }
-        let samples = [Float](repeating: value, count: frames)
+        if let flip {
+            if flipDelay > 0 {
+                ioQueue.asyncAfter(deadline: .now() + flipDelay) {
+                    self.applyFormatFlip(device: proc.device, format: flip)
+                }
+            } else {
+                applyFormatFlip(device: proc.device, format: flip)
+            }
+        }
+        guard !samples.isEmpty else { return }
         if emitDelay > 0 {
             ioQueue.asyncAfter(deadline: .now() + emitDelay) {
                 Self.deliver(sink, samples: samples, channels: 1, interleaved: false)
+                self.fireFirstSinkWriteHook()
             }
         } else {
             ioQueue.sync {
                 Self.deliver(sink, samples: samples, channels: 1, interleaved: false)
             }
+            fireFirstSinkWriteHook()
         }
     }
 
@@ -801,11 +1077,12 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         lock.unlock()
     }
 
+    @discardableResult
     func addListener(
         property: AudioHardwareProperty,
         queue: DispatchQueue,
         handler: @escaping @Sendable () -> Void
-    ) throws(AudioHALError) {
+    ) throws(AudioHALError) -> AudioListenerRegistration {
         noteCall("addListener:\(property)")
         lock.lock()
         let delay = addListenerDelay
@@ -823,9 +1100,25 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         }
         nextListenerSerial += 1
         let serial = nextListenerSerial
-        listeners[serial] = Listener(property: property, queue: queue, handler: handler)
+        listeners[serial] = Listener(
+            property: property, queue: queue, handler: handler, serial: serial
+        )
         lock.unlock()
         fireHook("addListener:\(property)")
+        return AudioListenerRegistration(serial: serial)
+    }
+
+    func removeListener(_ registration: AudioListenerRegistration) {
+        lock.lock()
+        listeners.removeValue(forKey: registration.serial)
+        lock.unlock()
+    }
+
+    /// How many listeners are registered right now.
+    var listenerCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return listeners.count
     }
 }
 
@@ -1279,6 +1572,7 @@ final class DirectCaptureHarness {
         afterHandle: (@Sendable () -> Void)? = nil,
         beforeMove: (@Sendable () -> Void)? = nil,
         makeEngine: (@Sendable () -> CaptureEngine)? = nil,
+        makeChosenEngine: (@Sendable (String?) -> CaptureEngine?)? = nil,
         enginePause: @escaping @Sendable () -> Void = { Thread.sleep(forTimeInterval: 0.02) },
         deviceRate: @escaping @Sendable (String?) -> Double? = { _ in nil }
     ) {
@@ -1308,6 +1602,7 @@ final class DirectCaptureHarness {
         self.previousCatalog = previousCatalog
         self.recorder = Recorder(environment: Recorder.Environment(
             makeEngine: makeEngine ?? { fallback },
+            makeChosenEngine: makeChosenEngine,
             isAuthorized: authorized,
             deliver: deliver,
             logWarning: { event, fields in log.record(event, fields) },
@@ -1351,6 +1646,12 @@ final class HitCounter: @unchecked Sendable {
     func increment() {
         lock.lock()
         count += 1
+        lock.unlock()
+    }
+
+    func set(_ value: Int) {
+        lock.lock()
+        count = value
         lock.unlock()
     }
 
