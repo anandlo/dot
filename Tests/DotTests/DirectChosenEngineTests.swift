@@ -1401,7 +1401,11 @@ final class DirectChosenEngineTests: XCTestCase {
     func testRandomisedEventOrdersNeverLeaveARunningTakeWithoutSound() async throws {
         let (_, restore) = try openTempLog()
         defer { restore() }
-        try await Task.detached { try Self.playRandomTakes() }.value
+        try await withCheckedThrowingContinuation { (played: CheckedContinuation<Void, Error>) in
+            DispatchQueue.global().async {
+                played.resume(with: Result { try Self.playRandomTakes() })
+            }
+        }
     }
 
     private nonisolated static func playRandomTakes() throws {
