@@ -155,15 +155,23 @@ final class AirPodsTakeOverTests: XCTestCase {
         }
     }
 
+    /// Plays both devices until the take has moved, the chosen one with `word`
+    /// and a pause again and again: a headset does not fall silent for good
+    /// when its start is slow.
     private func pumpUntilMoved(
         _ harness: DirectCaptureHarness,
         _ hardware: FakeAudioHardware,
-        _ url: URL
+        _ url: URL,
+        repeating word: [Float] = []
     ) async {
         let deadline = Date().addingTimeInterval(8)
         while Date() < deadline {
             if warningLines(at: url, event: "handover").last?["outcome"] as? String == "moved" {
                 return
+            }
+            if !word.isEmpty {
+                hardware.emitRunning(word, to: 2)
+                hardware.emitRunning([Float](repeating: 0, count: word.count), to: 2)
             }
             hardware.emitRunning([Float](repeating: 0, count: 4_800), to: 1)
             try? await Task.sleep(for: .milliseconds(20))
@@ -467,11 +475,10 @@ final class AirPodsTakeOverTests: XCTestCase {
         XCTAssertEqual(restarts.count, 1)
         XCTAssertEqual(restarts.first?["reason"] as? String, "no_callback")
         XCTAssertGreaterThanOrEqual(restarts.first?["waited_ms"] as? Int ?? 0, 2_900)
-        hardware.emitRunning(
-            tone(frequency: 1_000, frames: 7_200, rate: 24_000, amplitude: 0.03), to: 2
+        await pumpUntilMoved(
+            harness, hardware, url,
+            repeating: tone(frequency: 1_000, frames: 7_200, rate: 24_000, amplitude: 0.03)
         )
-        hardware.emitRunning([Float](repeating: 0, count: 7_200), to: 2)
-        await pumpUntilMoved(harness, hardware, url)
         _ = harness.recorder.stop()
         finish(harness, hardware)
     }
@@ -637,10 +644,7 @@ final class AirPodsTakeOverTests: XCTestCase {
         XCTAssertEqual(hardware.deviceForTesting(2)?.formats[202]?.mSampleRate, 24_000)
         await assertEventually({ hardware.startCount >= 2 }, "the engine did not open again")
         let word = tone(frequency: 440, frames: 7_200, rate: 24_000, amplitude: 0.03)
-        let quiet = [Float](repeating: 0, count: 7_200)
-        hardware.emitRunning(word, to: 2)
-        hardware.emitRunning(quiet, to: 2)
-        await pumpUntilMoved(harness, hardware, url)
+        await pumpUntilMoved(harness, hardware, url, repeating: word)
         hardware.emitRunning(word, to: 2)
         harness.recorder.drainForDirectCaptureTests()
         XCTAssertTrue(

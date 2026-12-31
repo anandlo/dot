@@ -94,7 +94,7 @@ final class DirectChosenEngineTests: XCTestCase {
         }
     }
 
-    private func pitch(of samples: [Int16]) -> Double {
+    private nonisolated static func pitch(of samples: [Int16]) -> Double {
         guard samples.count > 100 else { return 0 }
         let mean = Double(samples.reduce(0, +)) / Double(samples.count)
         var crossings = 0
@@ -235,7 +235,7 @@ final class DirectChosenEngineTests: XCTestCase {
                 samples.map { Int(abs(Int($0))) }.max() ?? 0, 500,
                 "\(variant): no sound from the chosen input reached the take"
             )
-            XCTAssertEqual(pitch(of: samples), 1_000, accuracy: 40, "\(variant): wrong pitch")
+            XCTAssertEqual(Self.pitch(of: samples), 1_000, accuracy: 40, "\(variant): wrong pitch")
             finish(harness, hardware)
         }
     }
@@ -514,6 +514,7 @@ final class DirectChosenEngineTests: XCTestCase {
         gate.release()
         await fulfillment(of: [handled], timeout: 5)
         XCTAssertTrue(engine.isRunning, "the event of the opening before stopped this one")
+        awaitReports(of: made.engine)
         XCTAssertEqual(made.notifications.value, 0)
         engine.stop()
         engine.reset()
@@ -659,6 +660,17 @@ final class DirectChosenEngineTests: XCTestCase {
         return made
     }
 
+    /// Waits for the engine's reports while the main queue keeps running, on
+    /// which other observers may take them.
+    private func awaitReports(of engine: DirectChosenEngine) {
+        let posted = expectation(description: "the reports were posted")
+        DispatchQueue.global().async {
+            engine.drainNotificationsForTesting()
+            posted.fulfill()
+        }
+        wait(for: [posted], timeout: 5)
+    }
+
     /// Changes the device to 24 kHz once, between the first callback and the
     /// running state, so that `start()` has to open a second IOProc.
     private func changeRateBeforeRunning(_ made: DirectStart, then: @escaping @Sendable () -> Void) {
@@ -730,6 +742,7 @@ final class DirectChosenEngineTests: XCTestCase {
         }
         try made.engine.start()
         XCTAssertTrue(made.engine.isRunning)
+        awaitReports(of: made.engine)
         XCTAssertEqual(made.notifications.value, 1, "the recorder keeps a tap that takes no sound")
         XCTAssertEqual(hardware.createCount(for: 2), 2)
         made.engine.stop()
@@ -747,12 +760,40 @@ final class DirectChosenEngineTests: XCTestCase {
         }
         hardware.triggerSynchronously(.deviceInputStreamFormat(2))
         XCTAssertFalse(made.engine.isRunning)
+        awaitReports(of: made.engine)
         XCTAssertEqual(made.notifications.value, 1)
         for _ in 0..<20 { hardware.emitRunning([Float](repeating: 0.5, count: 480), to: 2) }
         made.engine.finishInput()
         XCTAssertFalse(made.box.all.contains(0.5), "sound was read in the wrong format")
         made.engine.stop()
         made.engine.reset()
+    }
+
+    /// The recorder observes route changes on the main queue, and Stop waits on
+    /// the main thread for the queue that opens the input: an input that waits
+    /// for its report to be read would stop Dot for good.
+    func testAReportedChangeNeverWaitsForTheMainThread() throws {
+        let made = try directStart()
+        let (hardware, engine) = (made.hardware, made.engine)
+        let observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main
+        ) { _ in }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        changeRateBeforeRunning(made) {}
+        let started = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            try? engine.start()
+            started.signal()
+        }
+        XCTAssertEqual(started.wait(timeout: .now() + 3), .success, "start() waits for the main thread")
+        let handled = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            hardware.triggerSynchronously(.deviceAlive(2))
+            handled.signal()
+        }
+        XCTAssertEqual(handled.wait(timeout: .now() + 3), .success, "an event waits for the main thread")
+        engine.stop()
+        engine.reset()
     }
 
     /// A stop the HAL holds leaves the IO thread running, so the dropped
@@ -786,10 +827,12 @@ final class DirectChosenEngineTests: XCTestCase {
         hardware.triggerSynchronously(.deviceInputStreamFormat(2))
         hardware.triggerSynchronously(.deviceNominalSampleRate(2))
         XCTAssertTrue(made.engine.isRunning, "a report without a change stopped the input")
+        awaitReports(of: made.engine)
         XCTAssertEqual(made.notifications.value, 0)
         // A device that was gone may have left a dead IOProc behind.
         hardware.triggerSynchronously(.deviceAlive(2))
         XCTAssertFalse(made.engine.isRunning)
+        awaitReports(of: made.engine)
         XCTAssertEqual(made.notifications.value, 1)
         made.engine.stop()
         made.engine.reset()
@@ -1015,7 +1058,7 @@ final class DirectChosenEngineTests: XCTestCase {
         let detail = "\(backend)/queuedReconcile=\(queuedReconcile): recorded \(recording.samples.count) "
             + "samples, expected \(expected.count), lag \(bestLag), envelope error \(bestError)"
         XCTAssertLessThan(bestError, 250, "the final signal is missing or altered: \(detail)")
-        XCTAssertEqual(pitch(of: Array(recording.samples.suffix(3_200))), 2_000, accuracy: 80,
+        XCTAssertEqual(Self.pitch(of: Array(recording.samples.suffix(3_200))), 2_000, accuracy: 80,
                        "the 2 kHz step did not reach the end of the take: \(detail)")
         XCTAssertEqual(
             recordedEnvelope.last ?? 0, expectedEnvelope.last ?? 0, accuracy: 120,
@@ -1083,7 +1126,7 @@ final class DirectChosenEngineTests: XCTestCase {
             recording.deviceSamples.map { Int(abs(Int($0))) }.max() ?? 0, 500,
             "no sound from the chosen input"
         )
-        XCTAssertEqual(pitch(of: recording.deviceSamples), 1_000, accuracy: 40)
+        XCTAssertEqual(Self.pitch(of: recording.deviceSamples), 1_000, accuracy: 40)
         let raised = harness.log.fields(of: "capture.engine.raised")
         XCTAssertTrue(
             raised.allSatisfy { field(in: $0, "exception") != "DotStaleFormat" },
@@ -1307,6 +1350,7 @@ final class DirectChosenEngineTests: XCTestCase {
                 while hardware.deliveredQueuedListeners < hardware.queuedListenerBlocks {
                     Thread.sleep(forTimeInterval: 0.001)
                 }
+                engine.drainNotificationsForTesting()
                 takeQueue.sync {}
             } while activity != before
         }
@@ -1357,6 +1401,10 @@ final class DirectChosenEngineTests: XCTestCase {
     func testRandomisedEventOrdersNeverLeaveARunningTakeWithoutSound() async throws {
         let (_, restore) = try openTempLog()
         defer { restore() }
+        try await Task.detached { try Self.playRandomTakes() }.value
+    }
+
+    private nonisolated static func playRandomTakes() throws {
         var (cancelled, sounding, ended) = (0, 0, 0)
         for seed: UInt64 in [0x2026_1229_A5E3_7B19, 0x2026_1229_5EED_1A2B, 0x2026_1229_C0FF_EE01] {
             Log.shared.info("test.random.seed", ["seed": .string(String(seed, radix: 16))])
@@ -1381,7 +1429,7 @@ final class DirectChosenEngineTests: XCTestCase {
                             pcm.map { abs(Int($0)) }.max() ?? 0, 500, "\(label): runs without sound"
                         )
                         // The pitch at the rate the tap was told, not at 16 kHz.
-                        let heard = pitch(of: pcm) * result.rate / Double(WAVSpec.sampleRate)
+                        let heard = Self.pitch(of: pcm) * result.rate / Double(WAVSpec.sampleRate)
                         XCTAssertEqual(heard, 1_000, accuracy: 60, "\(label): wrong pitch")
                     } else {
                         ended += 1

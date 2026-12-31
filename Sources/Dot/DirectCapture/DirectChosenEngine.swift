@@ -145,6 +145,9 @@ final class DirectChosenEngine: CaptureEngine, @unchecked Sendable {
     private let listenerQueue = DispatchQueue(
         label: "com.anandlo.dot.chosen-direct-listener", qos: .userInitiated
     )
+    private let notifyQueue = DispatchQueue(
+        label: "com.anandlo.dot.chosen-direct-notify", qos: .userInitiated
+    )
     /// Signalled by the first callback, by an event and by a cancel.
     private let wake = DispatchSemaphore(value: 0)
 
@@ -591,9 +594,19 @@ final class DirectChosenEngine: CaptureEngine, @unchecked Sendable {
     }
 
     /// Asks the recorder to read the format again and to install a new tap.
+    ///
+    /// The recorder observes this on the main queue, so posting it waits for the
+    /// main thread, which may itself wait in Stop for the queue that calls here.
     private func notifyConfigurationChange() {
-        NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: identity)
+        notifyQueue.async { [self] in
+            NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: identity)
+        }
     }
+
+    #if DEBUG
+    /// Returns once every change reported so far has been posted.
+    func drainNotificationsForTesting() { notifyQueue.sync {} }
+    #endif
 
     // MARK: - Formats
 
