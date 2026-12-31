@@ -1,5 +1,6 @@
 import AudioToolbox
 import CoreAudio
+import DotCore
 import Foundation
 
 struct AudioHALError: Error, Equatable, Sendable {
@@ -12,6 +13,8 @@ enum AudioHardwareProperty: Hashable, Sendable {
     case defaultInputDevice
     case serviceRestarted
     case deviceAlive(AudioDeviceID)
+    case deviceInputStreamFormat(AudioDeviceID)
+    case deviceNominalSampleRate(AudioDeviceID)
     case deviceStreams(AudioDeviceID)
     case streamVirtualFormat(AudioStreamID)
     case ioStoppedAbnormally(AudioDeviceID)
@@ -43,6 +46,31 @@ final class AudioIOProcHandle: @unchecked Sendable {
     }
 }
 
+/// One property listener registered with the HAL, removable on every way out.
+final class AudioListenerRegistration: @unchecked Sendable {
+    let serial: Int
+    let object: AudioObjectID
+    let address: AudioObjectPropertyAddress
+    let queue: DispatchQueue
+    let block: AudioObjectPropertyListenerBlock?
+
+    init(
+        serial: Int,
+        object: AudioObjectID = 0,
+        address: AudioObjectPropertyAddress = AudioObjectPropertyAddress(
+            mSelector: 0, mScope: 0, mElement: 0
+        ),
+        queue: DispatchQueue = .main,
+        block: AudioObjectPropertyListenerBlock? = nil
+    ) {
+        self.serial = serial
+        self.object = object
+        self.address = address
+        self.queue = queue
+        self.block = block
+    }
+}
+
 /// Every HAL call the direct path makes.
 ///
 /// One protocol so a test can play the device: errors, silence, late callbacks,
@@ -58,19 +86,24 @@ protocol AudioHardware: AnyObject, Sendable {
     func transportType(_ device: AudioDeviceID) throws(AudioHALError) -> UInt32
     func inputStreams(_ device: AudioDeviceID) throws(AudioHALError) -> [AudioStreamID]
     func streamVirtualFormat(_ stream: AudioStreamID) throws(AudioHALError) -> AudioStreamBasicDescription
+    /// The device's own input stream format, as `kAudioDevicePropertyStreamFormat`
+    /// reports it on the input scope and first stream element.
+    func deviceStreamFormat(_ device: AudioDeviceID) throws(AudioHALError) -> AudioStreamBasicDescription
     func bufferFrameSizeRange(_ device: AudioDeviceID) throws(AudioHALError) -> AudioValueRange
     /// The IOProc exists but is not started: creating one opens no microphone.
     func createIOProc(device: AudioDeviceID, sink: AudioInputSink) throws(AudioHALError) -> AudioIOProcHandle
     func destroyIOProc(_ proc: AudioIOProcHandle) throws(AudioHALError)
     func startIOProc(_ proc: AudioIOProcHandle) throws(AudioHALError)
     func stopIOProc(_ proc: AudioIOProcHandle) throws(AudioHALError)
-    /// Listeners live for the process: the standby owns them and never removes
-    /// one.
+    /// Registers a property listener; the caller owns the registration and
+    /// must remove it before releasing anything the handler reads.
+    @discardableResult
     func addListener(
         property: AudioHardwareProperty,
         queue: DispatchQueue,
         handler: @escaping @Sendable () -> Void
-    ) throws(AudioHALError)
+    ) throws(AudioHALError) -> AudioListenerRegistration
+    func removeListener(_ registration: AudioListenerRegistration)
 }
 
 /// Every property read goes through ``CoreAudioInput`` in `MicrophoneCatalog.swift`.
@@ -108,6 +141,10 @@ final class LiveAudioHardware: AudioHardware, @unchecked Sendable {
 
     func streamVirtualFormat(_ stream: AudioStreamID) throws(AudioHALError) -> AudioStreamBasicDescription {
         try CoreAudioInput.halStreamVirtualFormat(stream)
+    }
+
+    func deviceStreamFormat(_ device: AudioDeviceID) throws(AudioHALError) -> AudioStreamBasicDescription {
+        try CoreAudioInput.halDeviceStreamFormat(device)
     }
 
     func bufferFrameSizeRange(_ device: AudioDeviceID) throws(AudioHALError) -> AudioValueRange {
@@ -156,22 +193,41 @@ final class LiveAudioHardware: AudioHardware, @unchecked Sendable {
         }
     }
 
+    @discardableResult
     func addListener(
         property: AudioHardwareProperty,
         queue: DispatchQueue,
         handler: @escaping @Sendable () -> Void
-    ) throws(AudioHALError) {
+    ) throws(AudioHALError) -> AudioListenerRegistration {
         let target = Self.target(property: property)
         var address = target.address
+        let block: AudioObjectPropertyListenerBlock = { _, _ in handler() }
         let status = AudioObjectAddPropertyListenerBlock(
             target.object,
             &address,
-            queue
-        ) { _, _ in
-            handler()
-        }
+            queue,
+            block
+        )
         guard status == noErr else {
             throw AudioHALError(operation: "AudioObjectAddPropertyListenerBlock", status: status)
+        }
+        return AudioListenerRegistration(
+            serial: nextSerial(),
+            object: target.object,
+            address: address,
+            queue: queue,
+            block: block
+        )
+    }
+
+    func removeListener(_ registration: AudioListenerRegistration) {
+        guard let block = registration.block else { return }
+        var address = registration.address
+        let status = AudioObjectRemovePropertyListenerBlock(
+            registration.object, &address, registration.queue, block
+        )
+        if status != noErr {
+            Log.shared.error("capture.listener.remove_failed", ["status": .int(Int(status))])
         }
     }
 
@@ -192,17 +248,23 @@ final class LiveAudioHardware: AudioHardware, @unchecked Sendable {
         case .defaultInputDevice: (system, kAudioHardwarePropertyDefaultInputDevice, global)
         case .serviceRestarted: (system, kAudioHardwarePropertyServiceRestarted, global)
         case .deviceAlive(let id): (AudioObjectID(id), kAudioDevicePropertyDeviceIsAlive, global)
+        case .deviceInputStreamFormat(let id):
+            (AudioObjectID(id), kAudioDevicePropertyStreamFormat, kAudioObjectPropertyScopeInput)
+        case .deviceNominalSampleRate(let id):
+            (AudioObjectID(id), kAudioDevicePropertyNominalSampleRate, global)
         case .deviceStreams(let id): (AudioObjectID(id), kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput)
         case .streamVirtualFormat(let stream): (AudioObjectID(stream), kAudioStreamPropertyVirtualFormat, global)
         case .ioStoppedAbnormally(let id): (AudioObjectID(id), kAudioDevicePropertyIOStoppedAbnormally, global)
         }
+        // A device answers for its stream format on the stream's own element.
+        let element = if case .deviceInputStreamFormat = property {
+            kAudioObjectPropertyElementWildcard
+        } else {
+            kAudioObjectPropertyElementMain
+        }
         return (
             object,
-            AudioObjectPropertyAddress(
-                mSelector: selector,
-                mScope: scope,
-                mElement: kAudioObjectPropertyElementMain
-            )
+            AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: element)
         )
     }
 }
