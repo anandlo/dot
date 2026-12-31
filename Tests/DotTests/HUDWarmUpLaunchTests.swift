@@ -46,6 +46,25 @@ final class HUDWarmUpLaunchTests: XCTestCase {
         waitUntil { (try? self.warmUpLines().count == 1) ?? false }
         XCTAssertTrue(delegate.debugFirstUseWarmUpRan)
         XCTAssertEqual(try warmUpLines().count, 1)
+        XCTAssertTrue(delegate.debugCodePages.debugIsRunning, "the drawn code is not kept in memory")
+        XCTAssertFalse(delegate.debugCodePages.debugPages.isEmpty)
+    }
+
+    func testATakeKeepsItsCodeOnTheFastBeat() {
+        delegate.debugNoteTakeStarted()
+        XCTAssertFalse(delegate.debugCodePages.debugCardIsUp, "a start that shows no card would never leave the fast beat")
+        delegate.debugOpenIsland()
+        XCTAssertTrue(delegate.debugCodePages.debugCardIsUp)
+        hud.showTranscribing()
+        hud.hide()
+        XCTAssertFalse(delegate.debugCodePages.debugCardIsUp)
+    }
+
+    func testACardShownBeforeTheWarmUpKeepsItsCode() {
+        hud.showTranscribing()
+        hud.hide()
+        XCTAssertTrue(delegate.debugCodePages.debugIsRunning)
+        XCTAssertFalse(delegate.debugCodePages.debugPages.isEmpty)
     }
 
     func testTakeStartedInsideTheDelayCancelsWarmUp() throws {
@@ -78,6 +97,9 @@ final class HUDWarmUpLaunchTests: XCTestCase {
     func testSettingsIsBuiltOutOfSightAfterTheWarmUp() throws {
         showLaunchCardThenHide()
         waitUntil({ (try? self.lines("settings.built_ahead").count == 1) ?? false }, timeout: 30)
+        // Waits for the keeper's queue, which writes the line.
+        _ = delegate.debugCodePages.debugPages
+        XCTAssertEqual(try lines("code_pages.learned").count, 2, "the code Settings was built with is not kept")
         XCTAssertEqual(try lines("hud.warmup").count, 1)
         XCTAssertEqual(try lines("settings.built_ahead").first?["steps"] as? Int, 6)
         XCTAssertFalse(NSApp.windows.contains { $0.title == "Dot Settings" && $0.isVisible })
