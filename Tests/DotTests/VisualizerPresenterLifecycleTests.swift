@@ -765,11 +765,15 @@ final class VisualizerPresenterLifecycleTests: XCTestCase {
         XCTAssertTrue(spinMainRunLoop(upTo: 1) { collector.count >= 3 })
         hud.debugDisplaysDidSleep()
         XCTAssertFalse(presenter.isRunning)
-        // A frame that was accepted just before the pause may reach the
-        // collector after it. A frame drawn for the sleeping display would
-        // carry the generation the pause started.
+        // The one frame accepted just before the pause may reach the collector
+        // after it. Any other is drawn for the sleeping display, whether or
+        // not the thread learned of the generation the pause started.
         let asleep = presenter.currentConfig.generation
+        let delivered = collector.count
         spinMainRunLoop(upTo: 0.15)
+        XCTAssertLessThanOrEqual(
+            collector.count - delivered, 1, "frames were drawn for a sleeping display"
+        )
         XCTAssertFalse(
             collector.all.contains { $0.generation >= asleep },
             "frames were drawn for a sleeping display"
