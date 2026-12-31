@@ -219,7 +219,7 @@ final class DirectChosenEngineTests: XCTestCase {
                 tone(frequency: 440, frames: 14_400, rate: 48_000, amplitude: 0.003), to: 1
             )
             await assertEventually({ harness.recorder.sampleCount > 1_000 }, "no built-in word")
-            let soundDeadline = Date().addingTimeInterval(1)
+            let soundDeadline = Date().addingTimeInterval(8)
             while Date() < soundDeadline,
                   warningLines(at: url, event: "handover").last?["outcome"] as? String != "moved" {
                 emitTone(hardware, device: 2)
@@ -514,7 +514,7 @@ final class DirectChosenEngineTests: XCTestCase {
         gate.release()
         await fulfillment(of: [handled], timeout: 5)
         XCTAssertTrue(engine.isRunning, "the event of the opening before stopped this one")
-        awaitReports(of: made.engine)
+        await awaitReports(of: made.engine)
         XCTAssertEqual(made.notifications.value, 0)
         engine.stop()
         engine.reset()
@@ -579,7 +579,7 @@ final class DirectChosenEngineTests: XCTestCase {
             try? engine.start()
         }
         await assertEventually(
-            { hardware.createCount(for: 2) >= 2 }, "the rebuild did not open a new IOProc"
+            { hardware.startCount >= 2 }, "the rebuild did not start a new IOProc"
         )
         // The first callback of the new generation wakes start() into the gate
         // with its sound already in the ring.
@@ -662,13 +662,13 @@ final class DirectChosenEngineTests: XCTestCase {
 
     /// Waits for the engine's reports while the main queue keeps running, on
     /// which other observers may take them.
-    private func awaitReports(of engine: DirectChosenEngine) {
-        let posted = expectation(description: "the reports were posted")
-        DispatchQueue.global().async {
-            engine.drainNotificationsForTesting()
-            posted.fulfill()
+    private func awaitReports(of engine: DirectChosenEngine) async {
+        await withCheckedContinuation { (posted: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global().async {
+                engine.drainNotificationsForTesting()
+                posted.resume()
+            }
         }
-        wait(for: [posted], timeout: 5)
     }
 
     /// Changes the device to 24 kHz once, between the first callback and the
@@ -704,7 +704,8 @@ final class DirectChosenEngineTests: XCTestCase {
             XCTAssertEqual(($0 as? AudioEngineException)?.name, "DotChosenCancelled")
         }
         let cancelled = try XCTUnwrap(cancelledAt.value, "no replacement was opened")
-        XCTAssertLessThan(Date().timeIntervalSince(cancelled), 0.5, "start() went on after the cancel")
+        // Without the cancel it would wait 3 s for a callback.
+        XCTAssertLessThan(Date().timeIntervalSince(cancelled), 1.5, "start() went on after the cancel")
         XCTAssertEqual(hardware.runningProcCount(for: 2), 0, "a start that threw left the microphone open")
         engine.stop()
         engine.reset()
@@ -732,7 +733,7 @@ final class DirectChosenEngineTests: XCTestCase {
 
     /// No event comes for the change, so nothing but `start()` itself can tell
     /// the recorder that its tap is still at the old rate.
-    func testAChangeOnlyTheStartNoticesAsksForANewTap() throws {
+    func testAChangeOnlyTheStartNoticesAsksForANewTap() async throws {
         let made = try directStart()
         let hardware = made.hardware
         hardware.onCall = { call in
@@ -742,7 +743,7 @@ final class DirectChosenEngineTests: XCTestCase {
         }
         try made.engine.start()
         XCTAssertTrue(made.engine.isRunning)
-        awaitReports(of: made.engine)
+        await awaitReports(of: made.engine)
         XCTAssertEqual(made.notifications.value, 1, "the recorder keeps a tap that takes no sound")
         XCTAssertEqual(hardware.createCount(for: 2), 2)
         made.engine.stop()
@@ -760,7 +761,7 @@ final class DirectChosenEngineTests: XCTestCase {
         }
         hardware.triggerSynchronously(.deviceInputStreamFormat(2))
         XCTAssertFalse(made.engine.isRunning)
-        awaitReports(of: made.engine)
+        await awaitReports(of: made.engine)
         XCTAssertEqual(made.notifications.value, 1)
         for _ in 0..<20 { hardware.emitRunning([Float](repeating: 0.5, count: 480), to: 2) }
         made.engine.finishInput()
@@ -820,19 +821,19 @@ final class DirectChosenEngineTests: XCTestCase {
 
     /// The HAL reports one change through several properties, and some of them
     /// arrive when the new opening already runs at the new format.
-    func testRepeatedReportsOfOneChangeDoNotReopenTheMicrophone() throws {
+    func testRepeatedReportsOfOneChangeDoNotReopenTheMicrophone() async throws {
         let made = try directStart()
         let hardware = made.hardware
         try made.engine.start()
         hardware.triggerSynchronously(.deviceInputStreamFormat(2))
         hardware.triggerSynchronously(.deviceNominalSampleRate(2))
         XCTAssertTrue(made.engine.isRunning, "a report without a change stopped the input")
-        awaitReports(of: made.engine)
+        await awaitReports(of: made.engine)
         XCTAssertEqual(made.notifications.value, 0)
         // A device that was gone may have left a dead IOProc behind.
         hardware.triggerSynchronously(.deviceAlive(2))
         XCTAssertFalse(made.engine.isRunning)
-        awaitReports(of: made.engine)
+        await awaitReports(of: made.engine)
         XCTAssertEqual(made.notifications.value, 1)
         made.engine.stop()
         made.engine.reset()

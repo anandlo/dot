@@ -903,8 +903,10 @@ final class AirPodsTakeOverTests: XCTestCase {
             "format_changed"
         )
         let word = tone(frequency: 1_000, frames: 4_800, rate: 24_000, amplitude: 0.03)
-        hardware.emitRunning(word, to: 2)
-        await assertEventually({ harness.recorder.sampleCount > 1_000 }, "no sound after the rebuild")
+        await assertEventually({
+            hardware.emitRunning(word, to: 2)
+            return harness.recorder.sampleCount > 1_000
+        }, "no sound after the rebuild")
         harness.recorder.drainForDirectCaptureTests()
         let samples = harness.recorder.stop().samples
         XCTAssertEqual(pitch(of: samples), 1_000, accuracy: 40)
