@@ -250,6 +250,8 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
     var startDelay: TimeInterval = 0
     /// How long after that return the first block arrives.
     var autoEmitDelay: TimeInterval = 0
+    /// The same for single devices, in place of `autoEmitDelay`.
+    var autoEmitDelayByDevice: [AudioDeviceID: TimeInterval] = [:]
     /// When set, `AudioDeviceStop` blocks on this gate until the test signals it.
     private var stopGate: DispatchSemaphore?
     func holdStop(on gate: DispatchSemaphore) {
@@ -1003,7 +1005,7 @@ final class FakeAudioHardware: AudioHardware, @unchecked Sendable {
         let frames = (silentStartsRemaining[proc.serial] ?? 0) > 0 ? 0 : autoEmitFrames
         let samples = autoEmitSamples ?? [Float](repeating: autoEmitValue, count: frames)
         if !autoEmitRepeat { autoEmitSamples = nil }
-        let emitDelay = autoEmitDelay
+        let emitDelay = autoEmitDelayByDevice[proc.device] ?? autoEmitDelay
         let sink = record.sink
         lock.unlock()
         // Broadcast after `lock` is released: a waiter holds the condition and
@@ -1649,9 +1651,9 @@ final class HitCounter: @unchecked Sendable {
         lock.unlock()
     }
 
-    func set(_ value: Int) {
+    func raise(to value: Int) {
         lock.lock()
-        count = value
+        count = max(count, value)
         lock.unlock()
     }
 

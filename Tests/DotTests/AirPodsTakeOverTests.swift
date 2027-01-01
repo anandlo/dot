@@ -874,6 +874,9 @@ final class AirPodsTakeOverTests: XCTestCase {
         hardware.triggerFormatListenersOnChange = true
         hardware.autoEmitFrames = 0
         hardware.autoEmitDelay = 0.6
+        // The built-in microphone answers inside its limit of 0.5 s. Without it
+        // the take drops this opening for a new one.
+        hardware.autoEmitDelayByDevice[1] = 0
         hardware.autoEmitRepeat = true
         hardware.autoEmitSamples = [Float](repeating: 0, count: 64)
         let harness = DirectCaptureHarness(
@@ -884,10 +887,12 @@ final class AirPodsTakeOverTests: XCTestCase {
         harness.warm()
         let runningAtRebuild = HitCounter()
         hardware.onCall = { call in
-            guard call == "startIOProc", runningAtRebuild.value == 0,
+            // Any device's start gets here, so the highest count is the one at
+            // the rebuild.
+            guard call == "startIOProc",
                   hardware.deviceForTesting(2)?.formats[202]?.mSampleRate == 24_000
             else { return }
-            runningAtRebuild.set(hardware.runningProcCount(for: 2))
+            runningAtRebuild.raise(to: hardware.runningProcCount(for: 2))
         }
         try await startChosen(harness)
         await assertEventually(
@@ -903,12 +908,14 @@ final class AirPodsTakeOverTests: XCTestCase {
             "format_changed"
         )
         let word = tone(frequency: 1_000, frames: 4_800, rate: 24_000, amplitude: 0.03)
+        await pumpUntilMoved(harness, hardware, url, repeating: word)
+        let moved = harness.recorder.sampleCount
         await assertEventually({
             hardware.emitRunning(word, to: 2)
-            return harness.recorder.sampleCount > 1_000
+            return harness.recorder.sampleCount > moved + 8_000
         }, "no sound after the rebuild")
         harness.recorder.drainForDirectCaptureTests()
-        let samples = harness.recorder.stop().samples
+        let samples = Array(harness.recorder.stop().samples.suffix(3_200))
         XCTAssertEqual(pitch(of: samples), 1_000, accuracy: 40)
         finish(harness, hardware)
     }
