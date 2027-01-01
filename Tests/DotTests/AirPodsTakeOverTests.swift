@@ -887,10 +887,12 @@ final class AirPodsTakeOverTests: XCTestCase {
         harness.warm()
         let runningAtRebuild = HitCounter()
         hardware.onCall = { call in
-            guard call == "startIOProc", runningAtRebuild.value == 0,
+            // Any device's start gets here, so the highest count is the one at
+            // the rebuild.
+            guard call == "startIOProc",
                   hardware.deviceForTesting(2)?.formats[202]?.mSampleRate == 24_000
             else { return }
-            runningAtRebuild.set(hardware.runningProcCount(for: 2))
+            runningAtRebuild.set(max(runningAtRebuild.value, hardware.runningProcCount(for: 2)))
         }
         try await startChosen(harness)
         await assertEventually(
