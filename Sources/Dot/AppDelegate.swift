@@ -469,6 +469,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var firstUseWarmUpTask: Task<Void, Never>?
     private var settingsBuildTask: Task<Void, Never>?
     private var firstUseWarmUpRan = false
+    private let codePages = CodePageKeeper()
+    private var keptPagesOfFirstCard = false
     private var firstUseWarmUpObservers: [NotificationObserverBox] = []
 
 #if DEBUG
@@ -1057,10 +1059,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hud.onHide = { [weak self] in
             guard let self else { return }
             self.rewrite.reset()
+            self.codePages.setCardIsUp(false)
             if self.launchCardShown {
                 self.launchCardShown = false
                 self.scheduleFirstUseWarmUp()
             } else {
+                if !self.keptPagesOfFirstCard {
+                    self.keptPagesOfFirstCard = true
+                    self.keepDrawnCodeInMemory()
+                }
                 self.scheduleSettingsBuild()
             }
             if self.state == .idle {
@@ -1408,8 +1415,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard !self.hud.isVisible, Self.warmUpWindowStatesAllowed else { return }
             self.firstUseWarmUpRan = true
             self.stopFirstUseWarmUpObservers()
-            self.hud.warmUpFirstUse().onFinish = { [weak self] in self?.scheduleSettingsBuild() }
+            self.hud.warmUpFirstUse().onFinish = { [weak self] in
+                self?.keepDrawnCodeInMemory()
+                self?.scheduleSettingsBuild()
+            }
         }
+    }
+
+    /// Called at the three points where new code has just been drawn: after
+    /// the warm-up, after the first card and once Settings is built. Learning
+    /// again on every card would slowly add pages only other apps use.
+    private func keepDrawnCodeInMemory() {
+        guard Self.firstUseSchedulingAllowed else { return }
+        codePages.learn()
+        codePages.start()
     }
 
     /// Builds the Settings window and its pages while Dot is idle, so the first
@@ -1436,6 +1455,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 try? await Task.sleep(for: .milliseconds(100))
             }
             guard steps > 0 else { return }
+            self?.keepDrawnCodeInMemory()
             Log.shared.info("settings.built_ahead", [
                 "steps": .int(steps),
                 "longest_step_ms": .double(longestMS),
@@ -1484,6 +1504,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     var debugFirstUseWarmUpRan: Bool { firstUseWarmUpRan }
+    var debugCodePages: CodePageKeeper { codePages }
     var debugSettingsIsBuilt: Bool { settingsController.isBuilt }
 
     /// Runs what `beginRecording()` runs for the warm-up when a take really
@@ -1491,6 +1512,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func debugNoteTakeStarted() {
         endFirstUseWarmUpForTake()
     }
+
+    func debugOpenIsland() { openIsland() }
 
     /// The key the built provider carries, for the endpoint-binding tests.
     var debugBuiltProviderKey: String? {
@@ -2109,12 +2132,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The card answers the press; the microphone can take more than a
         // second. A start that was refused on the spot has answered already.
         guard state == .starting else { return }
-        islandShownAt = hud.showOpening()
+        openIsland()
         // A take that actually starts clears the previous rewrite layer. A
         // press that ended early leaves the visible transcript and its edit
         // session alone. It comes after the card, which would otherwise wait for
         // the old transcript to be laid out without its chips.
         rewrite.reset()
+    }
+
+    private func openIsland() {
+        islandShownAt = hud.showOpening()
+        codePages.setCardIsUp(true)
     }
 
     /// Fills in the card of a take whose microphone is running.
