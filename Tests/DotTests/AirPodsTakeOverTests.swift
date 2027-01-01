@@ -892,7 +892,7 @@ final class AirPodsTakeOverTests: XCTestCase {
             guard call == "startIOProc",
                   hardware.deviceForTesting(2)?.formats[202]?.mSampleRate == 24_000
             else { return }
-            runningAtRebuild.set(max(runningAtRebuild.value, hardware.runningProcCount(for: 2)))
+            runningAtRebuild.raise(to: hardware.runningProcCount(for: 2))
         }
         try await startChosen(harness)
         await assertEventually(

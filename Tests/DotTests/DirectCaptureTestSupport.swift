@@ -1651,9 +1651,9 @@ final class HitCounter: @unchecked Sendable {
         lock.unlock()
     }
 
-    func set(_ value: Int) {
+    func raise(to value: Int) {
         lock.lock()
-        count = value
+        count = max(count, value)
         lock.unlock()
     }
 
