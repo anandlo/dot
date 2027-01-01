@@ -874,6 +874,9 @@ final class AirPodsTakeOverTests: XCTestCase {
         hardware.triggerFormatListenersOnChange = true
         hardware.autoEmitFrames = 0
         hardware.autoEmitDelay = 0.6
+        // The built-in microphone answers inside its limit of 0.5 s. Without it
+        // the take drops this opening for a new one.
+        hardware.autoEmitDelayByDevice[1] = 0
         hardware.autoEmitRepeat = true
         hardware.autoEmitSamples = [Float](repeating: 0, count: 64)
         let harness = DirectCaptureHarness(
@@ -903,12 +906,14 @@ final class AirPodsTakeOverTests: XCTestCase {
             "format_changed"
         )
         let word = tone(frequency: 1_000, frames: 4_800, rate: 24_000, amplitude: 0.03)
+        await pumpUntilMoved(harness, hardware, url, repeating: word)
+        let moved = harness.recorder.sampleCount
         await assertEventually({
             hardware.emitRunning(word, to: 2)
-            return harness.recorder.sampleCount > 1_000
+            return harness.recorder.sampleCount > moved + 8_000
         }, "no sound after the rebuild")
         harness.recorder.drainForDirectCaptureTests()
-        let samples = harness.recorder.stop().samples
+        let samples = Array(harness.recorder.stop().samples.suffix(3_200))
         XCTAssertEqual(pitch(of: samples), 1_000, accuracy: 40)
         finish(harness, hardware)
     }
